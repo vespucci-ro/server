@@ -205,7 +205,9 @@ mp.events.add('Server:OnPlayerHit', (
     if (boneIndex === 20 || boneIndex === 21) {
         baseDamage *= 2.5; // 2.5x critical damage
         if (Math.random() < 0.5) {
-            target.call('Client:ForceRagdoll', [1500]); // Knockdown on headshot
+            if (!target.vehicle) {
+                target.call('Client:ForceRagdoll', [1500]); // Knockdown on headshot
+            }
         }
     }
 
@@ -265,10 +267,13 @@ mp.events.add('Server:OnPlayerHit', (
     // --- LEG SHOTS & PROGRESSIVE LIMPING ---
     if (LegBones.includes(boneIndex) && remainingDamage > 0) { // Must deal flesh damage to count
         state.legShots += 1;
+        const isInVehicle = !!target.vehicle;
 
         if (state.legShots === 1) {
             // First shot: Standard trip/ragdoll
-            target.call('Client:ForceRagdoll', [2000]);
+            if (!isInVehicle) {
+                target.call('Client:ForceRagdoll', [2000]);
+            }
         } else if (state.legShots >= 2 && !target.getVariable('isLimping')) {
             // Second/Multiple shots: Permanent Limp
             target.setVariable('isLimping', true);

@@ -46,6 +46,47 @@
             </div>
         </div>
     </div>
+
+    <div v-if="offerCashVisible" class="fixed inset-0 z-[10000] flex items-center justify-center">
+        <div class="w-[460px] max-w-[92vw] rounded-2xl border border-zinc-700 bg-zinc-900 shadow-2xl">
+            <div class="px-6 pt-5 pb-3 border-b border-zinc-800">
+                <p class="text-xs uppercase tracking-[0.25em] text-zinc-400">Interactiune Jucator</p>
+                <h3 class="text-white text-2xl font-semibold mt-1">Ofera bani</h3>
+                <p class="text-zinc-300 text-sm mt-1">Destinatar: <span class="text-white font-semibold">{{ offerCashTargetName }}</span></p>
+            </div>
+
+            <div class="px-6 py-5">
+                <label class="block text-zinc-300 text-sm mb-2">Introdu suma</label>
+                <input
+                    ref="offerCashInput"
+                    v-model="offerCashAmount"
+                    type="number"
+                    min="1"
+                    step="1"
+                    class="w-full h-12 px-4 rounded-xl bg-zinc-950 border border-zinc-700 text-white outline-none focus:border-[#ff3251]"
+                    placeholder="Ex: 500"
+                    @keydown.enter.prevent="submitOfferCash"
+                />
+                <p class="text-zinc-300 text-xs mt-2">Cash disponibil: <span class="text-green-400 font-semibold">${{ formatOfferCash(offerCashAvailable) }}</span></p>
+                <p class="text-zinc-500 text-xs mt-2">Sunt acceptate doar valori intregi pozitive.</p>
+            </div>
+
+            <div class="px-6 pb-6 flex items-center justify-end gap-3">
+                <button
+                    class="h-11 px-5 rounded-xl border border-zinc-700 text-zinc-200 hover:bg-zinc-800 transition"
+                    @click="cancelOfferCash"
+                >
+                    Anuleaza
+                </button>
+                <button
+                    class="h-11 px-5 rounded-xl bg-[#ff3251] text-white font-semibold hover:bg-[#ff4c67] transition"
+                    @click="submitOfferCash"
+                >
+                    Ofera bani
+                </button>
+            </div>
+        </div>
+    </div>
 </template>
 
 <script setup>
@@ -78,6 +119,12 @@ const activeIndex = ref(null);
 let lastHoveredIndex = null;
 const sliceVisible = ref([]);
 const centerVisible = ref(false);
+const offerCashVisible = ref(false);
+const offerCashTargetId = ref(-1);
+const offerCashTargetName = ref('Necunoscut');
+const offerCashAmount = ref('');
+const offerCashAvailable = ref(0);
+const offerCashInput = ref(null);
 
 const currentItems = computed(() => {
     const items = (currentMenu.value?.items || []).filter((i) => i.type === 'button');
@@ -278,6 +325,50 @@ function handleCenterClick() {
     else mp.events.call('radialCloseRequested');
 }
 
+function formatOfferCash(value) {
+    return Number(value || 0).toLocaleString('en-US');
+}
+
+function openOfferCashPrompt(targetId, targetName, currentCash) {
+    offerCashTargetId.value = Number(targetId);
+    offerCashTargetName.value = targetName || `ID: ${targetId}`;
+    offerCashAvailable.value = Number(currentCash || 0);
+    offerCashAmount.value = '';
+    offerCashVisible.value = true;
+    nextTick(() => {
+        if (offerCashInput.value && typeof offerCashInput.value.focus === 'function') {
+            offerCashInput.value.focus();
+        }
+    });
+}
+
+function closeOfferCashPrompt() {
+    offerCashVisible.value = false;
+    offerCashTargetId.value = -1;
+    offerCashTargetName.value = 'Necunoscut';
+    offerCashAmount.value = '';
+    offerCashAvailable.value = 0;
+}
+
+function submitOfferCash() {
+    const amount = Math.floor(Number(offerCashAmount.value));
+    if (!Number.isFinite(amount) || amount <= 0 || offerCashTargetId.value < 0) {
+        return;
+    }
+
+    if (window.mp) {
+        window.mp.trigger('radial:offerCashSubmit', offerCashTargetId.value, amount);
+    }
+    closeOfferCashPrompt();
+}
+
+function cancelOfferCash() {
+    if (window.mp) {
+        window.mp.trigger('radial:offerCashCancel');
+    }
+    closeOfferCashPrompt();
+}
+
 onMounted(() => {
     if (window.mp) {
         window.mp.events.add('radial:message', (data) => {
@@ -350,6 +441,12 @@ onMounted(() => {
                         }
                     }
                     break;
+                case 'openOfferCashPrompt':
+                    openOfferCashPrompt(message.targetId, message.targetName, message.currentCash);
+                    break;
+                case 'closeOfferCashPrompt':
+                    closeOfferCashPrompt();
+                    break;
             }
         });
     } else {
@@ -357,6 +454,11 @@ onMounted(() => {
     }
 });
 document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && offerCashVisible.value) {
+        cancelOfferCash();
+        return;
+    }
+
     if (e.key === 'Escape' && menuVisible.value) {
         menuVisible.value = false;
         canGoBack.value = false;

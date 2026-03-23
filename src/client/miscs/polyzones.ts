@@ -24,7 +24,8 @@ export interface PolyZoneData {
 }
 
 // Define the types for our event listeners for better type-safety.
-type ZoneEvent = 'entered' | 'exited';
+type ZoneEvent = 'enter' | 'exit' | 'entered' | 'exited';
+type CanonicalZoneEvent = 'enter' | 'exit';
 type ZoneEventListener = () => void;
 
 // Export the PolyZone class so it can be imported and used in other scripts.
@@ -45,8 +46,9 @@ export class PolyZone {
     minZ: number;
     maxZ: number;
     options: PolyZoneOptions;
+    fromDb: boolean = false;
 
-    private listeners: { [event in ZoneEvent]?: ZoneEventListener[] } = {};
+    private listeners: { [event in CanonicalZoneEvent]?: ZoneEventListener[] } = {};
     public isPlayerInside: boolean = false;
 
 
@@ -65,16 +67,23 @@ export class PolyZone {
     // ===================================================================
     //      EVENT EMITTER SYSTEM
     // ===================================================================
+    private normalizeEvent(event: ZoneEvent): CanonicalZoneEvent {
+        if (event === 'entered' || event === 'enter') return 'enter';
+        return 'exit';
+    }
+
     public on(event: ZoneEvent, callback: ZoneEventListener): void {
-        if (!this.listeners[event]) {
-            this.listeners[event] = [];
+        const canonicalEvent = this.normalizeEvent(event);
+        if (!this.listeners[canonicalEvent]) {
+            this.listeners[canonicalEvent] = [];
         }
-        this.listeners[event]?.push(callback);
+        this.listeners[canonicalEvent]?.push(callback);
     }
 
     public fire(event: ZoneEvent): void {
-        if (this.listeners[event]) {
-            this.listeners[event]?.forEach(callback => callback());
+        const canonicalEvent = this.normalizeEvent(event);
+        if (this.listeners[canonicalEvent]) {
+            this.listeners[canonicalEvent]?.forEach(callback => callback());
         }
     }
 
@@ -144,6 +153,10 @@ export class PolyZone {
             if (intersect) inside = !inside;
         }
         return inside;
+    }
+
+    public isInside(): boolean {
+        return this.isPlayerInside;
     }
 }
 
@@ -298,28 +311,26 @@ mp.events.add('PolyZoneWizard:RequestZ', (type: string) => {
     syncConfigToUI();
 });
 
-mp.events.add('PolyZoneWizard:Finish', (configStr: string, pointsStr: string) => {
+mp.events.add('PolyZoneWizard:Finish', (configStr: string, _pointsStr: string, saveToDbRaw?: boolean | string | number) => {
     try {
         const config = JSON.parse(configStr);
-        const pts = JSON.parse(pointsStr);
+        const saveToDb = saveToDbRaw === undefined ? true : Boolean(saveToDbRaw);
 
-        const finalZoneStr = `
-        new PolyZone({
-            id: "${config.name}",
-            name: "${config.name}",
-            points: [${pts.map((p: any) => `new mp.Vector3(${p.x.toFixed(2)}, ${p.y.toFixed(2)}, 0)`).join(', ')}],
-            color: [${config.color.join(', ')}] as [number, number, number, number],
-            minZ: ${config.minZ.toFixed(2)},
-            maxZ: ${config.maxZ.toFixed(2)},
-            options: ${JSON.stringify(config.options)}
-        });`;
+        // Use creationPoints directly — it's the authoritative source on the client.
+        // The NUI sends back JSON.stringify(points.value) as the second arg, but that
+        // Vue-managed array can be stale/empty if the sync round-trip missed a tick.
+        const pts = creationPoints.map(p => ({ x: p.x, y: p.y, z: p.z }));
 
-        NUI.execute(`api.copyToClipboard(\`${finalZoneStr.replace(/`/g, '\\`')}\`)`);
-        Chat.AddMessage(`~g~PolyZone code copied to clipboard!`, 'system');
+        if (!pts.length) {
+            Chat.AddMessage(`~r~PolyZone export failed: no points recorded.`, 'system');
+            return;
+        }
 
-        // Send to server to save directly
-        mp.events.callRemote('PolyZone:SaveToDB', JSON.stringify({
-            id: config.id || config.name,
+        // Send structured data to server — server will build the code string.
+        // We do NOT build the code string on the client because when there are many
+        // points the resulting string can exceed RAGE:MP's event argument size limit,
+        // causing silent truncation mid-way through the points array.
+        mp.events.callRemote('PolyZone:ExportCodeToFile', JSON.stringify({
             name: config.name,
             points: pts,
             color: config.color,
@@ -327,6 +338,22 @@ mp.events.add('PolyZoneWizard:Finish', (configStr: string, pointsStr: string) =>
             maxZ: config.maxZ,
             options: config.options
         }));
+        Chat.AddMessage(`~g~PolyZone export requested (server file).`, 'system');
+
+        if (saveToDb) {
+            // Send to server to save directly
+            mp.events.callRemote('PolyZone:SaveToDB', JSON.stringify({
+                id: config.id || config.name,
+                name: config.name,
+                points: pts,
+                color: config.color,
+                minZ: config.minZ,
+                maxZ: config.maxZ,
+                options: config.options
+            }));
+        } else {
+            Chat.AddMessage(`~b~Export only: DB save skipped.`, 'system');
+        }
 
         closeWizard();
     } catch { }
@@ -405,9 +432,12 @@ mp.keys.bind(KEY_BACKSPACE, true, () => {
 mp.events.add('PolyZone:LoadInitial', (zonesStr: string) => {
     try {
         const zones: PolyZoneData[] = JSON.parse(zonesStr);
-        // Wipe existing to prevent double load if this is called multiple times
-        PolyZone.zones = [];
-        zones.forEach(data => new PolyZone(data));
+        // Only remove DB-loaded zones — preserve hardcoded zones created in code
+        PolyZone.zones = PolyZone.zones.filter(z => !z.fromDb);
+        zones.forEach(data => {
+            const zone = new PolyZone(data);
+            zone.fromDb = true;
+        });
         mp.console.logInfo(`Loaded ${zones.length} PolyZones from Database.`);
     } catch { }
 });
@@ -420,7 +450,8 @@ mp.events.add('PolyZone:ReceiveNew', (zoneStr: string) => {
         if (existingIdx !== -1) {
             PolyZone.zones.splice(existingIdx, 1);
         }
-        new PolyZone(data);
+        const zone = new PolyZone(data);
+        zone.fromDb = true;
     } catch { }
 });
 

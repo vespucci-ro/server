@@ -135,6 +135,7 @@ const mapMarkers = ref([]);
 const focusMarkerId = ref(null);
 const myPosition = ref({ x: 0, y: 0 });
 let positionInterval = null;
+let sharingTimerInterval = null;
 
 // Share dialog state
 const showShareDialog = ref(false);
@@ -142,6 +143,30 @@ const selectedContact = ref(null);
 const selectedDuration = ref(null);
 const sharedLocations = ref([]);
 const receivedLocations = ref([]);
+
+const onReceivePosition = (x, y) => {
+    myPosition.value = { x, y };
+    updateMapMarkers();
+};
+
+const onShareStarted = (serverShareId, targetPhone) => {
+    console.log(`[MAPS UI] Share started with server shareId: ${serverShareId}`);
+    const localShare = sharedLocations.value.find(s => s.contactPhone === targetPhone && !s.serverShareId);
+    if (localShare) {
+        localShare.serverShareId = serverShareId;
+        console.log('[MAPS UI] Updated local share with server shareId');
+    }
+};
+
+const onUpdateReceived = (locationsJson) => {
+    try {
+        const locations = JSON.parse(locationsJson);
+        receivedLocations.value = locations;
+        updateMapMarkers();
+    } catch (e) {
+        console.error('[MAPS UI] Error parsing received locations:', e);
+    }
+};
 
 // Contact options
 const contactOptions = computed(() => {
@@ -198,39 +223,21 @@ onMounted(() => {
         mp.trigger('phone:contacts:load');
 
         // Listen for position updates
-        mp.events.add('phone:maps:receivePosition', (x, y) => {
-            myPosition.value = { x, y };
-            updateMapMarkers();
-        });
+        mp.events.add('phone:maps:receivePosition', onReceivePosition);
 
         // Listen for share started confirmation from server
-        mp.events.add('phone:maps:shareStarted', (serverShareId, targetPhone) => {
-            console.log(`[MAPS UI] Share started with server shareId: ${serverShareId}`);
-            // Find the local share and update it with server shareId
-            const localShare = sharedLocations.value.find(s => s.contactPhone === targetPhone && !s.serverShareId);
-            if (localShare) {
-                localShare.serverShareId = serverShareId;
-                console.log(`[MAPS UI] Updated local share with server shareId`);
-            }
-        });
+        mp.events.add('phone:maps:shareStarted', onShareStarted);
     }
 
     positionInterval = setInterval(updateMyPosition, 500);
+    updateSharingTimers();
 
     // Listen for received locations
     if (typeof mp !== 'undefined') {
         // Request any existing received locations from client
         mp.trigger('phone:maps:getReceived');
 
-        mp.events.add('phone:maps:updateReceived', (locationsJson) => {
-            try {
-                const locations = JSON.parse(locationsJson);
-                receivedLocations.value = locations;
-                updateMapMarkers();
-            } catch (e) {
-                console.error('[MAPS UI] Error parsing received locations:', e);
-            }
-        });
+        mp.events.add('phone:maps:updateReceived', onUpdateReceived);
     }
 });
 
@@ -238,6 +245,17 @@ onUnmounted(() => {
     if (positionInterval) {
         clearInterval(positionInterval);
         positionInterval = null;
+    }
+
+    if (sharingTimerInterval) {
+        clearInterval(sharingTimerInterval);
+        sharingTimerInterval = null;
+    }
+
+    if (typeof mp !== 'undefined') {
+        mp.events.remove('phone:maps:receivePosition', onReceivePosition);
+        mp.events.remove('phone:maps:shareStarted', onShareStarted);
+        mp.events.remove('phone:maps:updateReceived', onUpdateReceived);
     }
 });
 
@@ -292,7 +310,9 @@ const shareLocation = () => {
 
 // Update sharing timers
 const updateSharingTimers = () => {
-    setInterval(() => {
+    if (sharingTimerInterval) return;
+
+    sharingTimerInterval = setInterval(() => {
         sharedLocations.value = sharedLocations.value.filter(share => {
             if (share.expiresAt === -1) return true; // unlimited
 
@@ -337,7 +357,14 @@ const getTimeRemaining = (share) => {
 
 // Close app
 const closeApp = () => {
-    if (positionInterval) clearInterval(positionInterval);
+    if (positionInterval) {
+        clearInterval(positionInterval);
+        positionInterval = null;
+    }
+    if (sharingTimerInterval) {
+        clearInterval(sharingTimerInterval);
+        sharingTimerInterval = null;
+    }
     phoneData.value.currentApp = null;
 };
 </script>

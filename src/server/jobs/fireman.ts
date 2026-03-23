@@ -1,11 +1,14 @@
 import { Outfits } from "@/players/outfits";
 import { Job } from "./index";
 
+const FIRETRUK_HASH = mp.joaat('firetruk');
+const MAX_REWARD_DISTANCE_TO_TRUCK = 60.0;
+
 Job.Register({
     name: "Pompier",
     description: "Stinge incendiile si protejeaza cetatenii.",
     color: "text-red-500",
-    requiredHours: 20,
+    requiredHours: 0,
     features: [
         { name: "Salariu", icon: "fa-solid fa-dollar-sign", color: "green-400", value: "Variabil" },
         { name: "Vehicul", icon: "fa-solid fa-truck-medical", color: "red-500", value: "Autospeciala" }
@@ -270,23 +273,41 @@ function spawnRandomFire(player: PlayerMp) {
 
 // Event handler for fire extinguished
 mp.events.add('fireman:fireExtinguished', async (player: PlayerMp, _clientReward: number) => {
-    // Override whatever the client requested
-    await Job.RewardPlayer(player, 700);
+    try {
+        const jobVeh = Job.GetJobVehicle(player);
+        if (!jobVeh || !mp.vehicles.exists(jobVeh)) {
+            player.call('Notifications:Show', ['error', 'Pompier', 'Nu ai autospeciala activa.']);
+            return;
+        }
 
-    // Schedule next fire with random delay between 20-50 seconds
-    const randomDelay = (20 + Math.random() * 30) * 1000; // 20-50 seconds in milliseconds
+        if (jobVeh.model !== FIRETRUK_HASH) {
+            player.call('Notifications:Show', ['error', 'Pompier', 'Trebuie sa folosesti autospeciala pompierilor.']);
+            return;
+        }
 
-    // Clear any existing timeout
-    if ((player as any).firemanTimeout) {
-        clearTimeout((player as any).firemanTimeout);
-    }
+        if (jobVeh.dimension !== player.dimension) {
+            player.call('Notifications:Show', ['error', 'Pompier', 'Nu esti in aceeasi dimensiune cu autospeciala.']);
+            return;
+        }
 
-    // Schedule next fire
-    (player as any).firemanTimeout = setTimeout(() => {
+        const distToTruck = player.dist(jobVeh.position);
+        const canReceiveReward = distToTruck <= MAX_REWARD_DISTANCE_TO_TRUCK;
+
+        if (canReceiveReward) {
+            // Override whatever the client requested
+            await Job.RewardPlayer(player, 700);
+        } else {
+            player.call('Notifications:Show', ['warning', 'Pompier', 'Ai stins incendiul, dar esti prea departe de autospeciala pentru recompensa.']);
+        }
+
+        // Always continue the loop immediately, without cooldown.
         if (mp.players.exists(player)) {
             spawnRandomFire(player);
         }
-    }, randomDelay);
-
-    const secondsUntilNext = Math.floor(randomDelay / 1000);
+    } catch (error) {
+        console.error(`[Fireman] Error in fireman:fireExtinguished for ${player.name}:`, error);
+        if (mp.players.exists(player)) {
+            player.call('Notifications:Show', ['error', 'Pompier', 'A aparut o eroare la validarea incendiului stins.']);
+        }
+    }
 });

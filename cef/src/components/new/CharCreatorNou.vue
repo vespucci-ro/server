@@ -1157,6 +1157,12 @@ const confirmCharacter = () => {
 	}
 
 	characterCreationVisible.value = false;
+	const creationPayload = {
+		...character.value,
+		hairStyle: hairTypeOptions.value[hairTypeIndex.value]?.id ?? 0,
+		beardStyle: facialHairOptions.value[facialHairIndex.value]?.id ?? 255,
+		eyebrowStyle: eyebrowsIndex.value
+	};
 	mp.trigger(
 		'cl:createCharacter',
 		character.value.gender === 'male' ? 'mp_m_freemode_01' : 'mp_f_freemode_01',
@@ -1165,7 +1171,8 @@ const confirmCharacter = () => {
 		character.value.varsta,
 		character.value.inaltime,
 		'Nicio',
-		character.value.gender
+		character.value.gender,
+		JSON.stringify(creationPayload)
 	);
 };
 

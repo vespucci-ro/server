@@ -31,6 +31,11 @@ export const PhoneSettings = sequelize.define('PhoneSettings', {
         allowNull: false,
         defaultValue: 50
     },
+    scale: {
+        type: DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 100
+    },
     isSilent: {
         type: DataTypes.BOOLEAN,
         allowNull: false,

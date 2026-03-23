@@ -1,6 +1,7 @@
 import { Core } from '@/core';
 import { OwnedVehicle } from '@/database/models/OwnedVehicles';
 import { Config } from '../../shared/config';
+import { InventoryManager } from '../inventory/manager';
 
 // Helper to determine the random prize based on weighted probabilities
 function getRolledPrize() {
@@ -159,6 +160,44 @@ async function applyPrize(player: PlayerMp, data: any, prize: any) {
         }
 
         return { success: true, message: `Ai castigat un ${prize.name}!` };
+    } else if (prize.type === 'item') {
+        const success = await InventoryManager.addItem(player, prize.itemName, 1);
+        if (!success) return { success: false, message: 'Nu ai loc in inventar!' };
+        return { success: true, message: `Ai castigat ${prize.label}!` };
+    } else if (prize.type === 'vip') {
+        const vipHierarchy: Record<string, number> = { bronze: 1, silver: 2, gold: 3, diamond: 4 };
+        const durationMs = prize.days * 24 * 60 * 60 * 1000;
+        const currentVip = data.vip || { vipType: null, vipDuration: 0 };
+        
+        let newExpiration: number;
+        if (currentVip.vipType && currentVip.vipDuration > Date.now()) {
+            const currentWeight = vipHierarchy[currentVip.vipType] || 0;
+            const newWeight = vipHierarchy[prize.vipType] || 0;
+            
+            if (newWeight < currentWeight) {
+                return { success: true, message: `Ai castigat VIP ${prize.vipType.toUpperCase()} dar ai deja un grad superior activ.` };
+            }
+            if (currentVip.vipType === prize.vipType) {
+                newExpiration = currentVip.vipDuration + durationMs;
+            } else {
+                // Changing to a higher or same-weighted tier, reset duration from now
+                newExpiration = Date.now() + durationMs;
+            }
+        } else {
+            newExpiration = Date.now() + durationMs;
+        }
+
+        data.vip = {
+            vipType: prize.vipType,
+            vipDuration: newExpiration
+        };
+
+        const expiresDate = new Date(newExpiration).toLocaleDateString('ro-RO');
+        if (player.call) {
+            player.call('Notifications:Show', ['success', 'VIP', `Ai activat VIP ${prize.vipType.toUpperCase()} pana la ${expiresDate}!`]);
+        }
+
+        return { success: true, message: `Ai castigat VIP ${prize.vipType.toUpperCase()} pentru ${prize.days} zile!` };
     }
 
     return { success: false, message: 'Premiu necunoscut.' };

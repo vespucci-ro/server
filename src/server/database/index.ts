@@ -1,16 +1,76 @@
-import { Sequelize, QueryTypes } from 'sequelize';
+import { Sequelize } from 'sequelize';
+
+const parseBooleanEnv = (value: string | undefined): boolean => {
+	if (!value) return false;
+	return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
+};
+
+const shouldAlterSchema = parseBooleanEnv(process.env.DB_SYNC_ALTER);
+
+const ensureManualSchemaPatches = async () => {
+	await sequelize.query(`
+		DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'accounts'
+				  AND column_name = 'shopGarageSlots'
+			) THEN
+				ALTER TABLE public.accounts
+				ADD COLUMN "shopGarageSlots" JSONB NOT NULL DEFAULT '{}'::jsonb;
+			END IF;
+		END
+		$$;
+	`);
+
+	await sequelize.query(`
+		DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'owned_vehicles'
+				  AND column_name = 'favorite'
+			) THEN
+				ALTER TABLE public.owned_vehicles
+				ADD COLUMN "favorite" BOOLEAN NOT NULL DEFAULT false;
+			END IF;
+		END
+		$$;
+	`);
+
+	await sequelize.query(`
+		DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'crafting_recipes'
+				  AND column_name = 'craftCost'
+			) THEN
+				ALTER TABLE public.crafting_recipes
+				ADD COLUMN "craftCost" INTEGER NOT NULL DEFAULT 0;
+			END IF;
+		END
+		$$;
+	`);
+};
 
 export const sequelize = new Sequelize('vespucci', 'vespucci', 'Raisen150gti', {
 	host: 'localhost',
 	dialect: 'postgres',
 	logging: false,
 	pool: {
-		max: 50,              // Increased for high concurrency (1000 max players)
-		min: 10,              // Keep connections alive
-		acquire: 60000,       // 60s timeout for slow queries
+		max: 50, // Increased for high concurrency (1000 max players)
+		min: 10, // Keep connections alive
+		acquire: 60000, // 60s timeout for slow queries
 		idle: 10000,
-		evict: 1000,          // Check idle connections every second
-		maxUses: 5000         // Recycle after 5000 uses
+		evict: 1000, // Check idle connections every second
+		maxUses: 5000 // Recycle after 5000 uses
 	}
 });
 
@@ -40,6 +100,7 @@ sequelize
 		await import('./models/AlphaNetItems');
 		await import('./models/CraftingTable');
 		await import('./models/CraftingRecipe');
+		await import('./models/Plants');
 
 		await import('./models/PolyZones');
 
@@ -81,67 +142,32 @@ sequelize
 		// Only enable during schema changes, then disable again.
 		// Dropping indexes on every restart kills query performance!
 
-		/*
-				// ⚠️ WARNING: Index dropping disabled for performance!
-				// Only enable during schema changes, then disable again.
-				// Dropping indexes on every restart kills query performance!
-
-				// Uncomment ONLY when you need to reset indexes during development:
-
-		*/
-		try {
-			// Drop Unique Constraints first
-			const constraints = await sequelize.query(
-				`
-						SELECT table_name, constraint_name
-						FROM information_schema.table_constraints
-						WHERE constraint_schema = 'public'
-						AND constraint_type = 'UNIQUE'
-					`,
-				{ type: QueryTypes.SELECT }
-			);
-
-			for (const constraint of constraints as any[]) {
-				await sequelize.query(`ALTER TABLE "${constraint.table_name}" DROP CONSTRAINT "${constraint.constraint_name}" CASCADE`);
-			}
-
-			// Then Drop Indexes (excluding Primary Keys)
-			const indexes = await sequelize.query(
-				`
-						SELECT i.relname AS index_name
-						FROM pg_class t, pg_class i, pg_index ix, pg_namespace n
-						WHERE t.oid = ix.indrelid
-						AND i.oid = ix.indexrelid
-						AND n.oid = t.relnamespace
-						AND n.nspname = 'public'
-						AND NOT ix.indisprimary
-					`,
-				{ type: QueryTypes.SELECT }
-			);
-
-			for (const index of indexes as any[]) {
-				await sequelize.query(`DROP INDEX IF EXISTS "${index.index_name}" CASCADE`);
-			}
-			console.log('✅ All indexes and unique constraints purged.');
-		} catch (error) {
-			console.log('Error purging indexes:', error);
+		if (shouldAlterSchema) {
+			console.log('🔄 Synchronizing database schema (alter: true) [DB_SYNC_ALTER enabled]...');
+			await sequelize.sync({ alter: true });
+		} else {
+			console.log('🔄 Synchronizing database schema (safe mode, alter disabled)...');
+			await sequelize.sync();
 		}
 
-		console.log('🔄 Synchronizing database schema (alter: true)...');
-		await sequelize.sync({ alter: true });
+		await ensureManualSchemaPatches();
 		console.log('✅ All tables have been created/updated successfully.');
 
 		// Seed items
-		const { seedFoodAndDrinkItems, seedAlphaNetItems, seedClothingItems } = await import('./seed-items');
+		const { seedFoodAndDrinkItems, seedAlphaNetItems, seedCraftingRecipes } = await import('./seed-items');
 		await seedFoodAndDrinkItems();
 		await seedAlphaNetItems();
-		await seedClothingItems();
+		await seedCraftingRecipes();
+		// await seedClothingItems();
 
 		const { initializeMapChests } = await import('../inventory/chest-manager');
 		await initializeMapChests();
 
 		const { initializeCraftingSystem } = await import('../inventory/crafting-manager');
 		await initializeCraftingSystem();
+
+		const { initializePlants } = await import('../farming/plants');
+		await initializePlants();
 
 		// Create performance indexes
 		// await createPerformanceIndexes();

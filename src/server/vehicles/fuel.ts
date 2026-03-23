@@ -180,8 +180,15 @@ mp.events.add("fuel:updateLevel", (player: PlayerMp, vehicle: VehicleMp, fuelLev
 
     // Only the driver can update fuel
     if (player.vehicle === vehicle && player.seat === 0) {
-        const safeFuel = Math.max(0, Number(fuelLevel) || 0);
+        const safeFuel = Math.max(0, Math.min(100, Number(fuelLevel) || 0));
         vehicle.setVariable('fuelLevel', safeFuel);
+
+        if (safeFuel <= 0) {
+            vehicle.setVariable('engine', false);
+            vehicle.setVariable('engineState', false);
+            mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [vehicle.id, false]);
+        }
+
         // OPTIMIZATION: Removed immediate DB update every 5 seconds.
         // Fuel is saved on vehicle park and via periodic staggered save.
     }

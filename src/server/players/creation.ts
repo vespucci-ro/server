@@ -159,28 +159,64 @@ export function getPlayerAppearance(player: PlayerMp) {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
     ];
 
+    const blend = player.getHeadBlend();
     let headBlend = [
-        player.getHeadBlend().shapes[0],
-        player.getHeadBlend().shapes[1],
-        player.getHeadBlend().shapes[2],
-        player.getHeadBlend().skins[0],
-        player.getHeadBlend().skins[1],
-        player.getHeadBlend().skins[2],
-        player.getHeadBlend().shapeMix,
-        player.getHeadBlend().skinMix,
-        player.getHeadBlend().thirdMix,
+        blend.shapes[0],
+        blend.shapes[1],
+        blend.shapes[2],
+        blend.skins[0],
+        blend.skins[1],
+        blend.skins[2],
+        blend.shapeMix,
+        blend.skinMix,
+        blend.thirdMix,
     ] as any;
 
     let faceFeatures = face_features.map((featureIndex) => {
         return player.getFaceFeature(featureIndex);
     });
 
-    //0-12
-    let headOverlays = Array.from({ length: 13 }, (_, i) => i).map(
-        (overlayId) => {
-            return player.getHeadOverlay(overlayId);
+    //0-12 - store overlays in a stable tuple format [style, opacity, color, secondColor]
+    const normalizeOverlay = (overlay: any): [number, number, number, number] => {
+        const toInt = (v: any, fallback: number) => {
+            const n = parseInt(v);
+            return isNaN(n) ? fallback : n;
+        };
+        const toFloat = (v: any, fallback: number) => {
+            const n = parseFloat(v);
+            return isNaN(n) ? fallback : n;
+        };
+
+        if (Array.isArray(overlay)) {
+            return [
+                toInt(overlay[0], 255),
+                toFloat(overlay[1], 0),
+                toInt(overlay[2], 0),
+                toInt(overlay[3], 0),
+            ];
         }
-    );
+
+        if (overlay && typeof overlay === 'object') {
+            const value = overlay.value ?? overlay.style ?? overlay.id ?? overlay.overlayValue;
+            const opacity = overlay.opacity ?? overlay.alpha;
+            const color = overlay.color ?? overlay.colour ?? overlay.colorType;
+            const secondColor = overlay.secondColor ?? overlay.secondColour ?? color;
+
+            return [
+                toInt(value, 255),
+                toFloat(opacity, 0),
+                toInt(color, 0),
+                toInt(secondColor, 0),
+            ];
+        }
+
+        return [255, 0, 0, 0];
+    };
+
+    let headOverlays = Array.from({ length: 13 }, (_, i) => i).map((overlayId) => {
+        const raw = player.getHeadOverlay(overlayId);
+        return normalizeOverlay(raw);
+    });
 
     let hairColor = player.hairColor;
     let hairHighlightColor = player.hairHighlightColor;
@@ -285,9 +321,35 @@ function setPlayerAppearance(player: PlayerMp, appearance: any) {
 
     if (appearance.headOverlays) {
         appearance.headOverlays.forEach((overlay: any, index: number) => {
-            if (overlay) {
-                player.setHeadOverlay(index, overlay);
+            if (!overlay) return;
+
+            const toInt = (v: any, fallback: number) => {
+                const n = parseInt(v);
+                return isNaN(n) ? fallback : n;
+            };
+            const toFloat = (v: any, fallback: number) => {
+                const n = parseFloat(v);
+                return isNaN(n) ? fallback : n;
+            };
+
+            let style = 255;
+            let opacity = 0;
+            let color = 0;
+            let secondColor = 0;
+
+            if (Array.isArray(overlay)) {
+                style = toInt(overlay[0], 255);
+                opacity = toFloat(overlay[1], 0);
+                color = toInt(overlay[2], 0);
+                secondColor = toInt(overlay[3], color);
+            } else if (typeof overlay === 'object') {
+                style = toInt(overlay.value ?? overlay.style ?? overlay.id ?? overlay.overlayValue, 255);
+                opacity = toFloat(overlay.opacity ?? overlay.alpha, 0);
+                color = toInt(overlay.color ?? overlay.colour ?? overlay.colorType, 0);
+                secondColor = toInt(overlay.secondColor ?? overlay.secondColour, color);
             }
+
+            player.setHeadOverlay(index, [style, opacity, color, secondColor]);
         });
     }
 
@@ -299,6 +361,49 @@ function setPlayerAppearance(player: PlayerMp, appearance: any) {
         player.eyeColor = parseInt(appearance.eyeColor) || 0;
     }
 }
+
+const MALE_FREEMODE = 'mp_m_freemode_01';
+const FEMALE_FREEMODE = 'mp_f_freemode_01';
+
+const normalizeGender = (raw: any): 'male' | 'female' | null => {
+    const value = String(raw || '').trim().toLowerCase();
+    if (!value) return null;
+
+    if (value === 'male' || value === 'm' || value === 'man' || value === 'masculin' || value === 'masculină') {
+        return 'male';
+    }
+    if (value === 'female' || value === 'f' || value === 'woman' || value === 'feminin' || value === 'feminină') {
+        return 'female';
+    }
+
+    return null;
+};
+
+const isFreemodeModelString = (model: any): model is string => {
+    const normalized = String(model || '').trim().toLowerCase();
+    return normalized === MALE_FREEMODE || normalized === FEMALE_FREEMODE;
+};
+
+const getCurrentFreemodeModelString = (player: PlayerMp): string | null => {
+    const currentHash = Number(player.model);
+    if (currentHash === mp.joaat(MALE_FREEMODE)) return MALE_FREEMODE;
+    if (currentHash === mp.joaat(FEMALE_FREEMODE)) return FEMALE_FREEMODE;
+    return null;
+};
+
+const resolveCharacterModel = (player: PlayerMp, character: any): string | null => {
+    const normalizedGender = normalizeGender(character?.gender);
+    if (normalizedGender === 'male') return MALE_FREEMODE;
+    if (normalizedGender === 'female') return FEMALE_FREEMODE;
+
+    const savedModel = String(character?.model || '').trim().toLowerCase();
+    if (isFreemodeModelString(savedModel)) {
+        return savedModel;
+    }
+
+    // Last fallback: keep current freemode model if already valid.
+    return getCurrentFreemodeModelString(player);
+};
 
 mp.events.add(
     "sv:updateComponent",
@@ -332,8 +437,27 @@ mp.events.add(
     }
 );
 
-mp.events.add('sv:createCharacter', async (player: PlayerMp, model: string, nume: string, prenume: string, varsta: number, inaltime: number, nationality: string, gender: string) => {
+mp.events.add('sv:createCharacter', async (player: PlayerMp, model: string, nume: string, prenume: string, varsta: number, inaltime: number, nationality: string, gender: string, characterJson: string = "{}") => {
     let playerData = await Core.GetPlayerData(player)
+
+    let charData: any = null;
+    try {
+        charData = JSON.parse(characterJson || '{}');
+    } catch (e) {
+        console.error(`[CREATION] Could not parse characterJson on creation for ${player.name}:`, e);
+        charData = null;
+    }
+
+    // Preserve what the player edited in creator before any model switch resets runtime face data.
+    const preModelAppearance = getPlayerAppearance(player);
+    const preModelHair = player.getClothes(2);
+
+    const normalizedGender = normalizeGender(gender);
+    const canonicalModel = normalizedGender === 'female'
+        ? FEMALE_FREEMODE
+        : normalizedGender === 'male'
+            ? MALE_FREEMODE
+            : (isFreemodeModelString(model) ? String(model).trim().toLowerCase() : getCurrentFreemodeModelString(player));
 
     playerData.character.name = nume
     playerData.character.surname = prenume
@@ -341,39 +465,137 @@ mp.events.add('sv:createCharacter', async (player: PlayerMp, model: string, nume
     playerData.character.height = inaltime
     playerData.character.nationality = nationality
     playerData.character.gender = gender
-    playerData.character.model = model
+    playerData.character.model = canonicalModel || MALE_FREEMODE
+
+    if (canonicalModel) {
+        const modelHash = mp.joaat(canonicalModel);
+        if (player.model !== modelHash) {
+            player.model = modelHash;
+            setPlayerAppearance(player, preModelAppearance);
+        }
+    }
+
+    const starterClothes = {
+        components: DEFAULT_STARTER_CLOTHES.components.map((comp) => ({ ...comp })),
+        props: DEFAULT_STARTER_CLOTHES.props.map((prop) => ({ ...prop }))
+    };
+
+    const starterHair = starterClothes.components.find((comp) => comp.componentId === 2);
+    if (starterHair) {
+        const toInt = (v: any, fallback: number) => {
+            const n = parseInt(v);
+            return isNaN(n) ? fallback : n;
+        };
+
+        const requestedHairStyle = toInt(charData?.hairStyle, -1);
+        const preHairDrawable = toInt(preModelHair?.drawable, -1);
+        const preHairTexture = toInt(preModelHair?.texture, 0);
+        const preHairPalette = toInt(preModelHair?.palette, 0);
+
+        starterHair.drawable = requestedHairStyle >= 0 ? requestedHairStyle : (preHairDrawable >= 0 ? preHairDrawable : starterHair.drawable);
+        starterHair.texture = preHairTexture >= 0 ? preHairTexture : starterHair.texture;
+        starterHair.palette = preHairPalette >= 0 ? preHairPalette : starterHair.palette;
+    }
 
     // Apply default starter clothes
-    DEFAULT_STARTER_CLOTHES.components.forEach(comp => {
+    starterClothes.components.forEach(comp => {
         player.setClothes(comp.componentId, comp.drawable, comp.texture, comp.palette);
     });
-    DEFAULT_STARTER_CLOTHES.props.forEach(prop => {
+    starterClothes.props.forEach(prop => {
         player.setProp(prop.propId, prop.drawable, prop.texture);
     });
 
     // Get current appearance and save default starter clothes
     const currentAppearance = getPlayerAppearance(player);
+
+    // OVERRIDE appearance with exact values from frontend payload when available.
+    if (charData) {
+        const toInt = (v: any, fallback: number) => {
+            const n = parseInt(v);
+            return isNaN(n) ? fallback : n;
+        };
+        const toFloat = (v: any, fallback: number) => {
+            const n = parseFloat(v);
+            return isNaN(n) ? fallback : n;
+        };
+        const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+        const father = toInt(charData.fatherId, 0);
+        const mother = toInt(charData.motherId, 21);
+        const similarityRaw = toFloat(charData.similarity, 25);
+        const similarityNormalized = clamp(1 - similarityRaw / 50, 0, 1);
+        currentAppearance.headBlend = [
+            father,
+            mother,
+            0,
+            father,
+            mother,
+            0,
+            similarityNormalized,
+            0,
+            0
+        ];
+
+        if (Array.isArray(charData.features) && charData.features.length >= 20) {
+            currentAppearance.faceFeatures = charData.features.slice(0, 20).map((val: any) => {
+                const n = toFloat(val, 25);
+                return clamp((n - 25) / 25, -1, 1);
+            });
+
+            if (charData.eyebrows) {
+                if (charData.eyebrows.height !== undefined) currentAppearance.faceFeatures[6] = clamp((toFloat(charData.eyebrows.height, 25) - 25) / 25, -1, 1);
+                if (charData.eyebrows.forward !== undefined) currentAppearance.faceFeatures[7] = clamp((toFloat(charData.eyebrows.forward, 25) - 25) / 25, -1, 1);
+            }
+        }
+
+        if (charData.eyes && charData.eyes.colorId !== undefined) {
+            currentAppearance.eyeColor = toInt(charData.eyes.colorId, currentAppearance.eyeColor ?? 0);
+        }
+
+        if (charData.hair) {
+            if (charData.hair.primaryColorId !== undefined) {
+                currentAppearance.hairColor = toInt(charData.hair.primaryColorId, currentAppearance.hairColor ?? 0);
+            }
+
+            if (charData.hair.secondaryColorId !== undefined) {
+                currentAppearance.hairHighlightColor = toInt(charData.hair.secondaryColorId, currentAppearance.hairHighlightColor ?? 0);
+            }
+
+            const ensureOverlay = (idx: number) => {
+                if (!Array.isArray(currentAppearance.headOverlays)) currentAppearance.headOverlays = Array.from({ length: 13 }, () => [255, 0, 0, 0]);
+                if (!Array.isArray(currentAppearance.headOverlays[idx])) currentAppearance.headOverlays[idx] = [255, 0, 0, 0];
+            };
+
+            // Beard overlay (1)
+            ensureOverlay(1);
+            const beardStyle = toInt(charData.beardStyle, currentAppearance.headOverlays[1][0] ?? 255);
+            const beardColor = toInt(charData.hair.facialColorId, currentAppearance.headOverlays[1][2] ?? 0);
+            currentAppearance.headOverlays[1] = [beardStyle, 1.0, beardColor, beardColor];
+
+            // Eyebrow overlay (2)
+            ensureOverlay(2);
+            const eyebrowStyle = toInt(charData.eyebrowStyle, currentAppearance.headOverlays[2][0] ?? 0);
+            const eyebrowColor = toInt(charData.hair.secondaryColorId, currentAppearance.headOverlays[2][2] ?? 0);
+            currentAppearance.headOverlays[2] = [eyebrowStyle, 1.0, eyebrowColor, eyebrowColor];
+        }
+    }
+
+    setPlayerAppearance(player, currentAppearance);
+
     playerData.character.appearance = currentAppearance;
-    playerData.character.clothes = DEFAULT_STARTER_CLOTHES;
+    playerData.character.clothes = starterClothes;
 
     // Log saved components for debugging
     console.log(`[CREATION] Saving character ${nume} ${prenume}:`);
-    console.log(`[CREATION] Clothes components: ${JSON.stringify(DEFAULT_STARTER_CLOTHES.components.slice(0, 3))}`);
-
-    // Set initial spawn position
-    playerData.position = {
-        x: Config.InitialSpawn.x,
-        y: Config.InitialSpawn.y,
-        z: Config.InitialSpawn.z,
-        heading: Config.InitialSpawn.heading
-    };
+    console.log(`[CREATION] Clothes components: ${JSON.stringify(starterClothes.components.slice(0, 3))}`);
 
     await Core.SavePlayer(player, playerData)
     await Core.SavePlayerToDatabase(player)
 
-    // Teleport
+    // After creating character, place player at configured initial spawn.
+    player.dimension = 0;
     player.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
-    player.heading = Config.InitialSpawn.heading;
+    player.setHeading(Config.InitialSpawn.heading);
 
     console.log(`[CREATION] Character and clothes saved for ${player.name}`);
     setTimeout(async () => {
@@ -394,46 +616,102 @@ mp.events.add('creation:saveClothes', async (player: PlayerMp) => {
     try {
         let playerData = await Core.GetPlayerData(player)
         playerData.character.clothes = getPlayerClothes(player)
-        playerData.character.appearance = getPlayerAppearance(player)
-
-        // Set initial position
-        playerData.position = {
-            x: Config.InitialSpawn.x,
-            y: Config.InitialSpawn.y,
-            z: Config.InitialSpawn.z,
-            heading: Config.InitialSpawn.heading
-        };
 
         await Core.SavePlayer(player, playerData)
         await Core.SavePlayerToDatabase(player)
 
         // Reset dimension to 0
         player.dimension = 0;
-
-        // Teleport player
-        player.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
-        player.heading = Config.InitialSpawn.heading;
-        console.log(`[CREATION] Clothes saved, dimension reset, and player teleported.`);
+        console.log(`[CREATION] Clothes saved and dimension reset.`);
     } catch (error) {
         console.error(`[CREATION] Error saving clothes:`, error);
     }
 })
 
+// === Mask Shop Feature Sync Overrides ===
+mp.events.addProc('sv:getFaceFeatures', async (player: PlayerMp) => {
+    try {
+        const playerData = await Core.GetPlayerData(player);
+        if (playerData?.character?.appearance?.faceFeatures) {
+            return playerData.character.appearance.faceFeatures;
+        }
+        return Array(20).fill(0.0);
+    } catch (e) {
+        return Array(20).fill(0.0);
+    }
+});
+
+mp.events.add('sv:saveMaskFeatures', async (player: PlayerMp, featuresJson: string) => {
+    try {
+        const charData = JSON.parse(featuresJson);
+        const floatFeatures = charData.map((val: number) => (val - 25) / 25);
+        
+        const playerData = await Core.GetPlayerData(player);
+        if (playerData && playerData.character) {
+            if (!playerData.character.appearance) playerData.character.appearance = {};
+            playerData.character.appearance.faceFeatures = floatFeatures;
+            
+            await Core.SavePlayer(player, playerData);
+            await Core.SavePlayerToDatabase(player);
+        }
+    } catch (e) {
+        console.error(`[MASKS] Failed to serialize mask UI face features for ${player.name}`);
+    }
+});
+// ===================================
+
+mp.events.add('creation:loadClothes', async (player: PlayerMp) => {
+    let playerData = await Core.GetPlayerData(player);
+    
+    // Apply appearance and clothes from saved data
+    if (playerData.character && playerData.character.appearance) {
+        setPlayerAppearance(player, playerData.character.appearance);
+    }
+    if (playerData.character && playerData.character.clothes) {
+        setPlayerClothes(player, playerData.character.clothes);
+    }
+    
+    // Resolve model safely: never default unknown gender/model to female.
+    if (playerData.character) {
+        const resolvedModel = resolveCharacterModel(player, playerData.character);
+        if (resolvedModel) {
+            const modelHash = mp.joaat(resolvedModel);
+            if (player.model !== modelHash) {
+                player.model = modelHash;
+                // Need to re-apply if model changes as features are lost
+                if (playerData.character.appearance) setPlayerAppearance(player, playerData.character.appearance);
+                if (playerData.character.clothes) setPlayerClothes(player, playerData.character.clothes);
+            }
+
+            // Self-heal stored model to a canonical value for future loads.
+            if (String(playerData.character.model || '').trim().toLowerCase() !== resolvedModel) {
+                playerData.character.model = resolvedModel;
+                await Core.SavePlayer(player, playerData);
+            }
+        }
+    }
+
+    // Apply tattoos again just in case
+    setPlayerTattoos(player);
+});
+
 mp.events.add('Core:SetClothes', async (player: PlayerMp) => {
     let playerData = await Core.GetPlayerData(player)
 
-    // Set the player model based on saved character data
-    if (playerData.character && playerData.character.model) {
-        const targetModel = mp.joaat(playerData.character.model);
-        if (player.model !== targetModel) {
-            player.model = targetModel;
-        }
-    } else if (playerData.character && playerData.character.gender) {
-        // Fallback to gender if model is not set
-        const model = playerData.character.gender === 'male' ? 'mp_m_freemode_01' : 'mp_f_freemode_01';
-        const modelHash = mp.joaat(model);
-        if (player.model !== modelHash) {
-            player.model = modelHash;
+    // Set model only from validated/normalized data.
+    if (playerData.character) {
+        const resolvedModel = resolveCharacterModel(player, playerData.character);
+        if (resolvedModel) {
+            const modelHash = mp.joaat(resolvedModel);
+            if (player.model !== modelHash) {
+                player.model = modelHash;
+            }
+
+            // Self-heal stored model to avoid future ambiguity.
+            if (String(playerData.character.model || '').trim().toLowerCase() !== resolvedModel) {
+                playerData.character.model = resolvedModel;
+                await Core.SavePlayer(player, playerData);
+            }
         }
     }
 

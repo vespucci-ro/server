@@ -1,13 +1,68 @@
+# Node dependencies
 node_modules/
-db-backups/
-*.log
-.env
-# Huge Binary Files
-ragemp-server
-*.tar.gz
-*.rpf
-*.zip
+package-lock.json
+
+# User uploads (cerute de tine)
+phonephotos/
+phonevideos/
+cef/src/pages/phonevideos/
+**/phonephotos/
+**/phonevideos/
+**/screenshots/
+
+# Media generate in CEF build/public
+cef/public/phonephotos/
 cef/public/phonevideos/
-fastdl_snapshot/
+cef/public/screenshots/
 cef/dist/client/phonephotos/
 cef/dist/client/phonevideos/
+cef/dist/client/screenshots/
+cef/dist/server/pages/phonevideos/
+
+# Resources mari/binare (cerute de tine)
+client_packages/game_resources/dlcpacks/
+client_packages/game_resources/audio/
+**/*.awc
+**/*.ybn
+**/*.ydr
+**/*.ytd
+**/*.ymap
+**/*.rpf
+
+# Fisiere media mari
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.m4v
+*.mp3
+*.wav
+*.flac
+*.aac
+*.ogg
+*.heic
+
+# Dumps și log-uri
+dumps/
+*.heapsnapshot
+*.log
+fastdl_snapshot/
+
+# Arhive mari
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+*.bz2
+*.xz
+
+# VS Code & Tools
+.vscode/
+.VSCodeCounter/
+*.vsix
+
+# OS files
+.DS_Store
+Thumbs.db

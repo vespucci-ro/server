@@ -3,6 +3,9 @@ import { TextUI } from './nui/textui';
 import { Keybinds } from './keybinds';
 import { MarketsConfig, MarketConfig } from '../shared/markets_config';
 
+const EXCLUDED_MARKET_IDS = new Set([28]);
+const ACTIVE_MARKETS = MarketsConfig.filter((market) => !EXCLUDED_MARKET_IDS.has(market.id));
+
 let currentMarket: MarketConfig | null = null;
 let isMenuOpen = false;
 
@@ -10,7 +13,7 @@ let isMenuOpen = false;
 import { blipManager } from './index';
 
 mp.events.add('playerReady', () => {
-    MarketsConfig.forEach(m => {
+    ACTIVE_MARKETS.forEach(m => {
         blipManager.createBlip(
             m.name,
             new mp.Vector3(m.position.x, m.position.y, m.position.z),
@@ -24,6 +27,11 @@ mp.events.add('playerReady', () => {
 
 // Render Loop for TextUI
 mp.events.add('render', () => {
+    // Self-heal: if UI focus/cursor is gone, the market should not remain flagged as open.
+    if (isMenuOpen && !mp.gui.cursor.visible) {
+        isMenuOpen = false;
+    }
+
     // If menu is open, ensure TextUI is hidden and assume interaction is handled by UI
     if (isMenuOpen) {
         TextUI.Hide();
@@ -36,7 +44,7 @@ mp.events.add('render', () => {
     let nearMarket = null;
 
     // Draw markers at all markets
-    for (const m of MarketsConfig) {
+    for (const m of ACTIVE_MARKETS) {
         mp.game.graphics.drawMarker(
             2,
             m.position.x,
@@ -49,7 +57,7 @@ mp.events.add('render', () => {
     }
 
     // Check proximity for TextUI
-    for (const m of MarketsConfig) {
+    for (const m of ACTIVE_MARKETS) {
         const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, m.position.x, m.position.y, m.position.z);
         if (dist < 2.0) {
             nearMarket = m;
@@ -69,7 +77,7 @@ mp.events.add('render', () => {
 // Register Keybind
 Keybinds.register('INTERACT_MARKET', true, () => {
     if (mp.gui.cursor.visible) return;
-    if (currentMarket && !isMenuOpen) {
+    if (currentMarket) {
         OpenMarket(currentMarket);
     }
 }, 0x45); // E key
@@ -97,6 +105,11 @@ mp.events.add('market:close', () => {
 
 // Forward local checkout to server
 mp.events.add('market:checkout', (data: string) => {
+    // Fail-safe: guarantee local market UI state is reset on checkout.
+    isMenuOpen = false;
+    TextUI.Hide();
+    NUI.call('market:toggle', JSON.stringify({ visible: false }));
+    NUI.SetFocus(false, false);
     mp.events.callRemote('market:checkout', data);
 });
 

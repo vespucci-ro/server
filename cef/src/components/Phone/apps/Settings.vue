@@ -93,6 +93,16 @@
                         <input type="range" v-model.number="phoneData.brightness" @input="debounceSave" min="10" max="100" class="slider" />
                     </div>
                     <div class="row">
+                        <div class="icon bg-blue-400/80"><i class="fa-solid fa-expand"></i></div>
+                        <div class="flex-1">
+                            <div class="text-sm">Mărime Telefon</div>
+                            <div class="text-[10px] text-white/50">{{ phoneData.scale }}%</div>
+                        </div>
+                    </div>
+                    <div class="px-4 pb-4">
+                        <input type="range" v-model.number="phoneData.scale" @input="debounceSave" min="60" max="140" class="slider" />
+                    </div>
+                    <div class="row">
                         <div class="icon bg-pink-500/80"><i class="fa-solid fa-image"></i></div>
                         <div class="flex-1">
                             <div class="text-sm">Wallpaper</div>
@@ -237,7 +247,7 @@ const togglePermission = (appId) => {
 
 const saveSettings = () => {
     if (typeof mp !== 'undefined') {
-        mp.trigger('phone:settings:update', phoneData.value.brightness, phoneData.value.volume, phoneData.value.isSilent, phoneData.value.background);
+        mp.trigger('phone:settings:update', phoneData.value.brightness, phoneData.value.volume, phoneData.value.isSilent, phoneData.value.background, phoneData.value.scale);
     }
 };
 

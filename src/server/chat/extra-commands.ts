@@ -121,3 +121,38 @@ Chat.RegisterCommand('anno', async (player: PlayerMp, args: string[]) => {
 
     Chat.SendMessageToAll(`[ANUNȚ ADMIN] ${playerName}: ${message}`, 'system');
 }, 1);
+
+import { Outfits } from '../players/outfits';
+
+// ===== /aduty - Admin Duty =====
+Chat.RegisterCommand('aduty', async (player: PlayerMp, args: string[]) => {
+    const playerData = await Core.GetPlayerData(player);
+    if (!playerData || playerData.admin < 1) {
+        return Chat.SendMessageToPlayer(player, 'Nu ai acces la această comandă.', 'error');
+    }
+
+    const currentDuty = player.getVariable('aduty') || false;
+    const newDuty = !currentDuty;
+    
+    player.setVariable('aduty', newDuty);
+
+    if (newDuty) {
+        // Turning ON duty
+        const adminLevel = playerData.admin;
+        let outfitName = `admin${adminLevel}`;
+        if (adminLevel > 6) {
+            outfitName = 'outfitowner';
+        }
+
+        const loaded = await Outfits.load(player, outfitName);
+        if (!loaded) {
+            Chat.SendMessageToPlayer(player, `Nu ai setat outfitul ${outfitName} pentru nivelul tău de admin. Duty activat fară outfit.`, 'error');
+        }
+
+        Chat.SendMessageToPlayer(player, 'Ai intrat la datorie.', 'success');
+    } else {
+        // Turning OFF duty
+        await Outfits.unload(player);
+        Chat.SendMessageToPlayer(player, 'Ai ieșit de la datorie.', 'error');
+    }
+}, 1);

@@ -70,7 +70,7 @@ const props = defineProps({
 
 const emit = defineEmits(['request-close']);
 
-const DEFAULT_PRESETS = ['32.00', '50.00', '75.00', '100.00', '150.00'];
+const DEFAULT_PRESETS = ['32', '50', '75', '100', '150'];
 
 const presets = ref([...DEFAULT_PRESETS]);
 const currentPresetIndex = ref(0);
@@ -84,6 +84,14 @@ const isDragging = ref(false);
 const dragStartX = ref(0);
 const dragStartVolume = ref(0);
 const mp = window.mp;
+
+const normalizeFrequency = (raw) => {
+	const parsed = Number.parseFloat(String(raw || '').replace(',', '.'));
+	if (!Number.isFinite(parsed) || parsed < 0 || parsed > 999) return '';
+
+	const fixed = (Math.round(parsed * 100) / 100).toFixed(2);
+	return fixed.replace(/\.00$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+};
 
 // ========================================
 // Audio System
@@ -209,7 +217,7 @@ const registerEvents = () => {
 	// Listen for server setting presets
 	mp.events.add('radio:setPresets', (data) => {
 		if (data.presets) {
-			presets.value = data.presets;
+			presets.value = data.presets.map((freq) => normalizeFrequency(freq)).filter((freq) => !!freq);
 			if (presets.value.length > 0) {
 				currentFreq.value = presets.value[currentPresetIndex.value] || presets.value[0];
 			}
@@ -251,10 +259,18 @@ const savePresets = () => {
 
 // Update current preset when frequency is manually changed
 watch(currentFreq, (newFreq) => {
-	if (newFreq && newFreq !== presets.value[currentPresetIndex.value]) {
-		presets.value[currentPresetIndex.value] = newFreq;
+	const normalized = normalizeFrequency(newFreq);
+	if (!normalized) return;
+
+	if (normalized !== currentFreq.value) {
+		currentFreq.value = normalized;
+		return;
+	}
+
+	if (normalized !== presets.value[currentPresetIndex.value]) {
+		presets.value[currentPresetIndex.value] = normalized;
 		savePresets();
-		notifyFrequencyChange(newFreq);
+		notifyFrequencyChange(normalized);
 	}
 });
 
@@ -287,7 +303,7 @@ const handleInput = (event) => {
 		result += '.';
 	}
 
-	currentFreq.value = result;
+	currentFreq.value = normalizeFrequency(result) || result;
 
 	// Restore cursor position
 	nextTick(() => {
@@ -365,7 +381,7 @@ const switchPreset = (direction) => {
 		: (currentPresetIndex.value + 1) % presets.value.length;
 
 	currentPresetIndex.value = newIndex;
-	currentFreq.value = presets.value[newIndex];
+	currentFreq.value = normalizeFrequency(presets.value[newIndex]) || presets.value[newIndex];
 	notifyFrequencyChange(currentFreq.value);
 };
 
@@ -387,12 +403,12 @@ const applyOpenData = (dataInput) => {
 	const data = typeof dataInput === 'string' ? JSON.parse(dataInput) : dataInput;
 
 	if (data.presets) {
-		presets.value = data.presets;
+		presets.value = data.presets.map((freq) => normalizeFrequency(freq)).filter((freq) => !!freq);
 		currentPresetIndex.value = 0;
 		currentFreq.value = presets.value[0];
 	}
 	if (data.frequency) {
-		currentFreq.value = data.frequency;
+		currentFreq.value = normalizeFrequency(data.frequency) || data.frequency;
 	}
 	if (data.volume !== undefined) {
 		volume.value = data.volume;

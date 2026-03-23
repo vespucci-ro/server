@@ -1,7 +1,9 @@
+
 import { Core } from "@/core";
 import { Job } from ".";
 
 let jobVehs = new Map<number, VehicleMp>();
+let lastCurierStart = 0;
 
 Job.Register({
     name: 'Curierat',
@@ -19,6 +21,13 @@ Job.Register({
         { name: "Vehicul", icon: "fa-solid fa-truck", color: "red-500", value: "Boxville" }
     ],
     async onStart(player: PlayerMp) {
+        const now = Date.now();
+        if (now - lastCurierStart < 120000) {
+            const remaining = Math.ceil((120000 - (now - lastCurierStart)) / 1000);
+            Core.Notification(player, 'error', 'Curier', `Trebuie să aștepți ${remaining} secunde pentru a începe munca din nou.`);
+            return;
+        }
+
         const spawnPos = new mp.Vector3(61.8231, 125.1485, 79.1109);
         let isAreaFree = await Core.IsAreaFree(player, spawnPos, 5);
 
@@ -26,6 +35,8 @@ Job.Register({
             Core.Notification(player, 'error', 'Curier', 'Parcarea este ocupata.');
             return;
         }
+
+        lastCurierStart = Date.now();
 
         let jobveh = mp.vehicles.new(mp.joaat('nspeedo'), spawnPos, {
             heading: 159.57,

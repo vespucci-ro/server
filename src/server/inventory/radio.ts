@@ -1,9 +1,64 @@
 import { playerToGroup, playerToGlobal } from '../players/voice';
 import { RadioPresets } from '../database/models/RadioPresets';
+import { Core } from '../core';
+import { isMemberOfFaction } from '../factions';
 
-const DEFAULT_PRESETS = ['32.00', '50.00', '75.00', '100.00', '150.00'];
+const DEFAULT_PRESETS = ['32', '50', '75', '100', '150'];
 
 const activeRadios = new Map<number, string>();
+
+const normalizeFrequency = (raw: string): string => {
+    const parsed = Number.parseFloat(String(raw || '').replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 999) return '';
+
+    const rounded = Math.round(parsed * 100) / 100;
+    const fixed = rounded.toFixed(2);
+
+    // Strip trailing zeros and trailing decimal point (e.g. 32.00 -> 32)
+    return fixed.replace(/\.00$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+};
+
+const canUseFrequency = async (player: PlayerMp, frequency: string): Promise<{ ok: boolean; reason?: string; normalized: string }> => {
+    const normalized = normalizeFrequency(frequency);
+    if (!normalized) {
+        return { ok: false, reason: 'Frecventa invalida.', normalized: '' };
+    }
+
+    const channelNumber = Number.parseInt(normalized, 10);
+    const officerData = await Core.GetPlayerData(player);
+    const playerId = Number(officerData?.id ?? player.getVariable('dbid') ?? 0);
+
+    if (channelNumber === 2) {
+        let allowed = false;
+        if (playerId > 0) {
+            for (const factionName of ['Politia Romana', 'Politia Română']) {
+                const result = await isMemberOfFaction(factionName, playerId);
+                if (result?.isMember) {
+                    allowed = true;
+                    break;
+                }
+            }
+        }
+
+        if (!allowed) {
+            return { ok: false, reason: 'Frecventa 2 este rezervata pentru Politia Romana.', normalized };
+        }
+    }
+
+    if (channelNumber === 3) {
+        let allowed = false;
+        if (playerId > 0) {
+            const result = await isMemberOfFaction('Spital', playerId);
+            allowed = !!result?.isMember;
+        }
+
+        if (!allowed) {
+            return { ok: false, reason: 'Frecventa 3 este rezervata pentru Spital.', normalized };
+        }
+    }
+
+    return { ok: true, normalized };
+};
 
 /**
  * Broadcast player list to everyone on a frequency
@@ -65,24 +120,31 @@ async function savePlayerPresets(player: PlayerMp, presets: string[]): Promise<v
  * Client requests to load saved presets
  */
 mp.events.add('radio:loadPresets', async (player: PlayerMp) => {
-    const presets = await loadPlayerPresets(player);
-    player.call('client:radio:setPresets', [JSON.stringify(presets)]);
+    const presets = (await loadPlayerPresets(player)).map((freq) => normalizeFrequency(freq)).filter((freq) => !!freq);
+    player.call('client:radio:setPresets', [JSON.stringify(presets.length > 0 ? presets : [...DEFAULT_PRESETS])]);
+});
+
+mp.events.addProc('radio:canUseFrequency', async (player: PlayerMp, frequency: string) => {
+    const check = await canUseFrequency(player, frequency);
+    return JSON.stringify(check);
 });
 
 /**
  * Client changed frequency
  */
-mp.events.add('radio:setFrequency', (player: PlayerMp, frequency: string) => {
+mp.events.add('radio:setFrequency', async (player: PlayerMp, frequency: string) => {
     if (!player || !frequency) return;
 
-    // Validate frequency format (XXX.XX)
-    if (!/^\d{1,3}(\.\d{1,2})?$/.test(frequency)) {
-        player.outputChatBox('~r~Invalid radio frequency format.');
+    const permission = await canUseFrequency(player, frequency);
+    if (!permission.ok) {
+        player.outputChatBox(`~r~${permission.reason || 'Nu ai acces la aceasta frecventa.'}`);
         return;
     }
 
+    const normalizedFrequency = permission.normalized;
+
     const oldFrequency = activeRadios.get(player.id);
-    if (oldFrequency && oldFrequency !== frequency) {
+    if (oldFrequency && oldFrequency !== normalizedFrequency) {
         // Notify players on the old frequency that someone left
         mp.players.forEach((otherPlayer) => {
             if (otherPlayer !== player && activeRadios.get(otherPlayer.id) === oldFrequency) {
@@ -95,21 +157,21 @@ mp.events.add('radio:setFrequency', (player: PlayerMp, frequency: string) => {
     }
 
     // Store active radio frequency
-    activeRadios.set(player.id, frequency);
+    activeRadios.set(player.id, normalizedFrequency);
 
     // Join voice group with frequency as group name
-    playerToGroup(player, `radio_${frequency}`);
+    playerToGroup(player, `radio_${normalizedFrequency}`);
 
     // Notify other players on the same frequency that someone connected
     mp.players.forEach((otherPlayer) => {
-        if (otherPlayer !== player && activeRadios.get(otherPlayer.id) === frequency) {
+        if (otherPlayer !== player && activeRadios.get(otherPlayer.id) === normalizedFrequency) {
             otherPlayer.call('radio:playerConnected');
         }
     });
 
-    broadcastPlayerListToFrequency(frequency);
+    broadcastPlayerListToFrequency(normalizedFrequency);
 
-    player.outputChatBox(`~g~Radio frequency set to ${frequency} MHz`);
+    player.outputChatBox(`~g~Radio frequency set to ${normalizedFrequency} MHz`);
 });
 
 /**
@@ -135,7 +197,11 @@ mp.events.add('radio:savePresets', async (player: PlayerMp, presetsJson: string)
             return;
         }
 
-        await savePlayerPresets(player, presets);
+        const normalizedPresets = presets
+            .map((freq: string) => normalizeFrequency(freq))
+            .filter((freq: string) => !!freq);
+
+        await savePlayerPresets(player, normalizedPresets.length > 0 ? normalizedPresets : [...DEFAULT_PRESETS]);
     } catch (e) {
         console.error('[Radio] Failed to save presets:', e);
     }

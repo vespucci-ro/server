@@ -110,7 +110,7 @@ export const POST: APIRoute = async ({ request }) => {
 			);
 		}
 
-		const destPath = join(phonePhotosDir, `${photoId}.webp`);
+		const destPath = join(phonePhotosDir, `${photoId}.jpg`);
 		console.log('[CAMERA API] Destination path:', destPath);
 
 		try {
@@ -140,7 +140,7 @@ export const POST: APIRoute = async ({ request }) => {
 			JSON.stringify({
 				success: true,
 				photoId,
-				path: `/phonephotos/${photoId}.webp`,
+				path: `/phonephotos/${photoId}.jpg`,
 			}),
 			{
 				status: 200,

@@ -1,17 +1,25 @@
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, onUnmounted } from 'vue';
 
 const images = ref([]);
 
+const handleUpdate3DImages = (data) => {
+	try {
+		images.value = JSON.parse(data);
+	} catch (e) {
+		images.value = [];
+	}
+};
+
 onMounted(() => {
 	if (window.mp) {
-		window.mp.events.add('update3DImages', (data) => {
-			try {
-				images.value = JSON.parse(data);
-			} catch (e) {
-				images.value = [];
-			}
-		});
+		window.mp.events.add('update3DImages', handleUpdate3DImages);
+	}
+});
+
+onUnmounted(() => {
+	if (window.mp) {
+		window.mp.events.remove('update3DImages', handleUpdate3DImages);
 	}
 });
 </script>

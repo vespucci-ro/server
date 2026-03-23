@@ -2,7 +2,6 @@ import { NUI } from '@/nui/browser';
 import { player, PlayerData } from './data';
 import { createCamera, destroyCamera } from '@/miscs/camera';
 import { Chat } from '@/nui/chat';
-import { Config } from '@shared/config';
 
 const CHAR_CREATION_POS = new mp.Vector3(985.5306396484375, 58.91606521606445, 116.20152282714844);
 
@@ -232,8 +231,8 @@ mp.events.add('cl:setPlayerModel', async (model: string) => {
 
 mp.events.add(
 	'cl:createCharacter',
-	async (model: string, nume: string, prenume: string, varsta: number, inaltime: number, nationality: string, gender: string) => {
-		mp.events.callRemote('sv:createCharacter', model, nume, prenume, varsta, inaltime, nationality, gender);
+	async (model: string, nume: string, prenume: string, varsta: number, inaltime: number, nationality: string, gender: string, characterJson: string = "{}") => {
+		mp.events.callRemote('sv:createCharacter', model, nume, prenume, varsta, inaltime, nationality, gender, characterJson);
 
 		destroyCamera();
 
@@ -244,12 +243,6 @@ mp.events.add(
 		NUI.call('hideCharacterCreation');
 
 		await mp.game.waitAsync(500);
-
-		player.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
-
-		player.setHeading(Config.InitialSpawn.heading);
-
-		mp.events.callRemote('creation:saveClothes');
 
 		await fadeIn();
 

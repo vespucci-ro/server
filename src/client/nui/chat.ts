@@ -9,7 +9,7 @@ interface Command {
 }
 
 interface Chat {
-    commands: Command[];
+    commands: Map<string, Command>;
     Open: () => void;
     AddMessage: (message: string, type?: string) => void;
     Clear: () => void;
@@ -20,7 +20,7 @@ interface Chat {
 }
 
 export const Chat = {
-    commands: [],
+    commands: new Map<string, Command>(),
     Open: () => {
         NUI.SetFocus(true, true);
         NUI.call('Chat:Open');
@@ -37,10 +37,12 @@ export const Chat = {
         NUI.call('Chat:Close');
     },
     RegisterCommand: (name: string, callback: (args: string[]) => void, adminlevel: number) => {
-        Chat.commands.push({ name, callback, adminlevel });
+        const normalized = String(name || '').trim().toLowerCase();
+        if (!normalized) return;
+        Chat.commands.set(normalized, { name: normalized, callback, adminlevel });
     },
     DoesCommandExist: (name: string) => {
-        return Chat.commands.some((command) => command.name === name);
+        return Chat.commands.has(String(name || '').trim().toLowerCase());
     }
 } as Chat;
 
@@ -53,25 +55,34 @@ mp.keys.bind(Key.T, true, () => {
 });
 
 mp.events.add('Chat:SendMessage', (message: string) => {
-    let isCommand = message.startsWith('/')
-    if (isCommand) {
-        let command = message.split(' ')[0].replace('/', '')
-        let args = message.split(' ').slice(1)
-        if (Chat.DoesCommandExist(command)) {
-            let foundCommand = Chat.commands.find((cmd) => cmd.name === command)
-            if (foundCommand) {
-                if (foundCommand.adminlevel > PlayerData.admin) {
-                    Chat.AddMessage('Nu ai nivelul necesar pentru a folosi aceasta comanda', 'error')
-                    return
-                }
-                foundCommand.callback(args)
-            }
-        } else {
-            mp.events.callRemote('Server:Chat:SendMessage', message)
-        }
-        return
+    const normalizedMessage = String(message || '');
+    const isCommand = normalizedMessage.startsWith('/');
+
+    if (!isCommand) {
+        mp.events.callRemote('Server:Chat:SendMessage', normalizedMessage);
+        return;
     }
-    mp.events.callRemote('Server:Chat:SendMessage', message)
+
+    const parts = normalizedMessage.slice(1).trim().split(/\s+/).filter(Boolean);
+    const command = String(parts[0] || '').toLowerCase();
+    const args = parts.slice(1);
+
+    if (!command) {
+        return;
+    }
+
+    const foundCommand = Chat.commands.get(command);
+    if (!foundCommand) {
+        mp.events.callRemote('Server:Chat:SendMessage', `/${command}${args.length ? ` ${args.join(' ')}` : ''}`);
+        return;
+    }
+
+    if (foundCommand.adminlevel > PlayerData.admin) {
+        Chat.AddMessage('Nu ai nivelul necesar pentru a folosi aceasta comanda', 'error');
+        return;
+    }
+
+    foundCommand.callback(args);
 });
 
 mp.events.add('Client:Chat:AddMessage', (message: string, type: string) => {

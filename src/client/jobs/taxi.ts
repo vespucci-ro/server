@@ -16,6 +16,29 @@ let currentRide: {
 const RATE_PER_KM = 600.50;
 const BASE_FARE = 100.50;
 const MAX_PATH_MULTIPLIER = 1.5; // Maximum allowable extra distance over straight line
+const ALLOWED_TAXI_MODELS = new Set<number>([
+    mp.game.joaat('taxi'),
+    mp.game.joaat('priustaxi')
+]);
+
+function isAllowedTaxiVehicle(vehicle: VehicleMp | null): vehicle is VehicleMp {
+    return Boolean(vehicle && ALLOWED_TAXI_MODELS.has(Number(vehicle.model)));
+}
+
+function getFreePassengerSeat(vehicle: VehicleMp): number {
+    const passengerSeats = [0, 1, 2];
+    for (const seat of passengerSeats) {
+        try {
+            const pedInSeat = vehicle.getPedInSeat(seat);
+            if (!pedInSeat || pedInSeat === 0) return seat;
+        } catch (e) {
+            // ignore seat read failures
+        }
+    }
+
+    // Fallback to front passenger if all appear occupied.
+    return 0;
+}
 
 // --- Ped Spawning Handler ---
 mp.events.add('taxi:spawnCustomer', (pedId: number, x: number, y: number, z: number, heading: number, pedModel: string, scenario: string) => {
@@ -81,8 +104,8 @@ function checkProximity() {
         const player = mp.players.local;
         const vehicle = player.vehicle;
 
-        // Check if player is in a taxi
-        if (vehicle && mp.game.joaat('taxi') === vehicle.model) {
+        // Check if player is in an allowed taxi job vehicle.
+        if (isAllowedTaxiVehicle(vehicle)) {
             const pedPos = currentRide.ped.position;
             const vehPos = vehicle.position;
             const dist = mp.game.system.vdist(pedPos.x, pedPos.y, pedPos.z, vehPos.x, vehPos.y, vehPos.z);
@@ -101,13 +124,14 @@ function makePedEnterVehicle(vehicle: VehicleMp) {
     if (!currentRide || !currentRide.ped) return;
 
     const ped = currentRide.ped;
+    const seat = getFreePassengerSeat(vehicle);
 
     // Clear any existing tasks
     mp.game.ai.clearPedTasksImmediately(ped.handle);
 
-    // Task ped to enter vehicle (seat -2 = any passenger seat)
+    // Task ped to enter a currently free passenger seat.
     //@ts-ignore
-    mp.game.ai.taskEnterVehicle(ped.handle, vehicle.handle, -1, 2, 2.0, 1, "");
+    mp.game.ai.taskEnterVehicle(ped.handle, vehicle.handle, 5000, seat, 2.0, 1, "");
 
     // Make ped say something
     playPedVoiceLine(ped, "GENERIC_HI", "SPEECH_PARAMS_FORCE");
@@ -120,6 +144,15 @@ function makePedEnterVehicle(vehicle: VehicleMp) {
 
     // Wait for ped to enter, then start ride
     setTimeout(() => {
+        try {
+            const pedInSeat = vehicle.getPedInSeat(seat);
+            if (!pedInSeat || pedInSeat !== ped.handle) {
+                // Fallback for pathfinding hiccups near parked vehicles.
+                ped.taskWarpIntoVehicle(vehicle.handle, seat);
+            }
+        } catch (e) {
+            // ignore
+        }
         startRide(vehicle);
     }, 3000);
 }

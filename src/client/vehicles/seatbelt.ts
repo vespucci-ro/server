@@ -3,6 +3,7 @@ import { NUI } from "@/nui/browser";
 import { Notifications } from "@/nui/notifications";
 
 export let isSeatbeltOn = false;
+let vehicleSafetyApplied = false;
 
 // --- Configuration ---
 // const MIN_SPEED_FOR_EJECT = 40; // km/h (approx 11 m/s)
@@ -18,13 +19,24 @@ function isMotorcycle(veh: VehicleMp) {
 }
 
 function updateSeatbeltConfig(player: PlayerMp, enabled: boolean) {
-    if (enabled) {
-        player.setCanBeKnockedOffVehicle(0); // 0 = Disabled
-        mp.game.ped.setConfigFlag(player.handle, 32, false); // CAN_FLY_THRU_WINDSCREEN = false
-    } else {
-        player.setCanBeKnockedOffVehicle(1); // 1 = Default
-        mp.game.ped.setConfigFlag(player.handle, 32, true); // CAN_FLY_THRU_WINDSCREEN = true
-    }
+    // Keep seatbelt state for UI/controls only.
+    // Physical anti-eject safety is handled in render while inside vehicles.
+    if (!player || !player.handle) return;
+    if (enabled) return;
+}
+
+function applyVehicleSafety(player: PlayerMp) {
+    if (vehicleSafetyApplied) return;
+    player.setCanBeKnockedOffVehicle(0);
+    mp.game.ped.setConfigFlag(player.handle, 32, false); // CAN_FLY_THRU_WINDSCREEN = false
+    vehicleSafetyApplied = true;
+}
+
+function clearVehicleSafety(player: PlayerMp) {
+    if (!vehicleSafetyApplied) return;
+    player.setCanBeKnockedOffVehicle(1);
+    mp.game.ped.setConfigFlag(player.handle, 32, true);
+    vehicleSafetyApplied = false;
 }
 
 // --- Keybind ---
@@ -93,7 +105,20 @@ mp.events.add('render', () => {
     // Custom ejection logic removed in favor of native behavior (Flag 32)
     // DISABLE F TO EXIT CAR WHILE SEATBELT IS ON
     const player = mp.players.local;
-    if (!player.vehicle || isMotorcycle(player.vehicle)) return;
+    if (!player.vehicle) {
+        clearVehicleSafety(player);
+        return;
+    }
+
+    if (isMotorcycle(player.vehicle)) {
+        // Never protect from bike ejection via seatbelt logic.
+        clearVehicleSafety(player);
+        player.setCanBeKnockedOffVehicle(2);
+        return;
+    }
+
+    // Keep safety flags stable while inside closed vehicles to prevent random desync ejections.
+    applyVehicleSafety(player);
 
     if (isSeatbeltOn) {
         mp.game.controls.disableControlAction(0, 75, true); // Disable F key (INPUT_VEH_EXIT)
@@ -103,6 +128,10 @@ mp.events.add('render', () => {
 // Reset on enter
 mp.events.add('playerEnterVehicle', () => {
     isSeatbeltOn = false;
-    // ensure default state (can fly through)
+    // Safety gets applied by render once we're in a valid vehicle.
     updateSeatbeltConfig(mp.players.local, false);
+});
+
+mp.events.add('playerLeaveVehicle', () => {
+    clearVehicleSafety(mp.players.local);
 });

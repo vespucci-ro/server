@@ -15,6 +15,10 @@
                     <i class="fa-solid fa-check"></i>
                     Trimite
                 </button>
+                <button @click="deleteReport" class="bg-red-500 hover:bg-red-600 text-white px-3 py-1 text-xs font-gilroy-bold transition">
+                    <i class="fa-solid fa-trash"></i>
+                    Sterge
+                </button>
             </div>
         </div>
 
@@ -64,6 +68,17 @@
                 <div v-else class="text-white font-gilroy-regular text-sm whitespace-pre-wrap">{{ report.content }}</div>
             </div>
         </div>
+
+        <div v-if="showDeleteConfirm" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center" @click="cancelDeleteReport">
+            <div class="bg-[#212941] border border-white/10 p-4 w-[420px]" @click.stop>
+                <h3 class="text-white font-gilroy-bold text-sm mb-2">Confirmare Stergere</h3>
+                <p class="text-white/70 text-xs font-gilroy-regular mb-4">Sigur vrei sa stergi acest raport?</p>
+                <div class="flex justify-end gap-2">
+                    <button @click="cancelDeleteReport" class="bg-[#171d2f] hover:bg-[#1e2538] text-white px-3 py-1 text-xs font-gilroy-bold transition">Anuleaza</button>
+                    <button @click="confirmDeleteReport" class="bg-red-500 hover:bg-red-600 text-white px-3 py-1 text-xs font-gilroy-bold transition">Confirma</button>
+                </div>
+            </div>
+        </div>
     </div>
 </template>
 
@@ -79,6 +94,7 @@ const props = defineProps({
 
 const editMode = ref(false);
 const isLoading = ref(true);
+const showDeleteConfirm = ref(false);
 
 const typeOptions = [
     { value: 'PATRULARE', label: 'PATRULARE' },
@@ -175,5 +191,20 @@ function submitReport() {
     if (mp && mp.events) {
         mp.events.call('mdt:reports:submit', parseInt(props.reportId));
     }
+}
+
+function deleteReport() {
+    showDeleteConfirm.value = true;
+}
+
+function confirmDeleteReport() {
+    if (mp && mp.events) {
+        mp.events.call('mdt:reports:delete', parseInt(props.reportId));
+    }
+    showDeleteConfirm.value = false;
+}
+
+function cancelDeleteReport() {
+    showDeleteConfirm.value = false;
 }
 </script>

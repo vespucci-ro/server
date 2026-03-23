@@ -95,10 +95,15 @@ mp.events.add('outgoingDamage', (
 // client_packages/index.ts
 
 mp.events.add('Client:ForceRagdoll', (durationMs: number) => {
-    // Make sure the player isn't in a vehicle before trying to ragdoll them
-    if (!mp.players.local.vehicle) {
-        // setToRagdoll(time1, time2, ragdollType, p3, p4, p5)
-        // ragdollType 0 is normal, 1 is stiff (like being tased)
-        mp.players.local.setToRagdoll(durationMs, durationMs, 0, false, false, false);
-    }
+	const local = mp.players.local;
+	if (!local || !local.handle) return;
+
+	// Use native checks as the authoritative source because `local.vehicle` can be stale for a tick.
+	const isInAnyVehicle = Boolean(mp.game.ped.isInAnyVehicle(local.handle, false));
+	const isEnteringVehicle = Boolean(mp.game.ped.isGettingIntoAVehicle(local.handle));
+	if (isInAnyVehicle || isEnteringVehicle || local.vehicle) return;
+
+	// setToRagdoll(time1, time2, ragdollType, p3, p4, p5)
+	// ragdollType 0 is normal, 1 is stiff (like being tased)
+	local.setToRagdoll(durationMs, durationMs, 0, false, false, false);
 });

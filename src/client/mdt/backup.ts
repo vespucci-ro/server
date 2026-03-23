@@ -22,9 +22,9 @@ mp.events.add('mdt:backup:send', (dataJson: string) => {
         // Send to server
         mp.events.callRemote('mdt:backup:request', JSON.stringify(backupData));
 
-        mp.console.logInfo('[BACKUP] Sent backup request:', data.code);
+        mp.console.logInfo(`[BACKUP] Sent backup request: ${data.code}`);
     } catch (e) {
-        mp.console.logInfo('[BACKUP] Error sending backup:', e);
+        mp.console.logInfo(`[BACKUP] Error sending backup: ${e}`);
     }
 });
 
@@ -34,7 +34,7 @@ mp.events.add('mdt:backup:receive', (dataJson: string) => {
         const data = JSON.parse(dataJson);
 
         mp.console.logInfo('[BACKUP CLIENT] ===== RECEIVED BACKUP =====');
-        mp.console.logInfo('[BACKUP CLIENT] Data:', JSON.stringify(data));
+        mp.console.logInfo(`[BACKUP CLIENT] Data: ${JSON.stringify(data)}`);
 
         // Show notification in CEF (always visible)
         mp.console.logInfo('[BACKUP CLIENT] Sending notification to CEF...');
@@ -52,15 +52,21 @@ mp.events.add('mdt:backup:receive', (dataJson: string) => {
             time: data.time
         };
 
-        mp.console.logInfo('[BACKUP CLIENT] Sending map marker to CEF:', JSON.stringify(mapData));
+        mp.console.logInfo(`[BACKUP CLIENT] Sending map marker to CEF: ${JSON.stringify(mapData)}`);
         NUI.call('mdt:map:addBackup', JSON.stringify(mapData));
         mp.console.logInfo('[BACKUP CLIENT] Map marker sent!');
+
+        // Auto-set waypoint for any received backup code (no manual click required).
+        if (data?.location && typeof data.location.x === 'number' && typeof data.location.y === 'number') {
+            mp.game.ui.setNewWaypoint(data.location.x, data.location.y);
+            mp.console.logInfo(`[BACKUP CLIENT] Auto-waypoint set for ${data.title}`);
+        }
 
         // Play sound
         mp.game.audio.playSoundFrontend(-1, 'CONFIRM_BEEP', 'HUD_MINI_GAME_SOUNDSET', true);
 
     } catch (e) {
-        mp.console.logInfo('[BACKUP CLIENT] Error receiving backup:', e);
+        mp.console.logInfo(`[BACKUP CLIENT] Error receiving backup: ${e}`);
     }
 });
 
@@ -75,10 +81,10 @@ mp.events.add('mdt:backup:openLocation', (dataJson: string) => {
         mp.console.logInfo('[BACKUP] GPS set to backup location');
 
         // Show notification
-        mp.events.call('client:notification', ['GPS Setat', `Waypoint setat către locația lui ${data.officer}`, 'info']);
+        mp.events.call('Notifications:Show', 'info', 'GPS Setat', `Waypoint setat către locația lui ${data.officer}`);
 
     } catch (e) {
-        mp.console.logInfo('[BACKUP] Error opening location:', e);
+        mp.console.logInfo(`[BACKUP] Error opening location: ${e}`);
     }
 });
 

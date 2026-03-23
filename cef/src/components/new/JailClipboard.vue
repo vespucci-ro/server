@@ -81,6 +81,10 @@ const isValid = computed(() => {
 
 const handleToggle = (state, dataStr) => {
     visible.value = state;
+    if (window.mp) {
+        mp.invoke('focus', Boolean(state));
+    }
+
     if (state && dataStr) {
         try {
             const data = JSON.parse(dataStr);
@@ -105,12 +109,20 @@ const close = () => {
 
 const submit = () => {
     if (!isValid.value) return;
+
+    const parsedMonths = Number.parseInt(String(months.value), 10);
+    const parsedTargetId = Number.parseInt(String(targetId.value), 10);
+    const parsedReason = String(reason.value || '').trim();
+    if (!Number.isFinite(parsedMonths) || parsedMonths <= 0) return;
+    if (!Number.isFinite(parsedTargetId) || parsedTargetId < 0) return;
+    if (parsedReason.length < 3) return;
+
     const mp = window.mp;
     if (mp) {
         mp.trigger('jailClipboard:submit', JSON.stringify({
-            targetId: targetId.value,
-            months: parseInt(months.value),
-            reason: reason.value.trim()
+            targetId: parsedTargetId,
+            months: parsedMonths,
+            reason: parsedReason
         }));
     }
     visible.value = false;

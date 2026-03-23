@@ -127,6 +127,49 @@ mp.events.addProc('Referral:GetStatus', async (player: PlayerMp) => {
 });
 
 // ============================
+// Get players that used my referral code
+// ============================
+mp.events.addProc('Referral:GetMyUsers', async (player: PlayerMp) => {
+    try {
+        const playerData = await Core.GetPlayerData(player);
+        const myAccountId = Number(playerData?.id || 0);
+        if (!myAccountId) {
+            return { success: false, users: [], total: 0, message: 'Date jucator indisponibile.' };
+        }
+
+        const rows: any[] = await Account.findAll({
+            where: { referredBy: myAccountId },
+            attributes: ['id', 'name', 'created_at', 'updated_at', 'tempJobBoostExpire'],
+            order: [['updated_at', 'DESC']],
+            limit: 200
+        }) as any[];
+
+        const now = Date.now();
+        const users = rows.map((row: any) => {
+            const data = row.get({ plain: true });
+            const boostExpire = Number(data.tempJobBoostExpire || 0);
+            return {
+                id: Number(data.id || 0),
+                name: String(data.name || 'Unknown'),
+                usedAt: data.updated_at || data.updatedAt || null,
+                createdAt: data.created_at || data.createdAt || null,
+                boostActive: boostExpire > now
+            };
+        });
+
+        return {
+            success: true,
+            users,
+            total: users.length,
+            myCode: myAccountId
+        };
+    } catch (e) {
+        console.error('[REFERRAL] Referral:GetMyUsers error:', e);
+        return { success: false, users: [], total: 0, message: 'Eroare la incarcarea referral users.' };
+    }
+});
+
+// ============================
 // Periodic: delete expired vehicles
 // ============================
 setInterval(async () => {

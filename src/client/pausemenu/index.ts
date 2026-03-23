@@ -170,9 +170,9 @@ mp.events.add('pausemenu:shop:requestData', async () => {
 	}
 });
 
-mp.events.add('pausemenu:shop:buy', async (productId: number) => {
+mp.events.add('pausemenu:shop:buy', async (productId: number, quantity: number) => {
 	try {
-		const result = await mp.events.callRemoteProc('Shop:BuyProduct', Number(productId || 0));
+		const result = await mp.events.callRemoteProc('Shop:BuyProduct', Number(productId || 0), Number(quantity || 1));
 		NUI.call('PauseMenu:ShopBuyResult', JSON.stringify(result));
 	} catch (error) {
 		console.error('[PAUSEMENU] Failed buying product:', error);
@@ -206,6 +206,15 @@ mp.events.add('pausemenu:referral:getStatus', async () => {
 		NUI.call('PauseMenu:ReferralStatus', JSON.stringify(result));
 	} catch (e) {
 		NUI.call('PauseMenu:ReferralStatus', JSON.stringify({ referredBy: null, hasRedeemed: false }));
+	}
+});
+
+mp.events.add('pausemenu:referral:getMyUsers', async () => {
+	try {
+		const result = await mp.events.callRemoteProc('Referral:GetMyUsers');
+		NUI.call('PauseMenu:ReferralUsers', JSON.stringify(result));
+	} catch (e) {
+		NUI.call('PauseMenu:ReferralUsers', JSON.stringify({ success: false, users: [], total: 0 }));
 	}
 });
 

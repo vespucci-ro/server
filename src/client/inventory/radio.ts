@@ -7,6 +7,34 @@ let currentFrequency: string | null = null;
 let currentVolume = 50;
 let radioPlayers: { id: number, name: string }[] = [];
 
+const DEFAULT_FREQUENCY = '32';
+
+const normalizeFrequency = (raw: string): string => {
+    const parsed = Number.parseFloat(String(raw || '').replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 999) return '';
+
+    const fixed = (Math.round(parsed * 100) / 100).toFixed(2);
+    return fixed.replace(/\.00$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+};
+
+const showRadioError = (message: string) => {
+    mp.gui.chat.push(`!{FF4D4D}[RADIO] ${message}`);
+};
+
+const canUseFrequency = async (frequency: string): Promise<{ ok: boolean; reason?: string; normalized: string }> => {
+    try {
+        const resultRaw = await mp.events.callRemoteProc('radio:canUseFrequency', frequency);
+        const parsed = typeof resultRaw === 'string' ? JSON.parse(resultRaw) : resultRaw;
+        return {
+            ok: !!parsed?.ok,
+            reason: parsed?.reason,
+            normalized: parsed?.normalized || normalizeFrequency(frequency)
+        };
+    } catch {
+        return { ok: false, reason: 'Nu s-a putut valida frecventa.', normalized: normalizeFrequency(frequency) };
+    }
+};
+
 
 
 /**
@@ -80,7 +108,7 @@ function openRadioUI() {
     mp.events.callRemote('radio:loadPresets');
 
     NUI.call('radio:open', {
-        frequency: currentFrequency || '32.00',
+        frequency: currentFrequency || DEFAULT_FREQUENCY,
         volume: currentVolume,
         connected: isRadioConnected
     });
@@ -99,11 +127,19 @@ function closeRadioUI() {
 /**
  * Connect to radio frequency
  */
-function connectRadio() {
+async function connectRadio() {
     if (!isRadioOpen) return;
 
     // Get current frequency from UI and connect
-    const frequencyToConnect = currentFrequency || '32.00';
+    const requestedFrequency = normalizeFrequency(currentFrequency || DEFAULT_FREQUENCY);
+    const permission = await canUseFrequency(requestedFrequency);
+    if (!permission.ok) {
+        showRadioError(permission.reason || 'Nu ai acces la aceasta frecventa.');
+        NUI.call('radio:connected', false);
+        return;
+    }
+
+    const frequencyToConnect = permission.normalized;
     currentFrequency = frequencyToConnect;
     isRadioConnected = true;
 
@@ -178,13 +214,22 @@ mp.events.add('client:radio:setPresets', (presetsJson: string) => {
  * UI sends frequency change
  */
 mp.events.add('radio:frequencyChanged', (frequency: string) => {
-    if (!frequency || frequency === currentFrequency) return;
+    const normalized = normalizeFrequency(frequency);
+    if (!normalized || normalized === currentFrequency) return;
 
-    currentFrequency = frequency;
+    currentFrequency = normalized;
 
     // Join radio frequency (using group voice system) ONLY if already connected
     if (isRadioConnected) {
-        mp.events.callRemote('radio:setFrequency', frequency);
+        canUseFrequency(normalized).then((permission) => {
+            if (!permission.ok) {
+                showRadioError(permission.reason || 'Nu ai acces la aceasta frecventa.');
+                return;
+            }
+
+            currentFrequency = permission.normalized;
+            mp.events.callRemote('radio:setFrequency', permission.normalized);
+        });
     }
 });
 

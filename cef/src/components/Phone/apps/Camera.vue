@@ -485,7 +485,7 @@ const handleShutter = () => {
 };
 
 const fetchScreenshotBase64 = async (photoId) => {
-    const screenshotUrl = `//screenshots/${photoId}.webp`;
+    const screenshotUrl = `//screenshots/${photoId}.jpg`;
     try {
         const response = await fetch(screenshotUrl, { cache: 'no-store' });
         if (!response.ok) {
@@ -505,7 +505,7 @@ const fetchScreenshotBase64 = async (photoId) => {
 };
 
 const fetchScreenshotBlob = async (photoId) => {
-    const screenshotUrl = `//screenshots/${photoId}.webp`;
+    const screenshotUrl = `//screenshots/${photoId}.jpg`;
     try {
         const response = await fetch(screenshotUrl, { cache: 'no-store' });
         console.log('[CAMERA UI] fetchScreenshotBlob response:', response);
@@ -614,7 +614,7 @@ onMounted(() => {
                 });
 
                 // Preview from screenshots:// while saving
-                capturedPhoto.value = `//screenshots/${data.photoId}.webp`;
+                capturedPhoto.value = `//screenshots/${data.photoId}.jpg`;
                 stopPreview();
 
                 const response = await fetch('/api/camera/save-photo', {

@@ -1,6 +1,7 @@
 import { NUI } from '@/nui/browser';
 import { Chat } from '@/nui/chat';
 import { BlipManager } from '@/miscs/blipmanager';
+import { Notifications } from '@/nui/notifications';
 
 const blipManager = new BlipManager();
 
@@ -18,6 +19,12 @@ export const FactionClient = {
     syncBlips: (factions: any[]) => {
         blipManager.clearBlips();
         factions.forEach((faction) => {
+            const factionName = String(faction?.name || '').toLowerCase();
+            const isMafiaFaction = factionName === 'mafia' || factionName.includes('mafia');
+            if (isMafiaFaction) {
+                return;
+            }
+
             if (faction.hq_pos && faction.blip) {
                 blipManager.createBlip(
                     faction.name,
@@ -269,19 +276,7 @@ mp.events.add('faction:ui_closeMenu', () => {
 });
 
 mp.events.add('faction:ui_deposit', async (factionId: number, amount: number) => {
-    const success = await mp.events.callRemoteProc('Faction:DepositMoney', factionId, amount);
-    if (success) {
-        // Optional: Refresh menu data?
-        // Or assume server pushes update? 
-        // With current server logic, it doesn't push update.
-        // We should request refresh or close.
-        // Let's request refresh.
-        // But how to refresh? 'fmenu' command logic fetches fresh data.
-        // Maybe we just close and reopen or update local UI state if server returns success?
-        // Ideally server should broadcast 'Faction:UpdateMoney'.
-        // For now, let's just log.
-        mp.events.callRemote('Faction:RequestRefresh', factionId); // Optional
-    }
+    await mp.events.callRemoteProc('Faction:DepositMoney', factionId, amount);
 });
 
 mp.events.add('faction:ui_withdraw', async (factionId: number, amount: number) => {
@@ -295,11 +290,14 @@ mp.events.add('faction:ui_kick', async (factionId: number, targetId: number) => 
 });
 
 mp.events.add('faction:ui_invite', async (factionId: number, targetId: number) => {
-    await mp.events.callRemoteProc('Faction:Leader:Invite', factionId, targetId); // Note: server uses targetSource currently, but targetId (db id) might be needed.
-    // Server logic check: 'targetSource' implies Player ID (game handle) or DB ID?
-    // "targetPlayer = mp.players.at(targetSource)" -> Game Handle (ID).
-    // UI "Invite Employee" input usually takes Server ID (Game ID).
-    // So targetId passed here is likely Game ID.
+    const result = await mp.events.callRemoteProc('Faction:Leader:Invite', factionId, targetId);
+    if (result === true) {
+        Notifications.show('success', 'Faction', 'Invitatia a fost trimisa cu succes.', 3500);
+        return;
+    }
+
+    const message = typeof result === 'string' && result.length > 0 ? result : 'Invitatia a esuat.';
+    Notifications.show('error', 'Faction', message, 4500);
 });
 
 mp.events.add('faction:ui_setRank', async (factionId: number, targetId: number, rankId: number) => {
@@ -324,6 +322,9 @@ mp.events.add('faction:ui_updateVehicle', async (factionId: number, vehicleIdx: 
 const MED_ELEVATOR_TOP = { x: 338.5963134765625, y: -583.8683471679688, z: 74.16181945800781, h: 63.615928649902344 }
 const MED_ELEVATOR_BOTTOM = { x: 332.24371337890625, y: -595.9215698242188, z: 43.28404235839844, h: -33.775447845458984 }
 const ELEVATOR_TRIGGER_DIST = 2.0;
+
+const POL_ELEVATOR_BOTTOM = { x: -1069.77587890625, y: -833.6510620117188, z: 19.290630340576172, h: -40.19257354736328 }
+const POL_ELEVATOR_TOP = { x: -1077.9117431640625, y: -828.7618408203125, z: 31.256288528442383, h: 130.01025390625 }
 
 // State
 let instructionalScaleform = mp.game.graphics.requestScaleformMovie("instructional_buttons");
@@ -442,6 +443,34 @@ mp.events.add('render', () => {
 
         if (mp.game.controls.isControlJustPressed(0, 51)) {
             performElevatorTeleport(MED_ELEVATOR_TOP);
+        }
+    }
+
+    let distToPolTop = Math.sqrt(
+        Math.pow(playerPos.x - POL_ELEVATOR_TOP.x, 2) +
+        Math.pow(playerPos.y - POL_ELEVATOR_TOP.y, 2) +
+        Math.pow(playerPos.z - POL_ELEVATOR_TOP.z, 2)
+    );
+
+    let distToPolBottom = Math.sqrt(
+        Math.pow(playerPos.x - POL_ELEVATOR_BOTTOM.x, 2) +
+        Math.pow(playerPos.y - POL_ELEVATOR_BOTTOM.y, 2) +
+        Math.pow(playerPos.z - POL_ELEVATOR_BOTTOM.z, 2)
+    );
+
+    if (distToPolTop < ELEVATOR_TRIGGER_DIST) {
+        nearby = true;
+        buttonsToDraw = [{ control: 51, label: "Coboara cu liftul" }];
+
+        if (mp.game.controls.isControlJustPressed(0, 51)) {
+            performElevatorTeleport(POL_ELEVATOR_BOTTOM);
+        }
+    } else if (distToPolBottom < ELEVATOR_TRIGGER_DIST) {
+        nearby = true;
+        buttonsToDraw = [{ control: 51, label: "Urca cu liftul" }];
+
+        if (mp.game.controls.isControlJustPressed(0, 51)) {
+            performElevatorTeleport(POL_ELEVATOR_TOP);
         }
     }
 

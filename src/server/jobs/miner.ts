@@ -1,10 +1,10 @@
 import { InventoryManager } from "../inventory/manager";
 
 const MINING_ITEMS_POSSIBLE = [
-    { item: 'ironore', name: 'Minereu de fier', chance: 40 },
-    { item: 'copper', name: 'Cupru', chance: 15 },
-    { item: 'goldore', name: 'Minereu de aur', chance: 7 },
-    { item: 'aluminum', name: 'Aluminiu', chance: 3 }
+    { item: 'ironore', name: 'Minereu Fier', chance: 45, minQty: 1, maxQty: 2 },
+    { item: 'copperore', name: 'Minereu Cupru', chance: 28, minQty: 1, maxQty: 2 },
+    { item: 'silverore', name: 'Minereu Argint', chance: 18, minQty: 1, maxQty: 1 },
+    { item: 'goldore', name: 'Minereu Aur', chance: 9, minQty: 1, maxQty: 1 }
 ];
 
 const MINING_COOLDOWN = 5000; // 5 seconds between mining attempts
@@ -40,12 +40,13 @@ mp.events.add('server:mineRock', async (player: PlayerMp) => {
         randomNum -= drop.chance;
     }
 
-    const success = await InventoryManager.addItem(player, selectedItem.item, 1, {});
+    const quantity = Math.floor(Math.random() * (selectedItem.maxQty - selectedItem.minQty + 1)) + selectedItem.minQty;
+    const success = await InventoryManager.addItem(player, selectedItem.item, quantity, {});
 
     if (success) {
-        player.call('Notifications:Show', ['success', 'Miner', 'Ai minat o bucată de ' + selectedItem.name])
+        player.call('Notifications:Show', ['success', 'Miner', `Ai minat ${quantity}x ${selectedItem.name}.`])
     } else {
-        player.call('Notifications:Show', ['error', 'Miner', 'Nu ai suficient loc în inventar pentru a colecta piatra.'])
+        player.call('Notifications:Show', ['error', 'Miner', 'Nu ai suficient loc în inventar pentru a colecta minereul.'])
     }
 });
 

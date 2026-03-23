@@ -16,6 +16,15 @@ const normalizeVehicleType = (value: any) => {
 	return normalized;
 };
 
+const REMOTE_PARK_PRICE_PER_KM = 35;
+const REMOTE_PARK_MIN_PRICE = 150;
+
+const calculateRemoteParkCost = (distanceMeters: number): number => {
+	const distanceKm = distanceMeters / 1000;
+	const rawCost = Math.ceil(distanceKm * REMOTE_PARK_PRICE_PER_KM);
+	return Math.max(REMOTE_PARK_MIN_PRICE, rawCost);
+};
+
 declare interface Vector3Mp {
 	x: number;
 	y: number;
@@ -62,6 +71,7 @@ export class GarageManager {
 		mp.events.add('Garage:RequestStoreVehicle', (player: PlayerMp, vehicleId: any) => this.requestStoreVehicle(player, vehicleId));
 		mp.events.add('Garage:ConfirmRemotePark', (player: PlayerMp, vehicleId: any) => this.confirmRemotePark(player, vehicleId));
 		mp.events.add('Garage:ConfirmEmergencyRefuel', (player: PlayerMp, vehicleId: any, action: string) => this.confirmEmergencyRefuel(player, vehicleId, action));
+		mp.events.add('Garage:ToggleFavorite', (player: PlayerMp, vehicleId: number) => this.toggleFavorite(player, vehicleId));
 		mp.events.add('Garage:Enter', (player: PlayerMp, garageId: number) => this.enterGarage(player, garageId));
 		mp.events.add('Garage:Refresh', (player: PlayerMp, garageId: number) => this.refreshGarage(player, garageId));
 		mp.events.add('Garage:QuickSell', (player: PlayerMp, vehicleId: number) => this.quickSellVehicle(player, vehicleId));
@@ -99,6 +109,8 @@ export class GarageManager {
 			const sorted = (vehicles as any[]).sort((a: any, b: any) => {
 				if (a.suspended && !b.suspended) return 1;
 				if (!a.suspended && b.suspended) return -1;
+				if (a.favorite && !b.favorite) return -1;
+				if (!a.favorite && b.favorite) return 1;
 				return 0;
 			});
 
@@ -137,6 +149,7 @@ export class GarageManager {
 					fuel,
 					vehPrice: v.vehPrice || 0,
 					suspended: v.suspended || false,
+					isFavorite: Boolean(v.favorite),
 					canSell: v.canSell !== false,
 					vehicleTag: v.vehicleTag || null,
 					expireTimestamp: v.expireTimestamp || null,
@@ -155,6 +168,30 @@ export class GarageManager {
 	private async refreshGarage(player: PlayerMp, garageId: number) {
 		// Same logic as enterGarage but for refresh
 		await this.enterGarage(player, garageId);
+	}
+
+	private async toggleFavorite(player: PlayerMp, vehicleId: number) {
+		try {
+			const numericVehicleId = Number(vehicleId);
+			if (!Number.isFinite(numericVehicleId) || numericVehicleId <= 0) return;
+
+			const vehicle = (await OwnedVehicle.findOne({
+				where: {
+					id: numericVehicleId,
+					ownerRgscId: player.rgscId
+				},
+				raw: true
+			})) as any;
+
+			if (!vehicle) return;
+
+			const newFavoriteState = !Boolean(vehicle.favorite);
+			await OwnedVehicle.update({ favorite: newFavoriteState }, { where: { id: numericVehicleId, ownerRgscId: player.rgscId } });
+
+			player.call('Garage:FavoriteToggled', [numericVehicleId, newFavoriteState]);
+		} catch (e) {
+			console.error('Toggle Favorite Error', e);
+		}
 	}
 
 	private async loadGarages() {
@@ -331,8 +368,13 @@ export class GarageManager {
 			vehicle.setVariable('extra_mods', vehData.extra_mods || []);
 			vehicle.setVariable('engine_data', vehData.engine_data || {});
 
+			const fuelPercent = (vehData.fuel != null) ? Math.round(vehData.fuel) : 100;
 			setTimeout(() => {
-				if (mp.players.exists(player)) player.putIntoVehicle(vehicle, 0);
+				if (mp.players.exists(player)) {
+					player.putIntoVehicle(vehicle, 0);
+					// Explicitly sync fuel to client — fuel:requestSync can race with playerEnterVehicle
+					player.call('fuel:update', [fuelPercent, 60]);
+				}
 			}, 500);
 
 			vehicle.setVariable('engine', false);
@@ -371,12 +413,19 @@ export class GarageManager {
 
 	private async requestStoreVehicle(player: PlayerMp, vehicleId: any) {
 		try {
-			const vehData = (await OwnedVehicle.findOne({ where: { id: vehicleId } })) as any;
+			let vehData: any = null;
+			const isFaction = typeof vehicleId === 'string' && vehicleId.startsWith('FAC_');
+
+			if (isFaction) {
+				vehData = await this.getFactionVehicleData(vehicleId);
+			} else {
+				vehData = (await OwnedVehicle.findOne({ where: { id: vehicleId } })) as any;
+			}
+
 			if (!vehData) return;
 
 			// OPTIMIZATION: Use direct lookup if possible, or indexed search
 			let targetVehicle: any = null;
-			const isFaction = typeof vehicleId === 'string' && vehicleId.startsWith('FAC_');
 			const sanitizedPlate = vehData.plate.replace(/\s/g, '');
 
 			mp.vehicles.forEach((v) => {
@@ -419,9 +468,7 @@ export class GarageManager {
 
 			// Player is NOT inside it. Calculate distance.
 			const dist = player.dist(targetVehicle.position);
-			const distanceKm = dist / 1000;
-			let cost = Math.ceil(distanceKm * 2);
-			if (cost < 1) cost = 1; // Minimum $1 just in case, or 0 if we want it free nearby
+			const cost = calculateRemoteParkCost(dist);
 
 			// Prompt client modal
 			player.call('Garage:ShowRemoteParkModal', [vehicleId, cost]);
@@ -479,9 +526,7 @@ export class GarageManager {
 			}
 
 			const dist = player.dist(targetVehicle.position);
-			const distanceKm = dist / 1000;
-			let cost = Math.ceil(distanceKm * 2);
-			if (cost < 1) cost = 1;
+			const cost = calculateRemoteParkCost(dist);
 
 			// Take money
 			const playerData = await Core.GetPlayerData(player);
@@ -546,6 +591,7 @@ export class GarageManager {
 			if (typeof vehicleId !== 'string' || !vehicleId.startsWith('FAC_')) {
 				const sanitizedPlate = vehData.plate.replace(/\s/g, '');
 				await OwnedVehicle.update({ fuel: 20 }, { where: { plate: sanitizedPlate } });
+				vehData.fuel = 20;
 			} else {
 				// Faction vehicles handle fuel differently usually, but let's update vehData locally for spawning
 				vehData.fuel = 20;
@@ -621,7 +667,7 @@ export class GarageManager {
 	private async quickSellVehicle(player: PlayerMp, vehicleId: number) {
 		try {
 			const vehicle = await OwnedVehicle.findOne({
-				where: { id: vehicleId, ownerRgscId: Number(player.rgscId) }
+				where: { id: Number(vehicleId), ownerRgscId: player.rgscId }
 			}) as any;
 
 			if (!vehicle) {
@@ -659,6 +705,7 @@ export class GarageManager {
 
 			// Delete vehicle
 			await vehicle.destroy();
+			player.call('Garage:RefreshAfterPurchase');
 
 			player.call('Notifications:Show', ['success', 'Vanzare Rapida', `Ai vandut ${vehicle.name} pentru $${sellPrice.toLocaleString()}!`]);
 			console.log(`[GARAGE] Player ${player.name} quick-sold vehicle ${vehicle.name} (${vehicle.plate}) for $${sellPrice}`);

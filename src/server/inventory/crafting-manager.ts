@@ -191,6 +191,21 @@ mp.events.add('CraftingTable:Start', async (player: PlayerMp, recipeId: number) 
     const pData = await Core.GetPlayerData(player);
     if (!pData) return;
 
+    const craftCostRaw = typeof (recipe as any).get === 'function'
+        ? (recipe as any).get('craftCost')
+        : (recipe as any).craftCost;
+    const craftCost = Math.max(0, Number(craftCostRaw || 0));
+    const cash = Number(pData.money?.cash || 0);
+    const bank = Number(pData.money?.bank || 0);
+    let deductedCash = 0;
+    let deductedBank = 0;
+
+    if (craftCost > 0 && cash + bank < craftCost) {
+        player.call('Notifications:Show', ['error', 'Crafting', `Nu ai suficienti bani pentru crafting (cost: $${craftCost}).`, 5000]);
+        player.call('CraftingTable:Cancel');
+        return;
+    }
+
     // Check materials
     for (const mat of recipe.materials) {
         if (!InventoryManager.hasItem(player, mat.name, mat.quantity)) {
@@ -198,6 +213,22 @@ mp.events.add('CraftingTable:Start', async (player: PlayerMp, recipeId: number) 
             player.call('CraftingTable:Cancel'); // tell UI to cancel progress
             return;
         }
+    }
+
+    if (craftCost > 0) {
+        if (cash >= craftCost) {
+            pData.money.cash = cash - craftCost;
+            deductedCash = craftCost;
+        } else {
+            const neededFromBank = craftCost - cash;
+            pData.money.cash = 0;
+            pData.money.bank = bank - neededFromBank;
+            deductedCash = cash;
+            deductedBank = neededFromBank;
+        }
+
+        // Keep runtime player state in sync immediately after payment.
+        await Core.SavePlayer(player, pData);
     }
 
     // Remove materials & save to DB immediately
@@ -218,15 +249,22 @@ mp.events.add('CraftingTable:Start', async (player: PlayerMp, recipeId: number) 
             // Persist inventory after giving item
             await Core.SavePlayerToDatabase(player);
             player.call('CraftingTable:Finish');
-            player.call('Notifications:Show', ['success', 'Crafting', `Ai construit: ${recipe.label}`, 5000]);
+            player.call('Notifications:Show', ['success', 'Crafting', `Ai construit: ${recipe.label}${craftCost > 0 ? ` (cost: $${craftCost})` : ''}`, 5000]);
         } else {
             // Inventory full — return materials
             for (const mat of recipe.materials) {
                 await InventoryManager.addItem(player, mat.name, mat.quantity, {});
             }
+
+            if (deductedCash > 0) pData.money.cash = Number(pData.money.cash || 0) + deductedCash;
+            if (deductedBank > 0) pData.money.bank = Number(pData.money.bank || 0) + deductedBank;
+
+            // Reflect refund in live player state before DB flush.
+            await Core.SavePlayer(player, pData);
+
             await Core.SavePlayerToDatabase(player);
             player.call('CraftingTable:Cancel');
-            player.call('Notifications:Show', ['error', 'Crafting', 'Nu ai destul loc in inventar! Materialele au fost returnate.', 5000]);
+            player.call('Notifications:Show', ['error', 'Crafting', 'Nu ai destul loc in inventar! Materialele si costul au fost returnate.', 5000]);
         }
     }, recipe.time);
 });

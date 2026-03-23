@@ -1,3 +1,5 @@
+import { Core } from '../core';
+
 // --- Robust Carry System ---
 const carrying = new Map<number, number>(); // carrierId -> targetId
 const carriedBy = new Map<number, number>(); // targetId -> carrierId
@@ -180,6 +182,62 @@ mp.events.add('playerQuit', (player: PlayerMp) => {
 
     // Cleanup Lift if needed (simple var clear usually enough for quit, but good to check)
     if (player.getVariable('liftTarget')) mp.events.call('player:dropLift', player);
+});
+
+mp.events.add('player:giveCash', async (player: PlayerMp, targetRemoteId: number, amountRaw: number) => {
+    const amount = Math.floor(Number(amountRaw));
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+        player.call('Notifications:Show', ['error', 'Ofera bani', 'Suma invalida.']);
+        return;
+    }
+
+    const target = mp.players.at(Number(targetRemoteId));
+    if (!target || !mp.players.exists(target)) {
+        player.call('Notifications:Show', ['error', 'Ofera bani', 'Jucatorul nu a fost gasit.']);
+        return;
+    }
+
+    if (target === player) {
+        player.call('Notifications:Show', ['error', 'Ofera bani', 'Nu poti sa iti oferi bani tie.']);
+        return;
+    }
+
+    if (player.dimension !== target.dimension || player.dist(target.position) > 3.0) {
+        player.call('Notifications:Show', ['error', 'Ofera bani', 'Jucatorul este prea departe.']);
+        return;
+    }
+
+    const playerData = await Core.GetPlayerData(player);
+    const targetData = await Core.GetPlayerData(target);
+
+    if (!playerData || !targetData) {
+        player.call('Notifications:Show', ['error', 'Ofera bani', 'Eroare la procesarea datelor.']);
+        return;
+    }
+
+    if (!playerData.money) playerData.money = { cash: 0, bank: 0 };
+    if (!targetData.money) targetData.money = { cash: 0, bank: 0 };
+
+    if (Number(playerData.money.cash || 0) < amount) {
+        player.call('Notifications:Show', ['error', 'Ofera bani', 'Nu ai suficient cash.']);
+        return;
+    }
+
+    playerData.money.cash = Number(playerData.money.cash || 0) - amount;
+    targetData.money.cash = Number(targetData.money.cash || 0) + amount;
+
+    await Core.SavePlayer(player, playerData);
+    await Core.SavePlayerToDatabase(player);
+
+    await Core.SavePlayer(target, targetData);
+    await Core.SavePlayerToDatabase(target);
+
+    player.call('client:banking:update', [playerData.money.bank, playerData.money.cash]);
+    target.call('client:banking:update', [targetData.money.bank, targetData.money.cash]);
+
+    player.call('Notifications:Show', ['success', 'Ofera bani', `Ai oferit $${Core.FormatMoney(amount)} lui ${targetData.name || target.name || 'jucator'}.`]);
+    target.call('Notifications:Show', ['success', 'Ofera bani', `Ai primit $${Core.FormatMoney(amount)} de la ${playerData.name || player.name || 'cineva'}.`]);
 });
 
 // --- VEHICLE INTERACTION (Put Player In) ---

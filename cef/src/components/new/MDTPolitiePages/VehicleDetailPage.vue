@@ -7,10 +7,16 @@
                 Vehicul: {{ vehicle.plate }}
                 <span v-if="source === 'owned'" class="ml-2 text-xs font-gilroy-bold px-2 py-0.5 bg-purple-500/20 text-purple-300">CIVIL</span>
             </h2>
-            <button v-if="source !== 'owned'" @click="toggleEdit" :class="editMode ? 'bg-green-500 hover:bg-green-600' : 'bg-blue-500 hover:bg-blue-600'" class="text-white px-3 py-1 text-xs font-gilroy-bold transition">
-                <i :class="editMode ? 'fa-solid fa-save' : 'fa-solid fa-edit'"></i>
-                {{ editMode ? 'Salveaza' : 'Editeaza' }}
-            </button>
+            <div class="flex gap-2" v-if="source !== 'owned'">
+                <button @click="toggleEdit" :class="editMode ? 'bg-green-500 hover:bg-green-600' : 'bg-blue-500 hover:bg-blue-600'" class="text-white px-3 py-1 text-xs font-gilroy-bold transition">
+                    <i :class="editMode ? 'fa-solid fa-save' : 'fa-solid fa-edit'"></i>
+                    {{ editMode ? 'Salveaza' : 'Editeaza' }}
+                </button>
+                <button @click="deleteVehicle" class="bg-red-500 hover:bg-red-600 text-white px-3 py-1 text-xs font-gilroy-bold transition">
+                    <i class="fa-solid fa-trash"></i>
+                    Sterge
+                </button>
+            </div>
         </div>
 
         <div class="flex-1 overflow-auto space-y-4 p-3">
@@ -86,6 +92,17 @@
                 </div>
             </div>
         </div>
+
+        <div v-if="showDeleteConfirm" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center" @click="cancelDeleteVehicle">
+            <div class="bg-[#212941] border border-white/10 p-4 w-[420px]" @click.stop>
+                <h3 class="text-white font-gilroy-bold text-sm mb-2">Confirmare Stergere</h3>
+                <p class="text-white/70 text-xs font-gilroy-regular mb-4">Sigur vrei sa stergi acest vehicul din baza de date?</p>
+                <div class="flex justify-end gap-2">
+                    <button @click="cancelDeleteVehicle" class="bg-[#171d2f] hover:bg-[#1e2538] text-white px-3 py-1 text-xs font-gilroy-bold transition">Anuleaza</button>
+                    <button @click="confirmDeleteVehicle" class="bg-red-500 hover:bg-red-600 text-white px-3 py-1 text-xs font-gilroy-bold transition">Confirma</button>
+                </div>
+            </div>
+        </div>
     </div>
 </template>
 
@@ -105,6 +122,7 @@ const props = defineProps({
 
 const editMode = ref(false);
 const isLoading = ref(true);
+const showDeleteConfirm = ref(false);
 
 const statusOptions = [
     { value: 'LEGAL', label: 'LEGAL' },
@@ -207,5 +225,20 @@ function toggleEdit() {
     } else {
         editMode.value = true;
     }
+}
+
+function deleteVehicle() {
+    showDeleteConfirm.value = true;
+}
+
+function confirmDeleteVehicle() {
+    if (mp && mp.events) {
+        mp.events.call('mdt:vehicles:delete', parseInt(props.vehicleId));
+    }
+    showDeleteConfirm.value = false;
+}
+
+function cancelDeleteVehicle() {
+    showDeleteConfirm.value = false;
 }
 </script>

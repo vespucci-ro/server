@@ -2,6 +2,11 @@ import { InventoryManager } from "../inventory";
 import { isMemberOfFactionId } from "../factions";
 import { Core } from "../core";
 
+function hasUsableFuel(vehicle: VehicleMp): boolean {
+    const fuelLevel = Number(vehicle.getVariable('fuelLevel'));
+    return Number.isFinite(fuelLevel) ? fuelLevel > 0 : true;
+}
+
 // Check if player has car key for vehicle
 export function hasCarKey(player: PlayerMp, plate: string): boolean {
     const inventory = InventoryManager.getPlayerInventory(player);
@@ -114,6 +119,13 @@ mp.events.addProc('vehicle:toggleEngine', async (player: PlayerMp) => {
     const currentState = !!vehicle.getVariable('engine');
     const newState = !currentState;
 
+    if (newState && !hasUsableFuel(vehicle)) {
+        vehicle.setVariable('engine', false);
+        vehicle.setVariable('engineState', false);
+        mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [vehicle.id, false]);
+        return { success: false, message: "No fuel" };
+    }
+
     console.log(`[DEBUG] Setting Engine State: ${newState} (Old: ${currentState})`);
 
     vehicle.setVariable('engine', newState);
@@ -140,6 +152,13 @@ mp.events.add('vehicle:autoStartJobVehicle', (player: PlayerMp, vehicleRemoteId:
     // Only auto-start if not already marked as on
     const currentState = !!vehicle.getVariable('engine');
     if (!currentState) {
+        if (!hasUsableFuel(vehicle)) {
+            vehicle.setVariable('engine', false);
+            vehicle.setVariable('engineState', false);
+            mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [vehicle.id, false]);
+            return;
+        }
+
         console.log(`[DEBUG] AutoStartJobVehicle - Vehicle ${vehicleRemoteId} engine set to ON by player ${player.id}`);
         vehicle.setVariable('engine', true);
         vehicle.setVariable('engineState', true);

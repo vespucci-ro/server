@@ -90,6 +90,16 @@ mp.events.addProc("tuning:processPurchase", async (player: PlayerMp, cartJson: s
     try {
         const cart = JSON.parse(cartJson);
         const usedTickets = JSON.parse(usedTicketsJson);
+        if (!Array.isArray(cart) || cart.length === 0) {
+            return { success: false, message: "Cosul este gol" };
+        }
+
+        // Never trust the raw client total; normalize and derive from cart for runtime consistency.
+        const clientTotal = Number(total);
+        const cartTotal = cart.reduce((sum: number, item: any) => sum + Number(item?.price || 0), 0);
+        const finalTotal = Number.isFinite(clientTotal) && clientTotal > 0
+            ? Math.max(clientTotal, cartTotal)
+            : cartTotal;
 
         // Ticket Validation & Removal
         const ticketMap: Record<string, string> = {
@@ -122,18 +132,20 @@ mp.events.addProc("tuning:processPurchase", async (player: PlayerMp, cartJson: s
         }
 
         // Money Check & Deduction
-        if (total > 0) {
+        if (finalTotal > 0) {
             if (!playerData.money) playerData.money = { cash: 0, bank: 0 };
 
             if (paymentMethod === 'cash') {
-                if (playerData.money.cash < total) return { success: false, message: "Insufficient cash" };
-                playerData.money.cash -= total;
+                if ((playerData.money.cash || 0) < finalTotal) return { success: false, message: "Nu ai suficienti bani cash." };
+                playerData.money.cash = Number(playerData.money.cash || 0) - finalTotal;
             } else {
-                if (playerData.money.bank < total) return { success: false, message: "Insufficient bank funds" };
-                playerData.money.bank -= total;
+                if ((playerData.money.bank || 0) < finalTotal) return { success: false, message: "Nu ai suficienti bani in banca." };
+                playerData.money.bank = Number(playerData.money.bank || 0) - finalTotal;
             }
 
             await Core.SavePlayer(player, playerData);
+            await Core.SavePlayerToDatabase(player);
+            player.call('client:banking:update', [playerData.money.bank, playerData.money.cash]);
         }
 
         // Remove Tickets
@@ -207,6 +219,11 @@ function mergeTuning(current: any, cartItems: any[]): any {
     if (!next.neon) next.neon = {};
 
     for (const item of cartItems) {
+        if (item.modId === 'pearlescentColor') {
+            next.paint.pearlescentColor = item.modVal;
+            continue;
+        }
+
         // Handle standard Mods (Body, Performance, Wheels, etc)
         // This includes wheel mods (23, 24) which are numeric modIds
         if (typeof item.modId === 'number' && item.modId >= 0 && item.modId < 50) {

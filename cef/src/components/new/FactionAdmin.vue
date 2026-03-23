@@ -279,8 +279,11 @@ const removeMember = (id) => {
 
 const changeMemberRank = (member, rankId) => {
     const rank = selectedFaction.value.ranks.find((r) => r.id === parseInt(rankId));
-    if (rank && window.mp) {
-        window.mp.trigger('faction:ui_updateRank', selectedFaction.value.id, member.id, JSON.stringify(rank));
+    if (rank) {
+        member.rank = rank;
+        if (window.mp) {
+            window.mp.trigger('faction:ui_updateRank', selectedFaction.value.id, member.id, JSON.stringify(rank));
+        }
     }
 };
 

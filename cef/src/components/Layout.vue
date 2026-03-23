@@ -1,5 +1,5 @@
 <script setup>
-import { ref, defineAsyncComponent, onMounted, onUnmounted, computed } from 'vue';
+import { ref, defineAsyncComponent, onMounted, onUnmounted, computed, onErrorCaptured } from 'vue';
 
 // Always-visible core components - load immediately
 import Chat from './Chat.vue';
@@ -40,13 +40,12 @@ const VipVehicleCatalogNew = defineAsyncComponent(() => import('./new/VipVehicle
 const VipVehicleShopAdmin = defineAsyncComponent(() => import('./new/VipVehicleShopAdmin.vue'));
 const TestDriveTimer = defineAsyncComponent(() => import('./new/TestDriveTimer.vue'));
 const GarageAdmin = defineAsyncComponent(() => import('./new/GarageAdmin.vue'));
-const Markets = defineAsyncComponent(() => import('./new/Markets.vue'));
 const Banking = defineAsyncComponent(() => import('./new/Banking.vue'));
 
-const Tuning = defineAsyncComponent(() => import('./new/Tuning.vue'));
 const TopRight = defineAsyncComponent(() => import('./new/TopRight.vue'));
 const Inventoryv2 = defineAsyncComponent(() => import('./new/Inventoryv2.vue'));
 const WeaponAttachmentsDebug = defineAsyncComponent(() => import('./new/WeaponAttachmentsDebug.vue'));
+const ParticleFxTester = defineAsyncComponent(() => import('./new/ParticleFxTester.vue'));
 const Keyring = defineAsyncComponent(() => import('./new/Keyring.vue'));
 const ScreenshotTool = defineAsyncComponent(() => import('./ScreenshotTool.vue'));
 const AirRideRemote = defineAsyncComponent(() => import('./AirRideRemote.vue'));
@@ -72,7 +71,6 @@ const GasStationAdminTablet = defineAsyncComponent(() => import('./new/GasStatio
 const GasStationOwnerTablet = defineAsyncComponent(() => import('./new/GasStationOwnerTablet.vue'));
 const LaptopOS = defineAsyncComponent(() => import('./new/Laptop/LaptopOS.vue'));
 
-
 const mp = window.mp;
 import { useHud } from '../composables/useHud.js';
 import TaxiMeter from './new/TaxiMeter.vue';
@@ -83,6 +81,8 @@ import EmoteSharedRequest from './new/EmoteSharedRequest.vue';
 import Subtitle from './new/Subtitle.vue';
 import Tirist from './new/Tirist.vue';
 import Auth from './new/Auth.vue';
+import PoliceRadar from './new/PoliceRadar.vue';
+import PoliceCodes from './new/PoliceCodes.vue';
 import JobCreator from './new/JobCreator.vue';
 import FuelingDisplay from './new/FuelingDisplay.vue';
 import RadioList from './new/RadioList.vue';
@@ -96,17 +96,31 @@ import Blackjack from './new/Blackjack.vue';
 import Slots from './new/Slots.vue';
 import YTPlayer from './new/YTPlayer.vue';
 import TalkToNPC from './new/TalkToNPC.vue';
+import EyeTarget from './EyeTarget.vue';
+import DeathscreenNew from './DeathscreenNew.vue';
 const ChestAdmin = defineAsyncComponent(() => import('./new/ChestAdmin.vue'));
 const CraftingAdmin = defineAsyncComponent(() => import('./new/CraftingAdmin.vue'));
 const DrivingSchool = defineAsyncComponent(() => import('./new/DrivingSchool.vue'));
 const NewDeathscreen = defineAsyncComponent(() => import('./new/NewDeathscreen.vue'));
 const { isHudVisible, toggleHud } = useHud();
-const isPauseMenuVisible = ref(false);
+import SafeCracking from './SafeCracking.vue';
+const shouldShowHud = computed(() => isHudVisible.value);
 
-const shouldShowHud = computed(() => isHudVisible.value && !isPauseMenuVisible.value);
+const handleToggleHudEvent = (toggle) => {
+	toggleHud(toggle);
+};
 
-mp.events.add('PauseMenu:SetVisible', (visible) => {
-	isPauseMenuVisible.value = Boolean(visible);
+const handleLayoutWindowError = (event) => {
+	console.error('[CEF][Layout] window error:', event?.error || event?.message || event);
+};
+
+const handleLayoutUnhandledRejection = (event) => {
+	console.error('[CEF][Layout] unhandled rejection:', event?.reason || event);
+};
+
+onErrorCaptured((error, _instance, info) => {
+	console.error('[CEF][Layout] captured component error:', error, info);
+	return false;
 });
 
 // Global button sound effects
@@ -177,6 +191,7 @@ const uiState = ref({
 	deathScreen: false,
 	testDriveTimer: false,
 	weaponAttachmentsDebug: false,
+	particleFxTester: false,
 	garagesV2: false,
 	walkieTalkie: false,
 	playerList: false,
@@ -229,6 +244,8 @@ const uiPayload = ref({
 	deathData: null,
 	testDriveDuration: 0,
 	weaponAttachmentsPayload: null,
+	particleFxData: null,
+	particleFxOpenNonce: 0,
 	garagesData: null,
 	walkieData: null,
 	playerListData: null,
@@ -306,10 +323,6 @@ const uiPayload = ref({
 });
 
 
-mp.events.add('ToggleHud', (toggle) => {
-	toggleHud(toggle);
-});
-
 const handleStatsShow = (dataJson) => {
 	uiPayload.value.stats = dataJson;
 	uiState.value.stats = true;
@@ -377,6 +390,16 @@ const handleWeaponAttachmentsOpen = (payloadJson) => {
 const handleWeaponAttachmentsHide = () => {
 	uiState.value.weaponAttachmentsDebug = false;
 	uiPayload.value.weaponAttachmentsPayload = null;
+};
+
+const handleParticleFxTesterOpen = (payloadJson) => {
+	uiPayload.value.particleFxData = payloadJson;
+	uiPayload.value.particleFxOpenNonce += 1;
+	uiState.value.particleFxTester = true;
+};
+
+const handleParticleFxTesterHide = () => {
+	uiState.value.particleFxTester = false;
 };
 
 const handleGarageOpen = (dataJson, maxSlots) => {
@@ -688,6 +711,7 @@ const handleVehicleCatalogSetAdminLevel = (level) => {
 };
 
 const handleVehicleCatalogShow = () => {
+	uiState.value.vipVehicleCatalogNew = false;
 	uiPayload.value.vehicleCatalogOpenNonce += 1;
 	uiState.value.vehicleCatalogNew = true;
 };
@@ -720,8 +744,80 @@ const handleDrivingSchoolHide = () => {
 	uiState.value.drivingSchool = false;
 };
 
+const handleVipVehicleCatalogSetData = (data) => {
+	uiPayload.value.vipVehicleCatalogData = data;
+};
+
+const handleVipVehicleCatalogSetMoney = (cash, bank) => {
+	uiPayload.value.vipVehicleCatalogMoney = { cash, bank };
+};
+
+const handleVipVehicleCatalogSetAdminLevel = (level) => {
+	uiPayload.value.vipVehicleCatalogAdminLevel = level;
+};
+
+const handleVipVehicleCatalogShow = () => {
+	uiState.value.vehicleCatalogNew = false;
+	uiState.value.vipVehicleCatalogNew = true;
+	uiPayload.value.vipVehicleCatalogOpenNonce++;
+};
+
+const handleVipVehicleCatalogHide = () => {
+	uiState.value.vipVehicleCatalogNew = false;
+};
+
+const handleVipVehicleShopAdminOpen = (data) => {
+	uiPayload.value.vipVehicleShopAdminData = data;
+	uiState.value.vipVehicleShopAdmin = true;
+	uiPayload.value.vipVehicleShopAdminOpenNonce++;
+};
+
+const handleVipVehicleShopAdminClose = () => {
+	uiState.value.vipVehicleShopAdmin = false;
+};
+
+const handleVipVehicleShopAdminDataUpdate = (data) => {
+	uiPayload.value.vipVehicleShopAdminData = data;
+};
+
+const handleTruckerOpen = () => {
+	console.log('[CEF] Received trucker:open event');
+	uiState.value.tirist = true;
+	console.log('[CEF] Set tirist UI state to:', uiState.value.tirist);
+};
+
+const handleTruckerClose = () => {
+	uiState.value.tirist = false;
+};
+
+const handleTruckerAdminOpen = () => {
+	uiState.value.jobCreator = true;
+};
+
+const handleTruckerAdminClose = () => {
+	uiState.value.jobCreator = false;
+};
+
+const handleLaptopShow = (data) => {
+	try {
+		uiPayload.value.laptopData = typeof data === 'string' ? JSON.parse(data) : data;
+	} catch (e) {
+		uiPayload.value.laptopData = data;
+	}
+	uiPayload.value.laptopNonce += 1;
+	uiState.value.laptopOS = true;
+};
+
+const handleLaptopHide = () => {
+	uiState.value.laptopOS = false;
+};
+
 
 onMounted(() => {
+	window.addEventListener('error', handleLayoutWindowError);
+	window.addEventListener('unhandledrejection', handleLayoutUnhandledRejection);
+	mp.events.add('ToggleHud', handleToggleHudEvent);
+
 	mp.events.add('heartbeat:toggle', handleHeartbeatToggle);
 	mp.events.add('death:show', handleDeathShow);
 	mp.events.add('death:hide', handleDeathHide);
@@ -729,6 +825,8 @@ onMounted(() => {
 	mp.events.add('TestDrive:Stop', handleTestDriveStop);
 	mp.events.add('WeaponAttachments:Open', handleWeaponAttachmentsOpen);
 	mp.events.add('WeaponAttachments:Hide', handleWeaponAttachmentsHide);
+	mp.events.add('ParticleFxTester:Open', handleParticleFxTesterOpen);
+	mp.events.add('ParticleFxTester:Hide', handleParticleFxTesterHide);
 	mp.events.add('Garage:Open', handleGarageOpen);
 	mp.events.add('Garage:Close', handleGarageClose);
 	mp.events.add('radio:open', handleRadioOpen);
@@ -781,35 +879,16 @@ onMounted(() => {
 	mp.events.add('VehicleCatalog:Hide', handleVehicleCatalogHide);
 
 	// VIP Vehicle Catalog
-	mp.events.add('VipVehicleCatalog:SetData', (data) => {
-		uiPayload.value.vipVehicleCatalogData = data;
-	});
-	mp.events.add('VipVehicleCatalog:SetMoney', (cash, bank) => {
-		uiPayload.value.vipVehicleCatalogMoney = { cash, bank };
-	});
-	mp.events.add('VipVehicleCatalog:SetAdminLevel', (level) => {
-		uiPayload.value.vipVehicleCatalogAdminLevel = level;
-	});
-	mp.events.add('VipVehicleCatalog:Show', () => {
-		uiState.value.vipVehicleCatalogNew = true;
-		uiPayload.value.vipVehicleCatalogOpenNonce++;
-	});
-	mp.events.add('VipVehicleCatalog:Hide', () => {
-		uiState.value.vipVehicleCatalogNew = false;
-	});
+	mp.events.add('VipVehicleCatalog:SetData', handleVipVehicleCatalogSetData);
+	mp.events.add('VipVehicleCatalog:SetMoney', handleVipVehicleCatalogSetMoney);
+	mp.events.add('VipVehicleCatalog:SetAdminLevel', handleVipVehicleCatalogSetAdminLevel);
+	mp.events.add('VipVehicleCatalog:Show', handleVipVehicleCatalogShow);
+	mp.events.add('VipVehicleCatalog:Hide', handleVipVehicleCatalogHide);
 
 	// VIP Vehicle Shop Admin
-	mp.events.add('VipVehicleShopAdmin:Open', (data) => {
-		uiPayload.value.vipVehicleShopAdminData = data;
-		uiState.value.vipVehicleShopAdmin = true;
-		uiPayload.value.vipVehicleShopAdminOpenNonce++;
-	});
-	mp.events.add('VipVehicleShopAdmin:Close', () => {
-		uiState.value.vipVehicleShopAdmin = false;
-	});
-	mp.events.add('VipVehicleShopAdmin:DataUpdate', (data) => {
-		uiPayload.value.vipVehicleShopAdminData = data;
-	});
+	mp.events.add('VipVehicleShopAdmin:Open', handleVipVehicleShopAdminOpen);
+	mp.events.add('VipVehicleShopAdmin:Close', handleVipVehicleShopAdminClose);
+	mp.events.add('VipVehicleShopAdmin:DataUpdate', handleVipVehicleShopAdminDataUpdate);
 	mp.events.add('JobReward', handleJobReward);
 	mp.events.add('stats:show', handleStatsShow);
 	mp.events.add('stats:hide', handleStatsHide);
@@ -820,34 +899,15 @@ onMounted(() => {
 	mp.events.add('discord:show', handleDiscordShow);
 	mp.events.add('discord:hide', handleDiscordHide);
 	// Trucking job UI
-	mp.events.add('trucker:open', () => {
-		console.log('[CEF] Received trucker:open event');
-		uiState.value.tirist = true;
-		console.log('[CEF] Set tirist UI state to:', uiState.value.tirist);
-	});
-	mp.events.add('trucker:close', () => {
-		uiState.value.tirist = false;
-	});
+	mp.events.add('trucker:open', handleTruckerOpen);
+	mp.events.add('trucker:close', handleTruckerClose);
 
 	// Trucking job creator (admin)
-	mp.events.add('truckerAdmin:open', () => {
-		uiState.value.jobCreator = true;
-	});
-	mp.events.add('truckerAdmin:close', () => {
-		uiState.value.jobCreator = false;
-	});
-	mp.events.add('laptop:show', (data) => {
-		try {
-			uiPayload.value.laptopData = typeof data === 'string' ? JSON.parse(data) : data;
-		} catch (e) {
-			uiPayload.value.laptopData = data;
-		}
-		uiPayload.value.laptopNonce += 1;
-		uiState.value.laptopOS = true;
-	});
-	mp.events.add('laptop:hide', () => {
-		uiState.value.laptopOS = false;
-	});
+	mp.events.add('truckerAdmin:open', handleTruckerAdminOpen);
+	mp.events.add('truckerAdmin:close', handleTruckerAdminClose);
+	mp.events.add('laptop:show', handleLaptopShow);
+	mp.events.add('laptop:hide', handleLaptopHide);
+	mp.events.add('CraftingTable:Open', handleCraftingOpen);
 	mp.events.add('CraftingTable:Close', handleCraftingClose);
 	mp.events.add('DrivingSchool:Show', handleDrivingSchoolShow);
 	mp.events.add('DrivingSchool:Hide', handleDrivingSchoolHide);
@@ -858,6 +918,10 @@ onMounted(() => {
 
 
 onUnmounted(() => {
+	window.removeEventListener('error', handleLayoutWindowError);
+	window.removeEventListener('unhandledrejection', handleLayoutUnhandledRejection);
+	mp.events.remove('ToggleHud', handleToggleHudEvent);
+
 	mp.events.remove('heartbeat:toggle', handleHeartbeatToggle);
 	mp.events.remove('death:show', handleDeathShow);
 	mp.events.remove('death:hide', handleDeathHide);
@@ -865,6 +929,8 @@ onUnmounted(() => {
 	mp.events.remove('TestDrive:Stop', handleTestDriveStop);
 	mp.events.remove('WeaponAttachments:Open', handleWeaponAttachmentsOpen);
 	mp.events.remove('WeaponAttachments:Hide', handleWeaponAttachmentsHide);
+	mp.events.remove('ParticleFxTester:Open', handleParticleFxTesterOpen);
+	mp.events.remove('ParticleFxTester:Hide', handleParticleFxTesterHide);
 	mp.events.remove('Garage:Open', handleGarageOpen);
 	mp.events.remove('Garage:Close', handleGarageClose);
 	mp.events.remove('radio:open', handleRadioOpen);
@@ -915,6 +981,14 @@ onUnmounted(() => {
 	mp.events.remove('VehicleCatalog:SetAdminLevel', handleVehicleCatalogSetAdminLevel);
 	mp.events.remove('VehicleCatalog:Show', handleVehicleCatalogShow);
 	mp.events.remove('VehicleCatalog:Hide', handleVehicleCatalogHide);
+	mp.events.remove('VipVehicleCatalog:SetData', handleVipVehicleCatalogSetData);
+	mp.events.remove('VipVehicleCatalog:SetMoney', handleVipVehicleCatalogSetMoney);
+	mp.events.remove('VipVehicleCatalog:SetAdminLevel', handleVipVehicleCatalogSetAdminLevel);
+	mp.events.remove('VipVehicleCatalog:Show', handleVipVehicleCatalogShow);
+	mp.events.remove('VipVehicleCatalog:Hide', handleVipVehicleCatalogHide);
+	mp.events.remove('VipVehicleShopAdmin:Open', handleVipVehicleShopAdminOpen);
+	mp.events.remove('VipVehicleShopAdmin:Close', handleVipVehicleShopAdminClose);
+	mp.events.remove('VipVehicleShopAdmin:DataUpdate', handleVipVehicleShopAdminDataUpdate);
 	mp.events.remove('JobReward', handleJobReward);
 	mp.events.remove('stats:show', handleStatsShow);
 	mp.events.remove('stats:hide', handleStatsHide);
@@ -924,10 +998,16 @@ onUnmounted(() => {
 	mp.events.remove('Contract:Hide', handleContractHide);
 	mp.events.remove('discord:show', handleDiscordShow);
 	mp.events.remove('discord:hide', handleDiscordHide);
-	mp.events.remove('laptop:show', null);
-	mp.events.remove('laptop:hide', null);
+	mp.events.remove('trucker:open', handleTruckerOpen);
+	mp.events.remove('trucker:close', handleTruckerClose);
+	mp.events.remove('truckerAdmin:open', handleTruckerAdminOpen);
+	mp.events.remove('truckerAdmin:close', handleTruckerAdminClose);
+	mp.events.remove('laptop:show', handleLaptopShow);
+	mp.events.remove('laptop:hide', handleLaptopHide);
 	mp.events.remove('CraftingTable:Open', handleCraftingOpen);
 	mp.events.remove('CraftingTable:Close', handleCraftingClose);
+	mp.events.remove('DrivingSchool:Show', handleDrivingSchoolShow);
+	mp.events.remove('DrivingSchool:Hide', handleDrivingSchoolHide);
 
 	mp.events.remove('Hud:WeatherUpdate', handleWeatherUpdate);
 	mp.events.remove('Hud:NavigationUpdate', handleNavigationUpdate);
@@ -939,6 +1019,16 @@ import WaveHex from './WaveHex.vue';
 import NewSkill from './new/NewSkill.vue';
 import NewNotifications from './new/NewNotifications.vue';
 import HudWidget from './new/HudWidget.vue';
+import TestShowroom from './TestShowroom.vue';
+import Garaje from './Garaje.vue';
+//TuningRedesign
+import TuningRedesign from './TuningRedesign.vue';
+import MarketsNew from './MarketsNew.vue';
+import Smelting from './new/Smelting.vue';
+import BlackMarket from './new/BlackMarket.vue';
+import PlantStatus from './PlantStatus.vue';
+import PlantingWizard from './new/PlantingWizard.vue';
+import SoundsApiBridge from './new/SoundsApiBridge.vue';
 
 </script>
 <template>
@@ -948,7 +1038,7 @@ import HudWidget from './new/HudWidget.vue';
 		<!-- <CharCreation /> -->
 
 		<!-- NEW -->
-		<DeathScreen v-if="uiState.deathScreen" :initial-data="uiPayload.deathData" />
+		<DeathscreenNew v-if="uiState.deathScreen" :initial-data="uiPayload.deathData" />
 		<VehicleShop v-if="uiState.vehicleShop" :initial-data="uiPayload.vehicleShopData"
 			:open-nonce="uiPayload.vehicleShopOpenNonce" @request-close="uiState.vehicleShop = false" />
 		<VehicleShopAdmin v-if="uiState.vehicleShopAdmin" :initial-data="uiPayload.vehicleShopAdminData"
@@ -960,17 +1050,19 @@ import HudWidget from './new/HudWidget.vue';
 		<Notifications />
 		<FireNotification />
 		<ProfilerWindow />
-		<Markets v-if="uiState.markets" :initial-config="uiPayload.marketsConfig"
+		<MarketsNew v-if="uiState.markets" :initial-config="uiPayload.marketsConfig"
 			:open-nonce="uiPayload.marketsOpenNonce" @request-close="uiState.markets = false" />
 		<Banking v-if="uiState.banking" :banking-data="uiPayload.bankingData"
 			:banking-history="uiPayload.bankingHistory" :open-nonce="uiPayload.bankingOpenNonce"
 			@request-close="uiState.banking = false" />
 		<TalkToNPC v-if="uiState.talkToNpc" :initial-data="uiPayload.talkToNpcData"
 			:open-nonce="uiPayload.talkToNpcOpenNonce" @request-close="uiState.talkToNpc = false" />
-		<Tuning />
+		<TuningRedesign />
 		<WeaponAttachmentsDebug v-if="uiState.weaponAttachmentsDebug"
 			:initial-payload="uiPayload.weaponAttachmentsPayload"
 			@request-close="uiState.weaponAttachmentsDebug = false" />
+		<ParticleFxTester v-if="uiState.particleFxTester" :initial-payload="uiPayload.particleFxData"
+			:open-nonce="uiPayload.particleFxOpenNonce" @request-close="uiState.particleFxTester = false" />
 
 		<!--  -->
 		<TopRight class="hidden" />
@@ -997,7 +1089,7 @@ import HudWidget from './new/HudWidget.vue';
 		<Doors v-if="uiState.doorCreate" :open-nonce="uiPayload.doorCreateOpenNonce"
 			@request-close="uiState.doorCreate = false" />
 		<Show3DImageLayer />
-		<Garagesv2 v-if="uiState.garagesV2" :initial-data="uiPayload.garagesData" :max-slots="uiPayload.garageMaxSlots"
+		<Garaje v-if="uiState.garagesV2" :initial-data="uiPayload.garagesData" :max-slots="uiPayload.garageMaxSlots"
 			@request-close="uiState.garagesV2 = false" />
 		<MDTPolitie />
 		<GTAVRouteEditor />
@@ -1015,14 +1107,16 @@ import HudWidget from './new/HudWidget.vue';
 		<HairstyleShop />
 		<TattooShop />
 		<PhoneContainer />
-		<VehicleCatalogNew v-if="uiState.vehicleCatalogNew" :initial-data="uiPayload.vehicleCatalogData"
-			:initial-money="uiPayload.vehicleCatalogMoney" :initial-admin-level="uiPayload.vehicleCatalogAdminLevel"
-			:open-nonce="uiPayload.vehicleCatalogOpenNonce" @request-close="uiState.vehicleCatalogNew = false" />
+		<TestShowroom v-if="uiState.vehicleCatalogNew" :key="`normal-${uiPayload.vehicleCatalogOpenNonce}`"
+			:initial-data="uiPayload.vehicleCatalogData" :initial-money="uiPayload.vehicleCatalogMoney"
+			:initial-admin-level="uiPayload.vehicleCatalogAdminLevel" :open-nonce="uiPayload.vehicleCatalogOpenNonce"
+			shop-mode="normal" @request-close="uiState.vehicleCatalogNew = false" />
 
-		<VipVehicleCatalogNew v-if="uiState.vipVehicleCatalogNew" :initial-data="uiPayload.vipVehicleCatalogData"
-			:initial-money="uiPayload.vipVehicleCatalogMoney"
+		<TestShowroom v-if="uiState.vipVehicleCatalogNew" :key="`vip-${uiPayload.vipVehicleCatalogOpenNonce}`"
+			:initial-data="uiPayload.vipVehicleCatalogData" :initial-money="uiPayload.vipVehicleCatalogMoney"
 			:initial-admin-level="uiPayload.vipVehicleCatalogAdminLevel"
-			:open-nonce="uiPayload.vipVehicleCatalogOpenNonce" @request-close="uiState.vipVehicleCatalogNew = false" />
+			:open-nonce="uiPayload.vipVehicleCatalogOpenNonce" shop-mode="vip"
+			@request-close="uiState.vipVehicleCatalogNew = false" />
 
 		<VipVehicleShopAdmin v-if="uiState.vipVehicleShopAdmin" :initial-data="uiPayload.vipVehicleShopAdminData"
 			:open-nonce="uiPayload.vipVehicleShopAdminOpenNonce" @request-close="uiState.vipVehicleShopAdmin = false" />
@@ -1076,6 +1170,7 @@ import HudWidget from './new/HudWidget.vue';
 		<AdminAnnounce />
 		<FineForm />
 		<FineReceipt />
+		<JailClipboard />
 		<FuelingDisplay />
 		<RadioList />
 		<TrunkRequest />
@@ -1097,9 +1192,18 @@ import HudWidget from './new/HudWidget.vue';
 			:progress="uiState.hudWidget.progress" />
 		<DrivingSchool v-if="uiState.drivingSchool" @request-close="handleDrivingSchoolHide" />
 		<NewDeathscreen />
+		<PoliceRadar />
+		<PoliceCodes />
 
 		<!-- Render the Noclip HUD (handles its own internal v-if overlay) -->
 		<NoclipHUD />
 		<PolyZoneWizard />
+		<PlantingWizard />
+		<SoundsApiBridge />
+		<EyeTarget />
+		<Smelting />
+		<BlackMarket />
+		<PlantStatus />
+		<!-- <SafeCracking /> -->
 	</div>
 </template>

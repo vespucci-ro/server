@@ -16,6 +16,7 @@ interface MapChest {
 let activeChests: MapChest[] = [];
 let isChestAdminOpen = false;
 let lastEPress = 0;
+const CHEST_DRAW_TEXT_RANGE = 8.0;
 
 // Request sync on load
 mp.events.add('Core:PlayerReady', () => {
@@ -88,12 +89,12 @@ mp.events.add('render', () => {
     const playerPos = mp.players.local.position;
     if (closestChest) {
         const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, closestChest.position.x, closestChest.position.y, closestChest.position.z);
-        if (dist > 15.0) closestChest = null;
+        if (dist > CHEST_DRAW_TEXT_RANGE) closestChest = null;
     }
     activeChests.forEach(chest => {
         const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, chest.position.x, chest.position.y, chest.position.z);
 
-        if (dist < 15.0) {
+        if (dist < CHEST_DRAW_TEXT_RANGE) {
             // Draw floating text
             mp.game.graphics.drawText(`Cufar: ${chest.name}`, [chest.position.x, chest.position.y, chest.position.z + 0.5], {
                 font: 4,

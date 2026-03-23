@@ -1,6 +1,7 @@
 import { Account } from "@/database/models/Accounts";
 import { Core } from "@/core";
 import { Outfits } from "@/players/outfits";
+import { isMemberOfFaction } from "@/factions";
 
 const JAIL_SPAWN = new mp.Vector3(1570.9345703125, 2546.26171875, 45.9881477355957);
 const JAIL_RELEASE = new mp.Vector3(1847.4591064453125, 2585.777587890625, 45.672733306884766);
@@ -13,7 +14,39 @@ mp.events.add('server:jailPlayer', async (officer: PlayerMp, targetId: number, m
 
     // Validate Officer is Police
     const officerData = await Core.GetPlayerData(officer);
-    if (!officerData) return;
+    if (!officerData) {
+        officer.call('Notifications:Show', ['error', 'Arest', 'Datele tale nu au putut fi citite.', 5000]);
+        return;
+    }
+
+    const officerId = Number(officerData?.id ?? officer.getVariable('dbid') ?? 0);
+    let isPoliceOfficer = false;
+    if (officerId > 0) {
+        for (const factionName of ['Politia Romana', 'Politia Română']) {
+            const policeResult = await isMemberOfFaction(factionName, officerId);
+            if (policeResult?.isMember) {
+                isPoliceOfficer = true;
+                break;
+            }
+        }
+    }
+
+    if (!isPoliceOfficer) {
+        officer.call('Notifications:Show', ['error', 'Arest', 'Nu ești în Poliția Română.', 5000]);
+        return;
+    }
+
+    const jailMonths = Math.floor(Number(months));
+    const jailReason = String(reason || '').trim();
+    if (!Number.isFinite(jailMonths) || jailMonths <= 0 || jailMonths > 120) {
+        officer.call('Notifications:Show', ['error', 'Arest', 'Durata arestului este invalidă.', 5000]);
+        return;
+    }
+
+    if (!jailReason || jailReason.length < 3) {
+        officer.call('Notifications:Show', ['error', 'Arest', 'Trebuie să specifici un motiv valid.', 5000]);
+        return;
+    }
 
     // Remote ID from client mapped directly to player ID
     const target = mp.players.at(targetId);
@@ -21,8 +54,32 @@ mp.events.add('server:jailPlayer', async (officer: PlayerMp, targetId: number, m
         return officer.call('Notifications:Show', ['error', 'Eroare', 'Jucătorul nu a fost găsit.', 5000]);
     }
 
+    if (target === officer) {
+        officer.call('Notifications:Show', ['error', 'Arest', 'Nu poți să te arestezi singur.', 5000]);
+        return;
+    }
+
     const targetData = await Core.GetPlayerData(target);
-    if (!targetData) return;
+    if (!targetData) {
+        officer.call('Notifications:Show', ['error', 'Arest', 'Datele jucătorului țintă nu au putut fi citite.', 5000]);
+        return;
+    }
+
+    const targetIsCuffed = !!(target.getVariable('cuffed') || target.getVariable('handcuffed'));
+    if (!targetIsCuffed) {
+        officer.call('Notifications:Show', ['error', 'Arest', 'Jucătorul trebuie să fie încătușat pentru arest.', 5000]);
+        return;
+    }
+
+    if (targetData.policejail && Number(targetData.policejail.time) > 0) {
+        officer.call('Notifications:Show', ['warning', 'Arest', 'Jucătorul este deja încarcerat.', 5000]);
+        return;
+    }
+
+    if (officer.dist(target.position) > 10) {
+        officer.call('Notifications:Show', ['error', 'Arest', 'Ești prea departe de jucător.', 5000]);
+        return;
+    }
 
     // Remove Handcuffs
     target.setVariable('cuffed', false);
@@ -40,7 +97,7 @@ mp.events.add('server:jailPlayer', async (officer: PlayerMp, targetId: number, m
     }, 500);
 
     // Save state
-    const jailObj = { time: months, reason: reason };
+    const jailObj = { time: jailMonths, reason: jailReason };
     targetData.policejail = jailObj;
     await Account.update({ policejail: jailObj }, { where: { id: targetData.id } });
 
@@ -48,8 +105,8 @@ mp.events.add('server:jailPlayer', async (officer: PlayerMp, targetId: number, m
     target.call('Core:UpdateData', [JSON.stringify(targetData)]);
 
     // Notify
-    target.call('Notifications:Show', ['error', 'Arestat', `Ai fost arestat pentru ${months} luni. Motiv: ${reason}`, 10000]);
-    officer.call('Notifications:Show', ['success', 'Arest', `L-ai arestat pe ${target.name} pentru ${months} luni.`, 5000]);
+    target.call('Notifications:Show', ['error', 'Arestat', `Ai fost arestat pentru ${jailMonths} luni. Motiv: ${jailReason}`, 10000]);
+    officer.call('Notifications:Show', ['success', 'Arest', `L-ai arestat pe ${target.name} pentru ${jailMonths} luni.`, 5000]);
 });
 
 // Jail Reconnect Sync (Exported for join.ts or just handle it here listening to PlayerReady)

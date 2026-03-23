@@ -39,7 +39,7 @@
                 <!-- Progress bar -->
                 <div class="h-1 bg-[#171d2f] overflow-hidden">
                     <div
-                        class="h-full transition-all duration-[5000ms] ease-linear"
+                        class="h-full transition-all duration-[10000ms] ease-linear"
                         :class="getProgressClass(notif.priority)"
                         :style="{ width: notif.progress + '%' }"
                     ></div>
@@ -77,7 +77,7 @@ function addNotification(data) {
     const interval = setInterval(() => {
         const notification = notifications.value.find(n => n.id === id);
         if (notification) {
-            notification.progress -= 2; // 100 / 50 steps = 2% per 100ms
+            notification.progress -= 1; // 100 / 100 steps = 1% per 100ms
             if (notification.progress <= 0) {
                 removeNotification(id);
                 clearInterval(interval);

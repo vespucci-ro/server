@@ -146,7 +146,7 @@ function onPushRelease(): void {
  */
 function onRender(): void {
     if (!isPushing || !pushVehicle) return;
-    if (!mp.vehicles.exists(pushVehicle) || !mp.keys.isDown(0x10)) {
+    if (!mp.vehicles.exists(pushVehicle) || !mp.keys.isDown(0x10) || !mp.keys.isDown(PUSH_KEY)) {
         stopPush();
         return;
     }
@@ -243,22 +243,36 @@ function onRemoteDetach(playerId: number): void {
     }
 }
 
-/**
- * Play animation on local player
- */
-async function playAnimation(dict: string, name: string, flag: number): Promise<void> {
+async function playAnimationOnPlayer(target: PlayerMp, dict: string, name: string, flag: number): Promise<void> {
     mp.game.streaming.requestAnimDict(dict);
     while (!mp.game.streaming.hasAnimDictLoaded(dict)) {
         await mp.game.waitAsync(10);
     }
-    mp.players.local.taskPlayAnim(dict, name, 8.0, -8.0, -1, flag, 0, false, false, false);
+    target.taskPlayAnim(dict, name, 8.0, -8.0, -1, flag, 0, false, false, false);
 }
 
-/**
- * Stop animation on local player
- */
-function stopAnimation(dict: string, name: string): void {
-    mp.players.local.stopAnimTask(dict, name, 1.0);
+function stopAnimationOnPlayer(target: PlayerMp, dict: string, name: string): void {
+    target.stopAnimTask(dict, name, 1.0);
+}
+
+function onPlayAnimSelf(dict: string, name: string, flag: number): void {
+    playAnimationOnPlayer(mp.players.local, dict, name, flag);
+}
+
+function onStopAnimSelf(dict: string, name: string): void {
+    stopAnimationOnPlayer(mp.players.local, dict, name);
+}
+
+function onPlayAnimRemote(playerId: number, dict: string, name: string, flag: number): void {
+    const target = mp.players.atRemoteId(playerId);
+    if (!target || !mp.players.exists(target)) return;
+    playAnimationOnPlayer(target, dict, name, flag);
+}
+
+function onStopAnimRemote(playerId: number, dict: string, name: string): void {
+    const target = mp.players.atRemoteId(playerId);
+    if (!target || !mp.players.exists(target)) return;
+    stopAnimationOnPlayer(target, dict, name);
 }
 
 // Register event handlers
@@ -268,7 +282,9 @@ mp.events.add('render', onRender);
 mp.events.add('entityStreamIn', onEntityStreamIn);
 mp.events.add('pushvehicle:remoteAttach', onRemoteAttach);
 mp.events.add('pushvehicle:remoteDetach', onRemoteDetach);
-mp.events.add('client:playAnimation', playAnimation);
-mp.events.add('client:stopAnimation', stopAnimation);
+mp.events.add('pushvehicle:playAnimSelf', onPlayAnimSelf);
+mp.events.add('pushvehicle:stopAnimSelf', onStopAnimSelf);
+mp.events.add('pushvehicle:playAnimRemote', onPlayAnimRemote);
+mp.events.add('pushvehicle:stopAnimRemote', onStopAnimRemote);
 
 console.log('[PUSH VEHICLE] Client system loaded');

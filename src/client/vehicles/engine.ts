@@ -15,6 +15,12 @@ Keybinds.register('Toggle Engine', true, async () => {
     if (!vehicle) return;
     if (vehicle.getPedInSeat(-1) !== player.handle) return;
 
+    const speedKmh = vehicle.getSpeed() * 3.6;
+    if (speedKmh > 10) {
+        // Notifications.show('error', 'Motor', 'Nu poti porni/opri motorul peste 10 km/h.', 2500);
+        return;
+    }
+
     const result: any = await mp.events.callRemoteProc('vehicle:toggleEngine');
     if (result) {
         const type = result.message.includes('Pornit') || result.message.includes('ON') ? 'success' : 'info';

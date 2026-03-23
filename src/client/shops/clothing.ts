@@ -3,6 +3,7 @@ import { TextUI } from "@/nui/textui";
 import { createCamera, destroyCamera } from "@/miscs/camera";
 import { Chat } from "@/nui/chat";
 import { blipManager } from "../index";
+import { PlayerData } from '@/players/data';
 
 const shops: { name: string; coord: [number, number, number] }[] = [
     { name: "Magazin Haine", coord: [1695.568359375, 4828.7114257813, 42.063140869141] },
@@ -134,8 +135,9 @@ export function OpenClothing(shouldCostMoney: boolean) {
     const model = player.model;
     const isMale = model === mp.game.joaat("mp_m_freemode_01");
     const gender = isMale ? "male" : "female";
+    const currentCash = PlayerData?.money?.cash ?? 0;
 
-    NUI.call('showClothing', shouldCostMoney, JSON.stringify(clothingData), gender);
+    NUI.call('showClothing', shouldCostMoney, JSON.stringify(clothingData), gender, "[]", currentCash);
     NUI.SetFocus(true, true);
     NUI.ToggleHud(false);
 }
@@ -194,34 +196,60 @@ mp.events.add('shop:buyClothing', async (cost: number, purchaseDataString: strin
     }
 });
 
-const lastDrawable = {
+export const lastDrawable = {
     component: new Map<number, number>(),
     prop: new Map<number, number>()
 };
 
+const refreshComponentTextureCount = (componentId: number, drawable: number) => {
+    const player = mp.players.local;
+    const maxTexture = mp.game.ped.getNumberOfTextureVariations(player.handle, componentId, drawable) - 1;
+    NUI.call('updateMaxTexture', componentId, false, Math.max(0, maxTexture), drawable);
+};
+
+const refreshPropTextureCount = (propId: number, drawable: number) => {
+    const player = mp.players.local;
+    const maxTexture = mp.game.ped.getNumberOfPropTextureVariations(player.handle, propId, drawable) - 1;
+    NUI.call('updateMaxTexture', propId, true, Math.max(0, maxTexture), drawable);
+};
+
+mp.events.add('shop:refreshTextureCount', (itemId: number, isProp: boolean, drawable: number) => {
+    if (isProp) {
+        if (drawable === -1) {
+            lastDrawable.prop.set(itemId, -1);
+            NUI.call('updateMaxTexture', itemId, true, 0, -1);
+            return;
+        }
+
+        lastDrawable.prop.set(itemId, drawable);
+        refreshPropTextureCount(itemId, drawable);
+        return;
+    }
+
+    lastDrawable.component.set(itemId, drawable);
+    refreshComponentTextureCount(itemId, drawable);
+});
+
 // Local Preview Handlers
-mp.events.add('cl:updateComponent', (componentId: number, drawable: number, texture: number, palette: number = 0) => {
+mp.events.add('shop:updateComponent', (componentId: number, drawable: number, texture: number, palette: number = 0) => {
     const player = mp.players.local;
     player.setComponentVariation(componentId, drawable, texture, palette);
     mp.events.callRemote('sv:updateComponent', componentId, drawable, texture, palette);
 
-    // Only update max texture if drawable changed
+    // Keep texture sliders synced in real-time for each drawable change.
     if (lastDrawable.component.get(componentId) !== drawable) {
         lastDrawable.component.set(componentId, drawable);
-        setTimeout(() => {
-            const maxTexture = player.getNumberOfTextureVariations(componentId, drawable) - 1;
-            NUI.call('updateMaxTexture', componentId, false, Math.max(0, maxTexture));
-        }, 100);
+        refreshComponentTextureCount(componentId, drawable);
     }
 });
 
-mp.events.add('cl:updateProp', (propId: number, drawable: number, texture: number) => {
+mp.events.add('shop:updateProp', (propId: number, drawable: number, texture: number) => {
     const player = mp.players.local;
     if (drawable === -1) {
         player.clearProp(propId);
         mp.events.callRemote('sv:updateProp', propId, -1, 0);
         lastDrawable.prop.set(propId, -1);
-        NUI.call('updateMaxTexture', propId, true, 0);
+        NUI.call('updateMaxTexture', propId, true, 0, -1);
         return;
     }
 
@@ -231,10 +259,7 @@ mp.events.add('cl:updateProp', (propId: number, drawable: number, texture: numbe
     // Only update max texture if drawable changed
     if (lastDrawable.prop.get(propId) !== drawable) {
         lastDrawable.prop.set(propId, drawable);
-        setTimeout(() => {
-            const maxTexture = player.getNumberOfPropTextureVariations(propId, drawable) - 1;
-            NUI.call('updateMaxTexture', propId, true, Math.max(0, maxTexture));
-        }, 100);
+        refreshPropTextureCount(propId, drawable);
     }
 });
 

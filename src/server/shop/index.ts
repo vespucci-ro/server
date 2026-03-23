@@ -12,11 +12,26 @@ const CLASS_LABELS: Record<string, string> = {
 	vc_pack: 'Pachete VC',
 	custom_vehicle: 'Masini Custom',
 	vip_grade: 'Grade VIP',
-	custom_house: 'Case Custom'
+	custom_house: 'Case Custom',
+	garage_slots: 'Sloturi Garaj'
 };
 
 const DEFAULT_PRODUCTS = [
-
+	{
+		externalId: 'garage-slot-car-1',
+		title: 'Slot Garaj (+1)',
+		description: 'Mareste permanent capacitatea garajului tau cu 1 slot.',
+		details: 'Acest produs adauga permanent 1 slot pentru categoria car. Poti cumpara cantitati multiple din Shop.',
+		class: 'garage_slots',
+		vcPrice: 150,
+		image: '',
+		colors: { primary: '#ff3251', secondary: '#11131a', accent: '#ffffff' },
+		payload: {
+			slotType: 'car',
+			slotAmount: 1
+		},
+		sortOrder: 10
+	}
 ] as any[];
 
 function normalizeProduct(product: any) {
@@ -137,7 +152,16 @@ function generateVcCodeToken() {
 	return randomBytes(4).toString('hex').toUpperCase();
 }
 
-async function onBuyHandler(player: PlayerMp, playerData: any, product: any) {
+function sanitizeQuantity(inputQuantity: unknown) {
+	const parsed = Number(inputQuantity || 1);
+	if (!Number.isFinite(parsed)) return 1;
+	const integer = Math.floor(parsed);
+	if (integer < 1) return 1;
+	if (integer > 100) return 100;
+	return integer;
+}
+
+async function onBuyHandler(player: PlayerMp, playerData: any, product: any, quantity: number) {
 	const normalizedClass = String(product.class || '').toLowerCase();
 	const payload = product.payload || {};
 
@@ -145,7 +169,7 @@ async function onBuyHandler(player: PlayerMp, playerData: any, product: any) {
 		case 'vc_pack': {
 			const vcAmount = Number(payload.vcAmount || 0);
 			if (vcAmount > 0) {
-				playerData.vc += vcAmount;
+				playerData.vc += vcAmount * quantity;
 			}
 			break;
 		}
@@ -162,43 +186,49 @@ async function onBuyHandler(player: PlayerMp, playerData: any, product: any) {
 				break;
 			}
 
-			// Generate a unique plate (VSP prefix + random 4 digits)
-			let plate = `VSP${Math.floor(1000 + Math.random() * 9000)}`;
-			while (await OwnedVehicle.findOne({ where: { plate } })) {
-				plate = `VSP${Math.floor(1000 + Math.random() * 9000)}`;
-				await new Promise(resolve => setTimeout(resolve, 100));
-			}
+			for (let i = 0; i < quantity; i++) {
+				// Generate a unique plate (VSP prefix + random 4 digits)
+				let plate = `VSP${Math.floor(1000 + Math.random() * 9000)}`;
+				while (await OwnedVehicle.findOne({ where: { plate } })) {
+					plate = `VSP${Math.floor(1000 + Math.random() * 9000)}`;
+					await new Promise(resolve => setTimeout(resolve, 100));
+				}
 
-			await OwnedVehicle.create({
-				model: vehicleModel,
-				name: vehicleName,
-				ownerRgscId: Number(player.rgscId),
-				seats: vehicleSeats,
-				trunk: vehicleTrunk,
-				type: vehicleType,
-				plate,
-				owner: 0,
-				parked: true,
-				vehPrice: Number(payload.vehPrice || product.vcPrice || 0),
-				canSell: Config.Tax.shopVehiclesCanSell,
-				vehicleTag: 'SHOP'
-			});
+				await OwnedVehicle.create({
+					model: vehicleModel,
+					name: vehicleName,
+					ownerRgscId: Number(player.rgscId),
+					seats: vehicleSeats,
+					trunk: vehicleTrunk,
+					type: vehicleType,
+					plate,
+					owner: 0,
+					parked: true,
+					vehPrice: Number(payload.vehPrice || product.vcPrice || 0),
+					canSell: Config.Tax.shopVehiclesCanSell,
+					vehicleTag: 'SHOP'
+				});
+			}
 
 			// Notify the player
 			if (player.call) {
-				player.call('Notifications:Show', ['success', 'Magazin VC', `Ai primit vehiculul ${vehicleName}! Verifica garajul.`]);
+				if (quantity === 1) {
+					player.call('Notifications:Show', ['success', 'Magazin VC', `Ai primit vehiculul ${vehicleName}! Verifica garajul.`]);
+				} else {
+					player.call('Notifications:Show', ['success', 'Magazin VC', `Ai primit ${quantity}x ${vehicleName}! Verifica garajul.`]);
+				}
 				player.call('Garage:RefreshAfterPurchase');
 			}
 
-			console.log(`[SHOP] Player ${player.name} (rgscId: ${player.rgscId}) purchased custom_vehicle: ${vehicleName} (${vehicleModel}), plate: ${plate}`);
+			console.log(`[SHOP] Player ${player.name} (rgscId: ${player.rgscId}) purchased custom_vehicle: ${vehicleName} (${vehicleModel}), qty: ${quantity}`);
 			break;
 		}
 		case 'vip_grade': {
 			const vipGrade = String(payload.vipGrade || '').toLowerCase().trim();
-			const days = Number(payload.days || 30);
+			const days = Number(payload.days || 30) * quantity;
 
 			// Validate against known VIP tiers from config
-			const validTiers = ['silver', 'gold', 'diamond'];
+			const validTiers = ['bronze', 'silver', 'gold', 'diamond'];
 			if (!validTiers.includes(vipGrade)) {
 				console.error(`[SHOP] Invalid VIP grade: ${vipGrade}`);
 				if (player.call) {
@@ -236,6 +266,27 @@ async function onBuyHandler(player: PlayerMp, playerData: any, product: any) {
 			console.log(`[SHOP] Player ${player.name} (rgscId: ${player.rgscId}) purchased VIP ${vipGrade} for ${days} days, expires: ${expiresDate}`);
 			break;
 		}
+		case 'garage_slots': {
+			const slotTypeRaw = String(payload.slotType || payload.type || 'car').trim().toLowerCase();
+			const slotType = slotTypeRaw === 'trailer' ? 'trailers' : slotTypeRaw;
+			const slotAmountPerUnit = Math.max(1, Math.floor(Number(payload.slotAmount || 1)));
+			const totalSlots = slotAmountPerUnit * quantity;
+
+			if (!playerData.shopGarageSlots || typeof playerData.shopGarageSlots !== 'object') {
+				playerData.shopGarageSlots = {};
+			}
+
+			const currentSlots = Math.max(0, Math.floor(Number(playerData.shopGarageSlots[slotType] || 0)));
+			playerData.shopGarageSlots[slotType] = currentSlots + totalSlots;
+
+			if (player.call) {
+				player.call('Notifications:Show', ['success', 'Magazin VC', `Ai cumparat ${totalSlots} sloturi pentru garajul ${slotType}.`]);
+				player.call('Garage:RefreshAfterPurchase');
+			}
+
+			console.log(`[SHOP] Player ${player.name} (rgscId: ${player.rgscId}) purchased garage_slots: ${totalSlots} for type ${slotType}`);
+			break;
+		}
 		case 'custom_house': {
 			// Place your custom house entitlement logic here.
 			break;
@@ -247,7 +298,7 @@ async function onBuyHandler(player: PlayerMp, playerData: any, product: any) {
 	}
 
 	if (mp.events && typeof (mp.events as any).call === 'function') {
-		mp.events.call('Shop:OnBuy', player, JSON.stringify(normalizeProduct(product)), JSON.stringify(payload));
+		mp.events.call('Shop:OnBuy', player, JSON.stringify(normalizeProduct(product)), JSON.stringify({ ...payload, quantity }));
 	}
 }
 
@@ -281,9 +332,10 @@ mp.events.addProc('Shop:GetData', async (player: PlayerMp) => {
 	}
 });
 
-mp.events.addProc('Shop:BuyProduct', async (player: PlayerMp, productId: number) => {
+mp.events.addProc('Shop:BuyProduct', async (player: PlayerMp, productId: number, rawQuantity?: number) => {
 	try {
 		const id = Number(productId || 0);
+		const quantity = sanitizeQuantity(rawQuantity);
 		if (!id) {
 			return { success: false, message: 'Invalid product id' };
 		}
@@ -301,16 +353,37 @@ mp.events.addProc('Shop:BuyProduct', async (player: PlayerMp, productId: number)
 		}
 
 		const product = normalizeProduct(productRow.toJSON());
-		if (playerData.vc < product.vcPrice) {
+		const totalPrice = product.vcPrice * quantity;
+		if (playerData.vc < totalPrice) {
 			return {
 				success: false,
-				message: 'Nu ai destul VC pentru aceasta achizitie.',
+				message: `Nu ai destul VC pentru aceasta achizitie (${totalPrice} VC).`,
 				vc: playerData.vc
 			};
 		}
 
-		playerData.vc -= product.vcPrice;
-		await onBuyHandler(player, playerData, product);
+		if (String(product.class || '').toLowerCase() === 'vip_grade') {
+			const vipHierarchy: Record<string, number> = { bronze: 1, silver: 2, gold: 3, diamond: 4 };
+			const payload = product.payload || {};
+			const newVipGrade = String(payload.vipGrade || '').toLowerCase().trim();
+			const currentVip = playerData.vip || { vipType: null, vipDuration: 0 };
+			
+			if (currentVip.vipType && currentVip.vipDuration > Date.now()) {
+				const currentWeight = vipHierarchy[currentVip.vipType] || 0;
+				const newWeight = vipHierarchy[newVipGrade] || 0;
+				
+				if (newWeight < currentWeight) {
+					return {
+						success: false,
+						message: `Ai deja gradul ${currentVip.vipType.toUpperCase()} activ! Nu poti cumpara un grad mai mic.`,
+						vc: playerData.vc
+					};
+				}
+			}
+		}
+
+		playerData.vc -= totalPrice;
+		await onBuyHandler(player, playerData, product, quantity);
 
 		await Core.SavePlayer(player, playerData);
 		await Core.SavePlayerToDatabase(player);
@@ -320,18 +393,20 @@ mp.events.addProc('Shop:BuyProduct', async (player: PlayerMp, productId: number)
 			buyerAccountId: Number(playerData.id || 0) || null,
 			productId: product.id,
 			productClass: product.class,
-			vcPrice: product.vcPrice,
+			vcPrice: totalPrice,
 			status: 'completed',
 			meta: {
 				externalId: product.externalId,
 				title: product.title,
+				quantity,
+				unitPrice: product.vcPrice,
 				payload: product.payload || {}
 			}
 		});
 
 		// 10% Referral Kickback
 		if (playerData.referredBy) {
-			const kickback = Math.floor(product.vcPrice * 0.10);
+			const kickback = Math.floor(totalPrice * 0.10);
 			if (kickback > 0) {
 				try {
 					const refAcc: any = await Account.findOne({ where: { id: playerData.referredBy } });
@@ -371,9 +446,11 @@ mp.events.addProc('Shop:BuyProduct', async (player: PlayerMp, productId: number)
 
 		return {
 			success: true,
-			message: `Ai cumparat ${product.title}.`,
+			message: `Ai cumparat ${quantity}x ${product.title}.`,
 			vc: playerData.vc,
-			product
+			product,
+			quantity,
+			totalPrice
 		};
 	} catch (error) {
 		console.error('[SHOP] Shop:BuyProduct failed:', error);

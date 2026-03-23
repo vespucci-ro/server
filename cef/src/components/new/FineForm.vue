@@ -78,10 +78,16 @@ function formatMoney(val) {
 }
 
 function openForm(remoteId) {
-    targetRemoteId.value = parseInt(remoteId);
+    const parsedRemoteId = Number.parseInt(String(remoteId), 10);
+    if (!Number.isFinite(parsedRemoteId) || parsedRemoteId < 0) return;
+
+    targetRemoteId.value = parsedRemoteId;
     amount.value = '';
     reason.value = '';
     visible.value = true;
+    if (window.mp) {
+        mp.invoke('focus', true);
+    }
     nextTick(() => {
         if (amountInput.value) amountInput.value.focus();
     });

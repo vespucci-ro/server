@@ -29,7 +29,7 @@ import { ref, computed, onUnmounted } from 'vue';
 
 interface Notification {
 	id: number;
-	type: 'success' | 'error' | 'warning' | 'information';
+	type: 'success' | 'error' | 'warning' | 'info';
 	title: string;
 	message: string;
 	duration: number;
@@ -63,19 +63,29 @@ const getIcon = (type: string): string => {
 		case 'success':
 			return 'fa-check';
 		case 'info':
-			return 'fa-info';
-		case 'information':
 		default:
-			return 'fa-bell'; // A sleek bell icon fits the modern look nicely
+			return 'fa-info';
 	}
+};
+
+const normalizeNotificationType = (rawType: string): Notification['type'] => {
+	const normalized = String(rawType || '').trim().toLowerCase();
+
+	if (['success', 'succes', 'ok', 'done'].includes(normalized)) return 'success';
+	if (['error', 'err', 'failed', 'fail'].includes(normalized)) return 'error';
+	if (['warning', 'warn', 'attention', 'avertizare'].includes(normalized)) return 'warning';
+	if (['info', 'information', 'informaton', 'informative', 'infomation'].includes(normalized)) return 'info';
+
+	return 'info';
 };
 
 const addNotification = (type: string, title: string, message: string, duration: number) => {
 	const id = nextId++;
+	const normalizedType = normalizeNotificationType(type);
 	notifications.value.push({
 		id,
-		type: (type || 'information') as any,
-		title: title || type.toUpperCase(),
+		type: normalizedType,
+		title: title || normalizedType.toUpperCase(),
 		message,
 		duration: duration || 5000,
 		startTime: Date.now()

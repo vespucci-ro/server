@@ -77,6 +77,7 @@ class MarketManager {
 
     private findItem(name: string): MarketItem | null {
         for (const market of MarketsConfig) {
+            if (market.id === 28) continue;
             for (const cat of market.categories) {
                 const item = cat.items.find(i => i.name === name);
                 if (item) return item;

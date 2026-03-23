@@ -1,13 +1,14 @@
 {
-	"maxplayers" : 100,
-	"name" : "RAGE:MP Unofficial server", 
-	"gamemode" : "freeroam", 
-	"stream-distance" : 300.0,
-	"allow-cef-debugger": true,
-	"announce" : false,
-	"csharp" : "disabled",
+	"maxplayers": 100,
+	"bind": "159.195.44.189",
+	"name": "VESPUCCI.RO | Marea Deschidere! JOB BOOST 25% + MASINA 15 ZILE! [ROLEPLAY] [ROMANIA]",
+	"gamemode": "roleplay",
+	"stream-distance": 500.0,
+	"announce": true,
+	"language": "ro",
+	"csharp": "disabled",
+	"fastdl-host": "http://vespucci.ro/fdl",
 	"port": 22005,
-	"allow-cef-debugging": true,
 	"voice-chat": true,
 	"voice-chat-sample-rate": 24000
 }

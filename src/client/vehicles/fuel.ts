@@ -18,6 +18,9 @@ let currentVehicleId: number | null = null;
 const BASE_IDLE = 0.005; // L/s idle
 const SPEED_FACTOR = 0.0002; // L/s per km/h
 const CONSUMPTION_SMOOTH = 0.95; // smoothing for display
+const LOW_FUEL_START_PERCENT = 20; // start progressive performance loss under this %
+const MIN_LOW_FUEL_SPEED_KMH = 25; // near-empty top speed cap (before hard 0 fuel stop)
+const NORMAL_MAX_SPEED_KMH = 1000; // reset cap when fuel is healthy
 
 // for HUD
 let avgConsumptionL100 = 0; // liters per 100 km (smoothed)
@@ -197,7 +200,10 @@ mp.events.add("render", () => {
     const dt = (now - lastUpdate) / 1000.0;
     lastUpdate = now;
 
-    if (veh.getIsEngineRunning()) {
+    // Only process fuel consumption and effects if the local player is the driver
+    const isDriver = veh.getPedInSeat(-1) === mp.players.local.handle;
+
+    if (veh.getIsEngineRunning() && isDriver) {
         const speedMps = veh.getSpeed();
         const speedKmh = speedMps * 3.6;
 
@@ -215,13 +221,32 @@ mp.events.add("render", () => {
                     instL100 * (1 - CONSUMPTION_SMOOTH);
             }
         }
+    }
+
+    // Process effects for the driver
+    if (isDriver) {
+        const safeCapacity = Math.max(1, tankCapacity);
+        const fuelPercent = Math.max(0, Math.min(100, (currentFuel / safeCapacity) * 100));
+        let targetTorqueMultiplier = 1.0;
+        let targetMaxSpeedKmh = NORMAL_MAX_SPEED_KMH;
+
+        // Progressive low-fuel performance degradation.
+        if (fuelPercent > 0 && fuelPercent < LOW_FUEL_START_PERCENT) {
+            const ratio = fuelPercent / LOW_FUEL_START_PERCENT; // 0..1
+            targetTorqueMultiplier = Math.max(0.2, 0.2 + (0.8 * ratio));
+            targetMaxSpeedKmh = Math.max(
+                MIN_LOW_FUEL_SPEED_KMH,
+                MIN_LOW_FUEL_SPEED_KMH + ((120 - MIN_LOW_FUEL_SPEED_KMH) * ratio)
+            );
+        }
 
         // Low fuel behavior
         if (currentFuel < tankCapacity * 0.1 && currentFuel > 0) {
-            if (Math.random() < 0.15) playExhaustSmoke(veh, 1.0);
+            if (veh.getIsEngineRunning() && Math.random() < 0.15) playExhaustSmoke(veh, 1.0);
         }
+
         if (currentFuel < tankCapacity * 0.05 && currentFuel > 0) {
-            if (Math.random() < 0.05) {
+            if (veh.getIsEngineRunning() && Math.random() < 0.05) {
                 mp.game.audio.playSoundFromEntity(
                     -1,
                     "Backfire",
@@ -232,34 +257,54 @@ mp.events.add("render", () => {
                 );
                 playBackfireFX(veh);
             }
+
             if (!sputterUntil.has(veh) || now > (sputterUntil.get(veh) || 0)) {
                 if (Math.random() < 0.08) sputterUntil.set(veh, now + 1200);
             }
+            
             if ((sputterUntil.get(veh) || 0) > now) {
-                // veh.setEnginePowerMultiplier(-50);
-            } else {
-                // veh.setEnginePowerMultiplier(0);
+                targetTorqueMultiplier = Math.min(targetTorqueMultiplier, 0.1); // Sputter effect by severely lowering torque
             }
+
             if (!stallUntil.has(veh) || now > (stallUntil.get(veh) || 0)) {
-                if (Math.random() < 0.003) {
+                if (veh.getIsEngineRunning() && Math.random() < 0.003) {
                     veh.setEngineOn(false, true, true);
                     stallUntil.set(veh, now + 5000);
-                    mp.gui.chat.push("~y~Engine coughs violently and stalls!");
+                    mp.gui.chat.push("!{#ffcc00}Motorul da rateuri și se oprește subit!");
                 }
             } else {
                 if (!veh.getIsEngineRunning() && now > (stallUntil.get(veh) || 0)) {
-                    veh.setEngineOn(true, false, true);
-                    mp.gui.chat.push("~g~Engine stutters back to life...");
+                    // Try to restart automatically after stall period if we still have some fuel
+                    if (currentFuel > 0) {
+                        veh.setEngineOn(true, false, true);
+                        mp.gui.chat.push("!{#66ff66}Motorul reporneste chinuit...");
+                    }
                 }
             }
-        } else {
-            // veh.setEnginePowerMultiplier(0);
         }
 
-        if (currentFuel <= 0 && veh.getIsEngineRunning()) {
+        // Extremely low or 0 fuel behavior
+        if (currentFuel <= 0) {
+            if (veh.getIsEngineRunning()) {
+                veh.setEngineOn(false, true, true);
+                mp.gui.chat.push("!{#ff3333}Ai ramas fara combustibil!");
+            }
+
+            // Hard lock when tank is empty: no acceleration and no engine output.
             veh.setEngineOn(false, true, true);
-            mp.gui.chat.push("You ran out of fuel!");
+            targetTorqueMultiplier = 0.0;
+            targetMaxSpeedKmh = 0;
+            
+            if (veh.getSpeed() < 0.5) {
+                mp.game.controls.disableControlAction(0, 71, true); // Accelerate
+                mp.game.controls.disableControlAction(0, 72, true); // Brake/Reverse
+            } else {
+                mp.game.controls.disableControlAction(0, 71, true); // Accelerate
+            }
         }
+
+        veh.setEngineTorqueMultiplier(targetTorqueMultiplier);
+        veh.setMaxSpeed(targetMaxSpeedKmh / 3.6);
     }
 
     // Check if vehicle is driving away with nozzle attached

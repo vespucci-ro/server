@@ -185,18 +185,19 @@ mp.events.add('Core:PlayerReady', async (player: PlayerMp) => {
 	player.data.account = account;
 
 	const data = account.get({ plain: true });
+	const hasCompleteCharacter = !!(data.character && data.character.name && data.character.clothes);
 
-	if (data.position) {
-		player.position = new mp.Vector3(data.position.x, data.position.y, data.position.z + 0.2);
-		player.heading = data.position.heading || 0;
-	} else {
-		player.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
-		player.heading = Config.InitialSpawn.heading;
-	}
-
-	if (!data.character || !data.character.name || !data.character.clothes) {
+	if (!hasCompleteCharacter) {
 		player.dimension = player.id + 1000;
 	} else {
+		if (data.position) {
+			player.position = new mp.Vector3(data.position.x, data.position.y, data.position.z + 0.2);
+			player.heading = data.position.heading || 0;
+		} else {
+			player.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
+			player.heading = Config.InitialSpawn.heading;
+		}
+
 		player.dimension = 0;
 	}
 

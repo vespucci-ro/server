@@ -78,8 +78,14 @@ export class GarageManagerClient {
 		mp.events.add('Garage:QuickSell', (vehicleId: number) => {
 			mp.events.callRemote('Garage:QuickSell', vehicleId);
 		});
+		mp.events.add('Garage:ToggleFavorite', (vehicleId: number) => {
+			mp.events.callRemote('Garage:ToggleFavorite', vehicleId);
+		});
 		mp.events.add('Garage:UpdateVehicleState', (vehicleId: any, spawned: boolean) => {
 			NUI.call('updateVehicleState', vehicleId, spawned);
+		});
+		mp.events.add('Garage:FavoriteToggled', (vehicleId: number, isFavorite: boolean) => {
+			NUI.call('Garage:FavoriteToggled', vehicleId, isFavorite);
 		});
 
 		// Refresh garage after vehicle purchase

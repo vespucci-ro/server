@@ -80,7 +80,7 @@
                             <!-- Vehicle Image -->
                             <div class="relative h-28 flex items-center justify-center p-3">
                                 <img :src="`/assets/vimages/${vehicle.model}.webp`"
-                                    class="max-w-full max-h-full object-contain filter drop-shadow-lg transition-transform duration-300 group-hover:scale-105"
+                                    class="max-w-full max-h-full object-contain filter drop-shadow-lg transition-transform duration-300 grayscale group-hover:scale-105"
                                     @error="onImgError($event)">
 
                                 <div v-if="vehicle.suspended"

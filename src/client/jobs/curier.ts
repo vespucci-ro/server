@@ -18,6 +18,17 @@ let currentRoute = null as any;
 let blips = [] as BlipMp[];
 let onwayback = false;
 let delivered = 0;
+let lastInteractAt = 0;
+let deliveryInProgress = false;
+let deliveryAnimStopTimeout: ReturnType<typeof setTimeout> | null = null;
+
+const clearDeliveryAnimation = () => {
+    if (deliveryAnimStopTimeout) {
+        clearTimeout(deliveryAnimStopTimeout);
+        deliveryAnimStopTimeout = null;
+    }
+    stopAnim();
+};
 
 // Helper to get a random pickup
 const getNextPickup = () => {
@@ -28,7 +39,7 @@ const getNextPickup = () => {
         return getNextPickup();
     }
     return pickupVec;
-};
+}
 
 // Helper to set a new delivery route
 const pickNewRoute = () => {
@@ -144,7 +155,12 @@ mp.events.add('render', () => {
 });
 
 Keybinds.register('Curier:Interact', true, async () => {
-    if (!jobVeh) return;
+    if (!jobVeh || !mp.vehicles.exists(jobVeh) || !mp.players.local) return;
+    
+    const now = Date.now();
+    if (now - lastInteractAt < 1000) return;
+    lastInteractAt = now;
+
     const playerPos = mp.players.local.position;
     const isDeliveringPhase = loaded >= requiredToLoad && !onwayback;
 
@@ -197,23 +213,36 @@ Keybinds.register('Curier:Interact', true, async () => {
 
 Keybinds.register('Curier:Deliver', true, async () => {
     const isDeliveringPhase = loaded >= requiredToLoad && !onwayback;
-    if (!isDeliveringPhase || !currentRoute || !hasBoxInHand) return;
+    if (!isDeliveringPhase || !currentRoute || !hasBoxInHand || deliveryInProgress) return;
 
     const playerPos = mp.players.local.position;
     let dist = Math.sqrt(mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, currentRoute.x, currentRoute.y, currentRoute.z));
 
-    if (dist < 2.0) {
+    if (dist < 1.0) {
+        deliveryInProgress = true;
         // Step 1: Delete box
         stopCarryBox();
         hasBoxInHand = false;
 
         // Step 2: Play animation
+        clearDeliveryAnimation();
         playSyncedAnimation(mp.players.local, "timetable@jimmy@doorknock@", "knockdoor_idle", 8.0, -8.0, -1, 1, 0, false, false, false);
+        // Failsafe: ensure the synced animation is stopped even if progress callback is interrupted.
+        deliveryAnimStopTimeout = setTimeout(() => {
+            clearDeliveryAnimation();
+            deliveryInProgress = false;
+        }, 11500);
 
         // Step 3: Show progress bar
-        ProgressBar.start('Livrezi coletul', 10000, () => {
+        ProgressBar.start('Livrezi coletul', 10000, (success: boolean) => {
             // Step 4: Clear animation on finish
-            stopAnim();
+            clearDeliveryAnimation();
+            deliveryInProgress = false;
+
+            if (!success) {
+                Notifications.show('warning', 'Curier', 'Livrarea a fost anulata.');
+                return;
+            }
             delivered++;
 
             if (delivered >= requiredToLoad) {
@@ -251,7 +280,9 @@ mp.events.add('job:stopped', () => {
     jobVeh = null;
     hasBoxInHand = false;
     currentTargetPickup = null;
+    deliveryInProgress = false;
     stopCarryBox();
+    clearDeliveryAnimation();
     onwayback = false;
     delivered = 0;
     currentRoute = null;

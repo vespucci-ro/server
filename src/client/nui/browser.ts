@@ -21,6 +21,17 @@ export const NUI = {
     SetFocus: (freezeControls: boolean, isVisible: boolean) => {
         NUI.Focus = isVisible
         mp.gui.cursor.show(freezeControls, isVisible)
+
+        if (isVisible) {
+            // Keep cursor instantly aligned with center-screen overlays (like Eye menu).
+            try {
+                mp.gui.cursor.position = [0.5, 0.5] as any
+            } catch { }
+
+            try {
+                ; (mp.game.controls as any).setCursorLocation?.(0.5, 0.5)
+            } catch { }
+        }
     },
     call: (event: string, ...args: any[]) => {
         browser.call(event, ...args)

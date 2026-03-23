@@ -4,6 +4,12 @@ import { getPlayerClothes } from "./creation";
 import { Outfit } from "../database/models/Outfits";
 
 export class Outfits {
+    private static originalClothesCache = new Map<number, any>();
+
+    static clearCachedOriginal(playerId: number): void {
+        this.originalClothesCache.delete(playerId);
+    }
+
     /**
      * Save current player outfit to database
      * If outfit with same name exists, it will be updated
@@ -54,7 +60,7 @@ export class Outfits {
             const playerData = await Core.GetPlayerData(player);
             if (!playerData) return false;
 
-            const outfit = await Outfit.findOne({
+            let outfit = await Outfit.findOne({
                 where: {
                     accountId: playerData.id,
                     name: name
@@ -62,14 +68,24 @@ export class Outfits {
             });
 
             if (!outfit) {
+                // Fallback to global search (for admin outfits)
+                outfit = await Outfit.findOne({
+                    where: {
+                        name: name
+                    }
+                });
+            }
+
+            if (!outfit) {
                 Chat.SendMessageToPlayer(player, `Outfit "${name}" not found!`, 'error');
                 return false;
             }
 
-            // Store original clothes if not already stored
-            const hasOriginal = player.getVariable('originalClothes');
-            if (!hasOriginal) {
+            // Store original clothes once per session so unload can reliably restore job/jail outfits.
+            if (!this.originalClothesCache.has(player.id)) {
                 const originalClothes = getPlayerClothes(player);
+                this.originalClothesCache.set(player.id, originalClothes);
+                // Keep legacy variable for compatibility with any existing flows.
                 player.setVariable('originalClothes', originalClothes);
             }
 
@@ -141,7 +157,9 @@ export class Outfits {
      */
     static async unload(player: PlayerMp): Promise<boolean> {
         try {
-            const originalClothes = player.getVariable('originalClothes');
+            const cachedOriginal = this.originalClothesCache.get(player.id);
+            const variableOriginal = player.getVariable('originalClothes');
+            const originalClothes = cachedOriginal || variableOriginal;
 
             if (!originalClothes) {
                 Chat.SendMessageToPlayer(player, 'No outfit is currently loaded!', 'error');
@@ -152,7 +170,8 @@ export class Outfits {
             this.applyClothing(player, originalClothes);
 
             // Clear stored original clothes
-            player.setVariable('originalClothes', undefined);
+            this.originalClothesCache.delete(player.id);
+            player.setVariable('originalClothes', null);
 
             Chat.SendMessageToPlayer(player, 'Original outfit restored!', 'success');
             return true;
@@ -218,6 +237,10 @@ export class Outfits {
         }
     }
 }
+
+mp.events.add('playerQuit', (player: PlayerMp) => {
+    Outfits.clearCachedOriginal(player.id);
+});
 
 // RPC Events
 mp.events.addProc('outfits:fetch', async (player: PlayerMp) => {

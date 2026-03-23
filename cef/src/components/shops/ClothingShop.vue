@@ -2,6 +2,12 @@
 	<div v-if="visible"
 		class="w-screen h-screen flex flex-row justify-between fixed top-0 left-0 bg-radient-circle-c to-100% from-80% from-transparent to-black">
 		<div class="w-full bg-blue-500/0 h-full flex gap-2 flex-col items-end justify-center pr-24">
+			<transition enter-active-class="transition-all duration-300 ease-out" enter-from-class="opacity-0 -translate-y-4" enter-to-class="opacity-100 translate-y-0" leave-active-class="transition-all duration-200 ease-in" leave-from-class="opacity-100 translate-y-0" leave-to-class="opacity-0 -translate-y-4">
+				<div v-if="purchaseError" class="absolute top-10 left-1/2 -translate-x-1/2 bg-[#cf1935] text-white px-6 py-3 rounded-lg shadow-2xl z-50 font-montserrat font-bold flex items-center gap-3">
+					<i class="fas fa-exclamation-circle text-lg"></i>
+					{{ purchaseError }}
+				</div>
+			</transition>
 			<div class="w-full max-w-md">
 				<div class="flex items-center justify-between mb-4">
 					<div class="flex flex-col">
@@ -165,7 +171,7 @@
 														<i class="fas fa-chevron-left text-white text-[8px]"></i>
 													</button>
 													<input v-model.number="item.ui_drawable"
-														@input="updateUiDrawable(item, item.ui_drawable)" type="range"
+															@change="updateUiDrawable(item, item.ui_drawable)" type="range"
 														:min="1" :max="item.ui_max_drawable"
 														class="flex-1 range-custom">
 													<button @click="updateUiDrawable(item, item.ui_drawable + 1)"
@@ -247,6 +253,9 @@ const expandedCategory = ref(null);
 const gender = ref('male');
 const isFree = ref(false);
 const visibleWhitelists = ref([]);
+
+const myCash = ref(0);
+const purchaseError = ref('');
 
 // Outfits State
 const outfits = ref([]);
@@ -464,9 +473,9 @@ function organizeClothing() {
 function updateClothingItem(item) {
 	if (mp) {
 		if (item.isProp) {
-			mp.trigger('cl:updateProp', item.id, item.current_drawable, item.current_texture);
+			mp.trigger('shop:updateProp', item.id, item.current_drawable, item.current_texture);
 		} else {
-			mp.trigger('cl:updateComponent', item.id, item.current_drawable, item.current_texture);
+			mp.trigger('shop:updateComponent', item.id, item.current_drawable, item.current_texture);
 		}
 	}
 }
@@ -476,6 +485,7 @@ function updateUiDrawable(item, newValue) {
 	item.ui_drawable = Math.max(1, Math.min(item.ui_max_drawable, val));
 	item.current_drawable = getRawId(item.ui_drawable, item.valid_ids);
 	console.log(`[Shop] updateUiDrawable: ${newValue} -> UI ${item.ui_drawable}, Raw ${item.current_drawable}`);
+	if (mp) mp.trigger('shop:refreshTextureCount', item.id, item.isProp, item.current_drawable);
 	updateClothingItem(item);
 }
 
@@ -581,6 +591,12 @@ function confirmPurchase() {
 		}
 	});
 
+	if (!isFree.value && totalCost.value > myCash.value) {
+		purchaseError.value = `Fonduri insuficiente! Ai nevoie de $${totalCost.value}, dar ai doar $${myCash.value}.`;
+		setTimeout(() => purchaseError.value = '', 5000);
+		return;
+	}
+
 	if (mp) mp.trigger('shop:buyClothing', totalCost.value, JSON.stringify(purchaseData));
 	visible.value = false;
 	showOutfitsView.value = false;
@@ -588,9 +604,10 @@ function confirmPurchase() {
 
 // Show function called from client
 if (mp) {
-	mp.events.add('showClothing', (shouldCostMoney, clothingDataJson, genderStr, visibleWhitelistsJson) => {
+	mp.events.add('showClothing', (shouldCostMoney, clothingDataJson, genderStr, visibleWhitelistsJson, cash) => {
 		isFree.value = !shouldCostMoney;
 		gender.value = genderStr;
+		myCash.value = cash || 0;
 		visibleWhitelists.value = visibleWhitelistsJson ? JSON.parse(visibleWhitelistsJson) : [];
 
 		const data = JSON.parse(clothingDataJson);
@@ -623,19 +640,22 @@ if (mp) {
 		});
 	});
 
-	mp.events.add('updateMaxTexture', (itemId, isProp, newMaxTexture) => {
+	mp.events.add('updateMaxTexture', (itemId, isProp, newMaxTexture, forDrawable) => {
 		const item = clothingData.value.find(i => i.isProp === isProp && i.id === itemId);
-		if (item) {
+		if (item && Number(item.current_drawable) === Number(forDrawable)) {
 			item.max_texture = newMaxTexture;
-			// Reset current texture to 0 when drawable changes
-			item.current_texture = 0;
+			if (item.current_texture > newMaxTexture) {
+				item.current_texture = 0;
+			}
 		}
 
 		clothingCategories.value.forEach((category) => {
 			const catItem = category.items.find(i => i.isProp === isProp && i.id === itemId);
-			if (catItem) {
+			if (catItem && Number(catItem.current_drawable) === Number(forDrawable)) {
 				catItem.max_texture = newMaxTexture;
-				catItem.current_texture = 0;
+				if (catItem.current_texture > newMaxTexture) {
+					catItem.current_texture = 0;
+				}
 			}
 		});
 	});

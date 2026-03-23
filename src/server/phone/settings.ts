@@ -51,6 +51,7 @@ export const PhoneSettingsServer = {
                     brightness: 80,
                     volume: 50,
                     isSilent: false,
+                    scale: 100,
                     background: "https://i.imgur.com/MGKPSnK.png",
                     installedApps: []
                 });

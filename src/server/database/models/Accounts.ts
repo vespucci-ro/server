@@ -191,6 +191,11 @@ export const Account = sequelize.define(
 			allowNull: false,
 			defaultValue: 0
 		},
+		shopGarageSlots: {
+			type: DataTypes.JSONB,
+			allowNull: false,
+			defaultValue: {}
+		},
 		wheelData: {
 			type: DataTypes.JSONB,
 			allowNull: false,

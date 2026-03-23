@@ -1,90 +1,6 @@
-// ...existing code...
-mp.events.add('tuning:toggleNeon', async (index, status) => {
-    const veh = mp.players.local.vehicle;
-    if (!veh) return;
-
-    if (status) {
-        const currentTuning = (veh.getVariable('tuning') || {}) as TuningState;
-        const owned = currentTuning.neon?.enabled?.some(e => e);
-        if (!owned && !(await checkTicket('Ticket Neon'))) return;
-    }
-
-    const state = vehicleTuningStates.get(veh.remoteId) || {} as any;
-    if (!state.neon)     state.neon = { enabled: [false, false, false, false] };
-    state.neon.enabled[index] = status;
-    vehicleTuningStates.set(veh.remoteId, state);
-
-    veh.setNeonLightEnabled(index, status);
-    mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'neonLayout', index, status }));
-});
-
-mp.events.add('tuning:changeHeadlightsColor', async (color) => {
-    const veh = mp.players.local.vehicle;
-    if (!veh) return;
-
-    if (color !== 255) {
-        const currentTuning = (veh.getVariable('tuning') || {}) as TuningState;
-        const owned = currentTuning.headlightColor !== undefined && currentTuning.headlightColor !== 255;
-        if (!owned && !(await checkTicket('Ticket Xenon'))) return;
-    }
-
-    veh.toggleMod(22, true);
-    mp.game.invoke("0xE41033B25D003A07", veh.handle, color);
-
-    const state = vehicleTuningStates.get(veh.remoteId) || {};
-    state.headlightColor = color;
-    vehicleTuningStates.set(veh.remoteId, state);
-
-    mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'headlightsColor', color }));
-});
-// ...existing code...
-// ...existing code...
-mp.events.add('tuning:changePaintType', async (paintType) => {
-    const veh = mp.players.local.vehicle;
-    if (!veh) return;
-
-    if (paintType === 7) {
-        const currentTuning = (veh.getVariable('tuning') || {}) as TuningState;
-        const owned = currentTuning.paint?.paintType === 7;
-        if (!owned && !(await checkTicket('Ticket Chameleon'))) return;
-    }
-
-    const state = vehicleTuningStates.get(veh.remoteId) || {};
-    if (!state.paint) state.paint = {};
-    state.paint.paintType = paintType;
-    delete state.paint.chameleonIndex; // Clear chameleon
-    vehicleTuningStates.set(veh.remoteId, state);
-
-    const { colorPrimary, colorSecondary } = veh.getColours(0, 0);
-    mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'paintType', paintType, primary: colorPrimary, secondary: colorSecondary }));
-});
-
-mp.events.add('tuning:changeChameleonPaint', async (index) => {
-    const veh = mp.players.local.vehicle;
-    if (!veh) return;
-
-    const currentTuning = (veh.getVariable('tuning') || {}) as TuningState;
-    const owned = currentTuning.paint?.paintType === 7;
-    if (!owned && !(await checkTicket('Ticket Chameleon'))) return;
-
-    const state = vehicleTuningStates.get(veh.remoteId) || {};
-    if (!state.paint) state.paint = {};
-    state.paint.chameleonIndex = index;
-    // Clean up conflicting paint data from state
-    delete state.paint.primaryRGB;
-    delete state.paint.secondaryRGB;
-    delete state.paint.paintType;
-    vehicleTuningStates.set(veh.remoteId, state);
-
-    const { pearlescentColor } = veh.getExtraColours(0, 0);
-    mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'chameleon', index, pearlescent: pearlescentColor }));
-});
-// ...existing code...
-//------------
 import { Keybinds } from "@/keybinds";
 import { Key } from "@/miscs/enums";
 import { NUI } from "@/nui/browser";
-import { Chat } from "@/nui/chat";
 import { TextUI } from "@/nui/textui";
 import { blipManager } from "..";
 import { Notifications } from "@/nui/notifications";
@@ -92,7 +8,7 @@ import { player } from "@/players/data";
 
 // --- Types ---
 interface TuningState {
-    paint?: { paintType?: number; primary?: number; secondary?: number; chameleonIndex?: number; primaryRGB?: number[]; secondaryRGB?: number[] };
+    paint?: { paintType?: number; primary?: number; secondary?: number; chameleonIndex?: number; primaryRGB?: number[]; secondaryRGB?: number[]; pearlescentColor?: number };
     wheelType?: number;
     mods?: Array<{ modIndex: number; modValue: number }>;
     camber?: { front: number; rear: number };
@@ -282,6 +198,7 @@ const xenonColors = [
 ];
 
 const wheelColors = Array.from({ length: 160 }, (_, i) => ({ index: i, name: `Culoare ${i}`, price: 200 }));
+const pearlescentColors = Array.from({ length: 160 }, (_, i) => ({ index: i, name: `Perlat ${i}`, price: 350 }));
 
 const GTA_ONLINE_NEON_COLORS = [
     { name: 'Alb', rgb: [222, 222, 255] }, { name: 'Albastru', rgb: [2, 21, 255] }, { name: 'Albastru Electric', rgb: [3, 83, 255] },
@@ -344,9 +261,11 @@ function applyTuning(vehicle: VehicleMp, data: TuningState) {
     const vAny = vehicle as any;
 
     if (paint) {
-        const { primary, secondary, paintType, chameleonIndex, primaryRGB, secondaryRGB } = paint;
-        // Get current pearlescent (and wheel color)
-        const { pearlescentColor } = vehicle.getExtraColours(0, 0);
+        const { primary, secondary, paintType, chameleonIndex, primaryRGB, secondaryRGB, pearlescentColor } = paint;
+        const extra = vehicle.getExtraColours(0, 0);
+        const currentPearl = extra.pearlescentColor;
+        const currentWheelColor = extra.wheelColor;
+        const finalPearlescent = typeof pearlescentColor === 'number' ? pearlescentColor : currentPearl;
 
         if (typeof chameleonIndex === 'number') {
             // Apply Chameleon
@@ -356,13 +275,13 @@ function applyTuning(vehicle: VehicleMp, data: TuningState) {
 
             vehicle.setColours(chameleonIndex, chameleonIndex);
             // Use '7' as the magic paint type for chameleon support
-            vehicle.setModColor1(7, chameleonIndex, pearlescentColor);
+            vehicle.setModColor1(7, chameleonIndex, finalPearlescent);
             vehicle.setModColor2(7, chameleonIndex);
         } else {
             // Standard Paint or RGB
             if (typeof primary === 'number' && typeof secondary === 'number') vehicle.setColours(primary, secondary);
             if (typeof paintType === 'number') {
-                vehicle.setModColor1(paintType, primary || 0, 0);
+                vehicle.setModColor1(paintType, primary || 0, finalPearlescent);
                 vehicle.setModColor2(paintType, secondary || 0);
             }
             // RGB Overrides
@@ -375,6 +294,11 @@ function applyTuning(vehicle: VehicleMp, data: TuningState) {
         // If 'paint' is undefined (fresh spawn without tuning), we do NOT want to clear the spawn colors.
         if (!primaryRGB && !chameleonIndex && vAny.clearCustomPrimaryColour) vAny.clearCustomPrimaryColour();
         if (!secondaryRGB && !chameleonIndex && vAny.clearCustomSecondaryColour) vAny.clearCustomSecondaryColour();
+
+        // Keep pearlescent synced independently of wheel color changes.
+        if (typeof finalPearlescent === 'number') {
+            vehicle.setExtraColours(finalPearlescent, currentWheelColor);
+        }
     }
 
     // Apply Wheel Color if present, preserving Pearlescent
@@ -499,7 +423,10 @@ const tuningLocations = [
     { name: 'Tuning', position: new mp.Vector3(965.26, -108.64, 74.36) },
     { name: 'Tuning', position: new mp.Vector3(548.63, -199.30, 54.49) },
     { name: 'Tuning', position: new mp.Vector3(2523.07, 4104.94, 38.64) },
-    { name: 'Tuning', position: new mp.Vector3(-1022.24, -1430.90, 4.59) }
+    // { name: 'Tuning', position: new mp.Vector3(-1022.24, -1430.90, 4.59) }
+    //{x: -1022.48095703125, y: -1430.98583984375, z: 5.426576614379883, h: -123.07090759277344}
+    //{x: -1612.5755615234375, y: -834.025146484375, z: 10.065543174743652, h: -49.199462890625}
+    { name: 'Tuning', position: new mp.Vector3(-1612.5755615234375, -834.025146484375, 10.065543174743652) }
 ];
 
 mp.events.add('Core:PlayerReady', () => {
@@ -563,7 +490,9 @@ mp.events.add('render', () => {
 
 function closeTuningMenu() {
     if (tuningMenuOpen) {
+        mp.events.callRemote('tuning:resetPreview');
         NUI.call('closeTuning');
+        NUI.SetFocus(false, false);
         tuningMenuOpen = false;
     }
 }
@@ -613,9 +542,20 @@ mp.events.add('client:applySyncedPart', (vehicleRemoteId, syncDataJson) => {
         state.wheelColor = part.value;
     }
 
+    if (part.type === 'pearlescentColor') {
+        if (!state.paint) state.paint = {};
+        state.paint.pearlescentColor = part.value;
+    }
+
     if (part.type === 'neonColorRGB') {
         if (!state.neon) state.neon = {};
         state.neon.colorRgb = [part.r, part.g, part.b];
+    }
+
+    if (part.type === 'neonEnabled') {
+        if (!state.neon) state.neon = { enabled: [false, false, false, false] };
+        if (!state.neon.enabled) state.neon.enabled = [false, false, false, false];
+        state.neon.enabled[part.index] = part.status;
     }
 
     // Chameleon State Update
@@ -673,8 +613,11 @@ mp.events.add('client:applySyncedPart', (vehicleRemoteId, syncDataJson) => {
         case 'paintType':
             {
                 vehicle.setModKit(0);
-                vehicle.setModColor1(part.paintType, 0, 0);
+                const { pearlescentColor, wheelColor } = vehicle.getExtraColours(0, 0);
+                const pearl = typeof state.paint?.pearlescentColor === 'number' ? state.paint.pearlescentColor : pearlescentColor;
+                vehicle.setModColor1(part.paintType, 0, pearl);
                 vehicle.setModColor2(part.paintType, 0);
+                vehicle.setExtraColours(pearl, wheelColor);
                 if (state.paint?.primaryRGB) vehicle.setCustomPrimaryColour(state.paint.primaryRGB[0], state.paint.primaryRGB[1], state.paint.primaryRGB[2]);
                 if (state.paint?.secondaryRGB) vehicle.setCustomSecondaryColour(state.paint.secondaryRGB[0], state.paint.secondaryRGB[1], state.paint.secondaryRGB[2]);
                 // Restore wheel type from state after setModKit
@@ -696,6 +639,21 @@ mp.events.add('client:applySyncedPart', (vehicleRemoteId, syncDataJson) => {
             {
                 const { pearlescentColor } = vehicle.getExtraColours(0, 0);
                 vehicle.setExtraColours(pearlescentColor, part.value);
+            }
+            break;
+        case 'pearlescentColor':
+            {
+                const { wheelColor } = vehicle.getExtraColours(0, 0);
+                vehicle.setExtraColours(part.value, wheelColor);
+
+                if (state.paint?.chameleonIndex !== undefined) {
+                    vehicle.setModKit(0);
+                    vehicle.setModColor1(7, state.paint.chameleonIndex, part.value);
+                } else if (typeof state.paint?.paintType === 'number') {
+                    const { colorPrimary } = vehicle.getColours(0, 0);
+                    vehicle.setModKit(0);
+                    vehicle.setModColor1(state.paint.paintType, colorPrimary, part.value);
+                }
             }
             break;
         case 'wheelType':
@@ -775,6 +733,105 @@ let modChangeTimeout: number | null = null;
 let visualModChangeTimeout: number | null = null;
 let pendingModChange: { modIndex: any, modValue: any } | null = null;
 
+mp.events.add('tuning:previewMod', (modIndex, modValue) => {
+    const veh = mp.players.local.vehicle;
+    if (!veh) return;
+
+    const remoteId = veh.remoteId;
+
+    if (modIndex === 'paintType') {
+        const state = vehicleTuningStates.get(remoteId) || {};
+        if (!state.paint) state.paint = {};
+        state.paint.paintType = modValue;
+        delete state.paint.chameleonIndex;
+        vehicleTuningStates.set(remoteId, state);
+
+        const { colorPrimary, colorSecondary } = veh.getColours(0, 0);
+        mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({ type: 'paintType', paintType: modValue, primary: colorPrimary, secondary: colorSecondary }));
+        return;
+    }
+
+    if (modIndex === 'chameleon') {
+        const state = vehicleTuningStates.get(remoteId) || {};
+        if (!state.paint) state.paint = {};
+        state.paint.chameleonIndex = modValue;
+        delete state.paint.primaryRGB;
+        delete state.paint.secondaryRGB;
+        delete state.paint.paintType;
+        vehicleTuningStates.set(remoteId, state);
+
+        // Apply instantly for local preview (hover) instead of waiting for persisted sync.
+        const { pearlescentColor } = veh.getExtraColours(0, 0);
+        veh.setModKit(0);
+        const vAny = veh as any;
+        if (vAny.clearCustomPrimaryColour) vAny.clearCustomPrimaryColour();
+        if (vAny.clearCustomSecondaryColour) vAny.clearCustomSecondaryColour();
+        veh.setColours(modValue, modValue);
+        veh.setModColor1(7, modValue, pearlescentColor);
+        veh.setModColor2(7, modValue);
+
+        mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({ type: 'chameleon', index: modValue, pearlescent: pearlescentColor }));
+        return;
+    }
+
+    if (modIndex === 'wheelType') {
+        const state = vehicleTuningStates.get(remoteId) || {};
+        state.wheelType = modValue;
+        vehicleTuningStates.set(remoteId, state);
+        veh.setModKit(0);
+        veh.setWheelType(modValue);
+        applyPhysicsMods(veh, state);
+        mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({ type: 'wheelType', wheelType: modValue }));
+        return;
+    }
+
+    if (modIndex === 'wheelColor') {
+        const { pearlescentColor } = veh.getExtraColours(0, 0);
+        veh.setExtraColours(pearlescentColor, modValue);
+        mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({ type: 'wheelColor', value: modValue, pearlescent: pearlescentColor }));
+        return;
+    }
+
+    if (modIndex === 'pearlescentColor') {
+        const { wheelColor } = veh.getExtraColours(0, 0);
+        veh.setExtraColours(modValue, wheelColor);
+
+        const state = vehicleTuningStates.get(remoteId) || {};
+        if (!state.paint) state.paint = {};
+        state.paint.pearlescentColor = modValue;
+        vehicleTuningStates.set(remoteId, state);
+
+        mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({ type: 'pearlescentColor', value: modValue }));
+        return;
+    }
+
+    if (modIndex === 'headlightColor' || modIndex === 22) {
+        veh.toggleMod(22, true);
+        mp.game.invoke("0xE41033B25D003A07", veh.handle, modValue);
+        const state = vehicleTuningStates.get(remoteId) || {};
+        state.headlightColor = modValue;
+        vehicleTuningStates.set(remoteId, state);
+        mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({ type: 'headlightsColor', color: modValue }));
+        return;
+    }
+
+    if (typeof modIndex === 'number' && modIndex >= 0 && modIndex < 50) {
+        try {
+            if (modIndex === 23 || modIndex === 24) {
+                const state = vehicleTuningStates.get(remoteId);
+                if (state && state.wheelType !== undefined) veh.setWheelType(state.wheelType);
+            }
+            veh.setMod(modIndex, modValue);
+        } catch { }
+
+        mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({
+            type: 'mod',
+            modIndex,
+            modValue
+        }));
+    }
+});
+
 mp.events.add('tuning:applyMod', async (modIndex, modValue) => {
     const veh = mp.players.local.vehicle;
     if (!veh) return;
@@ -804,6 +861,9 @@ mp.events.add('tuning:applyMod', async (modIndex, modValue) => {
         return;
     } else if (modIndex === 'wheelColor') {
         mp.events.call('tuning:changeWheelColor', modValue);
+        return;
+    } else if (modIndex === 'pearlescentColor') {
+        mp.events.call('tuning:changePearlescentColor', modValue);
         return;
     } else if (modIndex === 55) { // Window Tint
         mp.events.call('tuning:changeWindowTint', modValue); // Use local event to handle preview
@@ -1072,6 +1132,16 @@ mp.events.add('tuning:changeChameleonPaint', async (index) => {
     vehicleTuningStates.set(veh.remoteId, state);
 
     const { pearlescentColor } = veh.getExtraColours(0, 0);
+
+    // Apply instantly for local preview/click before purchase persistence.
+    veh.setModKit(0);
+    const vAny = veh as any;
+    if (vAny.clearCustomPrimaryColour) vAny.clearCustomPrimaryColour();
+    if (vAny.clearCustomSecondaryColour) vAny.clearCustomSecondaryColour();
+    veh.setColours(index, index);
+    veh.setModColor1(7, index, pearlescentColor);
+    veh.setModColor2(7, index);
+
     mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'chameleon', index, pearlescent: pearlescentColor }));
 });
 
@@ -1144,6 +1214,21 @@ mp.events.add('tuning:changeWheelColor', (color) => {
     mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'wheelColor', value: color, pearlescent: pearlescentColor }));
 });
 
+mp.events.add('tuning:changePearlescentColor', (color) => {
+    const veh = mp.players.local.vehicle;
+    if (!veh) return;
+
+    const { wheelColor } = veh.getExtraColours(0, 0);
+    veh.setExtraColours(color, wheelColor);
+
+    const state = vehicleTuningStates.get(veh.remoteId) || {};
+    if (!state.paint) state.paint = {};
+    state.paint.pearlescentColor = color;
+    vehicleTuningStates.set(veh.remoteId, state);
+
+    mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'pearlescentColor', value: color }));
+});
+
 mp.events.add('tuning:changeWindowTint', (value) => {
     const veh = mp.players.local.vehicle;
     if (!veh) return;
@@ -1180,7 +1265,7 @@ mp.events.add('tuning:toggleNeon', async (index, status) => {
 
     veh.setNeonLightEnabled(index, status);
 
-    mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'neon', index, status }));
+    mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'neonEnabled', index, status }));
 });
 
 mp.events.add('tuning:changeHeadlightsColor', async (color) => {
@@ -1267,6 +1352,11 @@ mp.events.add('tuning:revertItem', (cartItemJson) => {
     } else if (item.category === 'Lights' && (item.modId === 'neonColor')) {
         const n = initialTuningState.neon;
         if (n && n.colorRgb) mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'neonColorRGB', r: n.colorRgb[0], g: n.colorRgb[1], b: n.colorRgb[2] }));
+    } else if (item.modId === 'pearlescentColor') {
+        const pearl = initialTuningState.paint?.pearlescentColor;
+        if (typeof pearl === 'number') {
+            mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({ type: 'pearlescentColor', value: pearl }));
+        }
     }
 });
 
@@ -1285,7 +1375,8 @@ mp.events.add('tuning:purchase', async (cart, method, tickets, total) => {
                 initialTuningState = JSON.parse(JSON.stringify(result.tuning));
             }
         } else {
-            Notifications.show('error', 'Tuning', 'Modificările nu au putut fi aplicate!', 5000)
+            const reason = result?.message || 'Modificările nu au putut fi aplicate!';
+            Notifications.show('error', 'Tuning', reason, 5000)
         }
     } catch (e) {
         Notifications.show('error', 'Tuning', 'Modificările nu au putut fi aplicate!', 5000)
@@ -1451,9 +1542,9 @@ async function buildTuningMenu(veh: VehicleMp) {
                 modHasTicket = wheelInstalled ? true : ticketCache['Ticket Wheels'];
             }
 
-            mods.push({ 
-                index: i, 
-                name: `${tuning.name} ${i + 1}`, 
+            mods.push({
+                index: i,
+                name: `${tuning.name} ${i + 1}`,
                 price: tuning.priceStep * (i + 1),
                 ticketRequired: modTicketRequired,
                 hasTicket: modHasTicket
@@ -1467,13 +1558,14 @@ async function buildTuningMenu(veh: VehicleMp) {
 
     const chameleonOwned = (currentTuning.paint?.chameleonIndex !== undefined);
     categories['Vopsea'].push({ name: 'Tipuri Vopsea', mods: paintTypes, modIndex: 'paintType', hasTicket: true });
-    categories['Vopsea'].push({ 
-        name: 'Vopsele Cameleon', 
-        mods: chameleonPaints, 
-        tag: 'Ticket Chameleon', 
-        modIndex: 'chameleon', 
-        hasTicket: ticketCache['Ticket Chameleon'] || chameleonOwned 
+    categories['Vopsea'].push({
+        name: 'Vopsele Cameleon',
+        mods: chameleonPaints,
+        tag: 'Ticket Chameleon',
+        modIndex: 'chameleon',
+        hasTicket: ticketCache['Ticket Chameleon'] || chameleonOwned
     });
+    categories['Vopsea'].push({ name: 'Culoare Perlat', mods: pearlescentColors, modIndex: 'pearlescentColor', hasTicket: true });
     categories['Vopsea'].push({ name: 'Geamuri Fumurii', mods: windowTints, modIndex: 55, hasTicket: true });
 
     categories['Roti'].push({ name: 'Tipuri Roti', mods: wheelTypes.map(wt => ({ index: wt.index, name: wt.name, price: 500 })), modIndex: 'wheelType', hasTicket: true });
@@ -1503,7 +1595,7 @@ async function buildTuningMenu(veh: VehicleMp) {
 async function checkTicket(tag: string) {
     const itemName = getTextToItem(tag);
     if (!itemName) return true;
-    
+
     // Call server to check if player has the item in inventory
     const hasItem = await mp.events.callRemoteProc('tuning:checkTicket', itemName);
     return !!hasItem;

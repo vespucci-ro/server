@@ -109,6 +109,8 @@
                                         <span class="text-white font-montserrat font-bold">{{ recipe.label }}</span>
                                         <span class="text-white/40 font-montserrat text-[10px] uppercase">For Table: {{
                                             recipe.tableType }}</span>
+                                        <span class="text-[#ff3251] font-montserrat text-[10px] uppercase">Cost: ${{
+                                            Number(recipe.craftCost || 0).toLocaleString('en-US') }}</span>
                                     </div>
                                     <div class="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                                         <button @click="editRecipe(recipe)"
@@ -154,7 +156,7 @@
                                         class="bg-zinc-800 border border-zinc-700 rounded px-3 py-2 text-white text-sm outline-none focus:border-[#ff3251]/50 h-20 resize-none"></textarea>
                                 </div>
 
-                                <div class="grid grid-cols-3 gap-4">
+                                <div class="grid grid-cols-4 gap-4">
                                     <div class="flex flex-col gap-1.5">
                                         <label
                                             class="text-white/40 text-[10px] uppercase font-bold tracking-widest">Image
@@ -167,6 +169,13 @@
                                             class="text-white/40 text-[10px] uppercase font-bold tracking-widest">Time
                                             (ms)</label>
                                         <input v-model.number="recipeForm.time" type="number"
+                                            class="bg-zinc-800 border border-zinc-700 rounded px-3 py-2 text-white text-sm outline-none focus:border-[#ff3251]/50" />
+                                    </div>
+                                    <div class="flex flex-col gap-1.5">
+                                        <label
+                                            class="text-white/40 text-[10px] uppercase font-bold tracking-widest">Craft
+                                            Cost</label>
+                                        <input v-model.number="recipeForm.craftCost" type="number"
                                             class="bg-zinc-800 border border-zinc-700 rounded px-3 py-2 text-white text-sm outline-none focus:border-[#ff3251]/50" />
                                     </div>
                                     <div class="flex flex-col gap-1.5 relative" ref="categoryDropdownRef">
@@ -259,8 +268,10 @@ import { ref, onMounted, onUnmounted } from 'vue';
 const categoryDropdownOpen = ref(false);
 const categoryDropdownRef = ref(null);
 const categoryOptions = [
-    { value: 'weapons', label: 'Weapons' },
+    { value: 'weapon', label: 'Weapons' },
+    { value: 'ammo', label: 'Ammo' },
     { value: 'armor', label: 'Armor' },
+    { value: 'material', label: 'Materials' },
     { value: 'misc', label: 'Miscellaneous' },
 ];
 
@@ -280,6 +291,7 @@ const recipeForm = ref({
     description: '',
     image: '',
     time: 5000,
+    craftCost: 0,
     materials: [],
     result: { name: '', quantity: 1 },
     category: 'misc'
@@ -311,6 +323,7 @@ const openRecipeForm = (recipe = null) => {
             description: '',
             image: '',
             time: 5000,
+            craftCost: 0,
             materials: [],
             result: { name: '', quantity: 1 },
             category: 'misc'

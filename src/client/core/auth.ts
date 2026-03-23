@@ -7,12 +7,69 @@ const DISCORD_CLIENT_ID = '1408902610034888744';
 let isUiReady = false;
 let pendingAuthData: { username: string; isLogin: boolean; isDiscordLinked: boolean } | null = null;
 
+const escapeForJsSingleQuote = (value: string): string => {
+	return String(value || '')
+		.replace(/\\/g, '\\\\')
+		.replace(/'/g, "\\'");
+};
+
+const getRememberStore = (): Record<string, string> => {
+	try {
+		const storage = (mp as any)?.storage;
+		if (!storage || !storage.data) return {};
+
+		const current = storage.data.authRemember;
+		if (!current || typeof current !== 'object') {
+			storage.data.authRemember = {};
+			return storage.data.authRemember;
+		}
+
+		return current as Record<string, string>;
+	} catch {
+		return {};
+	}
+};
+
+const loadRememberedPassword = (username: string): string => {
+	try {
+		if (!username) return '';
+		const store = getRememberStore();
+		return typeof store[username] === 'string' ? store[username] : '';
+	} catch {
+		return '';
+	}
+};
+
+const persistRememberedPassword = (username: string, password: string, remember: boolean) => {
+	try {
+		if (!username) return;
+		const storage = (mp as any)?.storage;
+		if (!storage || !storage.data) return;
+
+		const store = getRememberStore();
+		if (remember && password) {
+			store[username] = password;
+		} else {
+			delete store[username];
+		}
+
+		storage.data.authRemember = store;
+		if (typeof storage.flush === 'function') {
+			storage.flush();
+		}
+	} catch {
+		// Keep auth flow working even if storage is unavailable.
+	}
+};
+
 function showAuthUi(username: string, isLogin: boolean, isDiscordLinked: boolean) {
 	mp.gui.chat.show(false);
 	mp.game.ui.displayRadar(false);
 	NUI.SetFocus(true, true);
 
-	const safeUsername = username ? username.replace(/'/g, "\\'") : '';
+	const safeUsername = escapeForJsSingleQuote(username || '');
+	const rememberedPassword = loadRememberedPassword(username || '');
+	const safeRememberedPassword = escapeForJsSingleQuote(rememberedPassword);
 
 	mp.players.local.freezePosition(true);
 
@@ -22,6 +79,7 @@ function showAuthUi(username: string, isLogin: boolean, isDiscordLinked: boolean
             if (window.authApp.setUsername) window.authApp.setUsername('${safeUsername}');
             if (window.authApp.setMode) window.authApp.setMode(${isLogin});
             if (window.authApp.setDiscordLinked) window.authApp.setDiscordLinked(${isDiscordLinked});
+			if (window.authApp.setRememberedPassword) window.authApp.setRememberedPassword('${safeRememberedPassword}');
         }
         // Auto-fill username fallback
         setTimeout(() => {
@@ -70,6 +128,10 @@ mp.events.add('Auth:Login', (data: string) => {
 
 mp.events.add('Auth:Register', (data: string) => {
 	mp.events.callRemote('Auth:Register', data);
+});
+
+mp.events.add('Auth:RememberState', (username: string, password: string, remember: boolean) => {
+	persistRememberedPassword(String(username || ''), String(password || ''), Boolean(remember));
 });
 
 mp.events.add('Auth:Success', () => {

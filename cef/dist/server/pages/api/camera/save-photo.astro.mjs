@@ -99,7 +99,7 @@ const POST = async ({ request }) => {
         }
       );
     }
-    const destPath = join(phonePhotosDir, `${photoId}.webp`);
+    const destPath = join(phonePhotosDir, `${photoId}.jpg`);
     console.log("[CAMERA API] Destination path:", destPath);
     try {
       console.log("[CAMERA API] Image buffer size:", imageBuffer.length);
@@ -126,7 +126,7 @@ const POST = async ({ request }) => {
       JSON.stringify({
         success: true,
         photoId,
-        path: `/phonephotos/${photoId}.webp`
+        path: `/phonephotos/${photoId}.jpg`
       }),
       {
         status: 200,

@@ -117,13 +117,13 @@ mp.events.add('render', () => {
     const playerPos = mp.players.local.position;
     if (closestTable) {
         const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, closestTable.position.x, closestTable.position.y, closestTable.position.z);
-        if (dist > 15.0) closestTable = null;
+        if (dist > 2.0) closestTable = null;
     }
 
     activeTables.forEach(table => {
         const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, table.position.x, table.position.y, table.position.z);
 
-        if (dist < 15.0) {
+        if (dist < 2.0) {
             // Draw floating text
             mp.game.graphics.drawText(`Masa de Crafting (${table.type})`, [table.position.x, table.position.y, table.position.z + 0.5], {
                 font: 4,

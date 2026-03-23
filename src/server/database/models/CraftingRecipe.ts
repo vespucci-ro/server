@@ -8,6 +8,7 @@ interface CraftingRecipeAttributes {
     description: string;
     image: string;
     time: number; // in ms
+    craftCost: number;
     materials: { name: string, label: string, quantity: number, image: string }[];
     result: { name: string, quantity: number };
     category: string;
@@ -22,6 +23,7 @@ class CraftingRecipe extends Model<CraftingRecipeAttributes> implements Crafting
     public description!: string;
     public image!: string;
     public time!: number;
+    public craftCost!: number;
     public materials!: any[];
     public result!: any;
     public category!: string;
@@ -57,6 +59,11 @@ CraftingRecipe.init(
             type: DataTypes.INTEGER,
             allowNull: false,
             defaultValue: 5000
+        },
+        craftCost: {
+            type: DataTypes.INTEGER,
+            allowNull: false,
+            defaultValue: 0
         },
         materials: {
             type: DataTypes.JSONB,

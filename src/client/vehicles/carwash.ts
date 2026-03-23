@@ -51,10 +51,10 @@ const colshapeStationMap = new Map<number, number>();
 for (let i = 0; i < WASH_STATIONS.length; i++) {
     const station = WASH_STATIONS[i];
 
-    mp.markers.new(27, station.marker, 0.7, {
+    mp.markers.new(2, new mp.Vector3(station.marker.x, station.marker.y, station.marker.z + 1), 0.7, {
         direction: new mp.Vector3(0, 0, 0),
         rotation: new mp.Vector3(0, 0, 0),
-        color: [102, 102, 255, 255],
+        color: [255, 50, 81,255],
         visible: true,
         dimension: 0
     });

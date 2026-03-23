@@ -4,6 +4,34 @@ import { ModifiedVehicle } from '../database/models/ModifiedVehicle';
 import { InventoryManager } from '../inventory/manager';
 
 const VALET_FEE = 500;
+const valetPedBySocialClub = new Map<string, number>();
+
+const cleanupValetPed = (socialClub: string) => {
+	const pedId = valetPedBySocialClub.get(socialClub);
+	if (!pedId) return;
+
+	let ped: PedMp | null = null;
+	try {
+		ped = (mp.peds as any).atRemoteId ? (mp.peds as any).atRemoteId(pedId) : null;
+	} catch (e) {
+		// ignore
+	}
+	if (!ped) {
+		try {
+			ped = mp.peds.at(pedId);
+		} catch (e) {
+			// ignore
+		}
+	}
+
+	try {
+		if (ped && mp.peds.exists(ped)) ped.destroy();
+	} catch (e) {
+		// ignore
+	}
+
+	valetPedBySocialClub.delete(socialClub);
+};
 
 const isVehicleSpawned = (plate: string): boolean => {
 	const sanitizedPlate = plate.replace(/\s/g, '');
@@ -104,6 +132,8 @@ mp.events.addProc('phone:garage:spawnVehicle', async (player: PlayerMp, vehicleI
 
 mp.events.addProc('phone:garage:valet', async (player: PlayerMp, vehicleId: number, spawnPosJson?: string) => {
 	try {
+		cleanupValetPed(player.socialClub);
+
 		const data = await Core.GetPlayerData(player);
 		if (!data) return JSON.stringify({ success: false, message: 'Player not found' });
 		if (!data.money) data.money = { cash: 0, bank: 0 };
@@ -127,6 +157,12 @@ mp.events.addProc('phone:garage:valet', async (player: PlayerMp, vehicleId: numb
 			dynamic: true,
 			invincible: true,
 		});
+		valetPedBySocialClub.set(player.socialClub, ped.id);
+		setTimeout(() => {
+			if (valetPedBySocialClub.get(player.socialClub) === ped.id) {
+				cleanupValetPed(player.socialClub);
+			}
+		}, 180000);
 		player.call('phone:valet:drive', [result.vehicle.id, ped.id, JSON.stringify({ x: target.x, y: target.y, z: target.z })]);
 
 		return JSON.stringify({ success: true, bank: data.money.bank });
@@ -138,9 +174,34 @@ mp.events.addProc('phone:garage:valet', async (player: PlayerMp, vehicleId: numb
 
 mp.events.add('phone:valet:cleanup', (_player: PlayerMp, pedId: number) => {
 	try {
-		const ped = mp.peds.at(pedId);
-		if (ped) ped.destroy();
+		const player = _player;
+		if (player && player.socialClub) {
+			const trackedId = valetPedBySocialClub.get(player.socialClub);
+			if (trackedId && Number(trackedId) === Number(pedId)) {
+				cleanupValetPed(player.socialClub);
+				return;
+			}
+		}
+
+		let ped: PedMp | null = null;
+		try {
+			ped = (mp.peds as any).atRemoteId ? (mp.peds as any).atRemoteId(pedId) : null;
+		} catch (e) {
+			// ignore
+		}
+		if (!ped) {
+			try {
+				ped = mp.peds.at(pedId);
+			} catch (e) {
+				// ignore
+			}
+		}
+		if (ped && mp.peds.exists(ped)) ped.destroy();
 	} catch (e) {
 		// ignore
 	}
+});
+
+mp.events.add('playerQuit', (player: PlayerMp) => {
+	cleanupValetPed(player.socialClub);
 });

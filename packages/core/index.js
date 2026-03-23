@@ -206,6 +206,66 @@ let rpcServer = null;
     console.log('[Server RPC] RPC system initialized');
 }
 
+const parseBooleanEnv = (value)=>{
+    if (!value) return false;
+    return [
+        '1',
+        'true',
+        'yes',
+        'on'
+    ].includes(value.toLowerCase());
+};
+const shouldAlterSchema = parseBooleanEnv(process.env.DB_SYNC_ALTER);
+const ensureManualSchemaPatches = async ()=>{
+    await sequelize.query(`
+		DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'accounts'
+				  AND column_name = 'shopGarageSlots'
+			) THEN
+				ALTER TABLE public.accounts
+				ADD COLUMN "shopGarageSlots" JSONB NOT NULL DEFAULT '{}'::jsonb;
+			END IF;
+		END
+		$$;
+	`);
+    await sequelize.query(`
+		DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'owned_vehicles'
+				  AND column_name = 'favorite'
+			) THEN
+				ALTER TABLE public.owned_vehicles
+				ADD COLUMN "favorite" BOOLEAN NOT NULL DEFAULT false;
+			END IF;
+		END
+		$$;
+	`);
+    await sequelize.query(`
+		DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'crafting_recipes'
+				  AND column_name = 'craftCost'
+			) THEN
+				ALTER TABLE public.crafting_recipes
+				ADD COLUMN "craftCost" INTEGER NOT NULL DEFAULT 0;
+			END IF;
+		END
+		$$;
+	`);
+};
 const sequelize = new sequelize$1.Sequelize('vespucci', 'vespucci', 'Raisen150gti', {
     host: 'localhost',
     dialect: 'postgres',
@@ -241,6 +301,7 @@ sequelize.authenticate().then(async ()=>{
     await Promise.resolve().then(function () { return AlphaNetItems; });
     await Promise.resolve().then(function () { return CraftingTable$1; });
     await Promise.resolve().then(function () { return CraftingRecipe$1; });
+    await Promise.resolve().then(function () { return Plants; });
     await Promise.resolve().then(function () { return PolyZones$1; });
     // Police MDT Models
     await Promise.resolve().then(function () { return PoliceRecords; });
@@ -277,59 +338,29 @@ sequelize.authenticate().then(async ()=>{
     // ⚠️ WARNING: Index dropping disabled for performance!
     // Only enable during schema changes, then disable again.
     // Dropping indexes on every restart kills query performance!
-    /*
-				// ⚠️ WARNING: Index dropping disabled for performance!
-				// Only enable during schema changes, then disable again.
-				// Dropping indexes on every restart kills query performance!
-
-				// Uncomment ONLY when you need to reset indexes during development:
-
-		*/ try {
-        // Drop Unique Constraints first
-        const constraints = await sequelize.query(`
-						SELECT table_name, constraint_name
-						FROM information_schema.table_constraints
-						WHERE constraint_schema = 'public'
-						AND constraint_type = 'UNIQUE'
-					`, {
-            type: sequelize$1.QueryTypes.SELECT
+    if (shouldAlterSchema) {
+        console.log('🔄 Synchronizing database schema (alter: true) [DB_SYNC_ALTER enabled]...');
+        await sequelize.sync({
+            alter: true
         });
-        for (const constraint of constraints){
-            await sequelize.query(`ALTER TABLE "${constraint.table_name}" DROP CONSTRAINT "${constraint.constraint_name}" CASCADE`);
-        }
-        // Then Drop Indexes (excluding Primary Keys)
-        const indexes = await sequelize.query(`
-						SELECT i.relname AS index_name
-						FROM pg_class t, pg_class i, pg_index ix, pg_namespace n
-						WHERE t.oid = ix.indrelid
-						AND i.oid = ix.indexrelid
-						AND n.oid = t.relnamespace
-						AND n.nspname = 'public'
-						AND NOT ix.indisprimary
-					`, {
-            type: sequelize$1.QueryTypes.SELECT
-        });
-        for (const index of indexes){
-            await sequelize.query(`DROP INDEX IF EXISTS "${index.index_name}" CASCADE`);
-        }
-        console.log('✅ All indexes and unique constraints purged.');
-    } catch (error) {
-        console.log('Error purging indexes:', error);
+    } else {
+        console.log('🔄 Synchronizing database schema (safe mode, alter disabled)...');
+        await sequelize.sync();
     }
-    console.log('🔄 Synchronizing database schema (alter: true)...');
-    await sequelize.sync({
-        alter: true
-    });
+    await ensureManualSchemaPatches();
     console.log('✅ All tables have been created/updated successfully.');
     // Seed items
-    const { seedFoodAndDrinkItems, seedAlphaNetItems, seedClothingItems } = await Promise.resolve().then(function () { return seedItems; });
+    const { seedFoodAndDrinkItems, seedAlphaNetItems, seedCraftingRecipes } = await Promise.resolve().then(function () { return seedItems; });
     await seedFoodAndDrinkItems();
     await seedAlphaNetItems();
-    await seedClothingItems();
+    await seedCraftingRecipes();
+    // await seedClothingItems();
     const { initializeMapChests } = await Promise.resolve().then(function () { return chestManager; });
     await initializeMapChests();
     const { initializeCraftingSystem } = await Promise.resolve().then(function () { return craftingManager; });
     await initializeCraftingSystem();
+    const { initializePlants } = await Promise.resolve().then(function () { return plants; });
+    await initializePlants();
     // Create performance indexes
     // await createPerformanceIndexes();
     // Enable Redis caching for all models
@@ -540,6 +571,11 @@ const Account = sequelize.define('Account', {
         allowNull: false,
         defaultValue: 0
     },
+    shopGarageSlots: {
+        type: sequelize$1.DataTypes.JSONB,
+        allowNull: false,
+        defaultValue: {}
+    },
     wheelData: {
         type: sequelize$1.DataTypes.JSONB,
         allowNull: false,
@@ -653,6 +689,7 @@ const Config = {
     AFK: {
         defaultMaxMinutes: 120,
         vipMaxMinutes: {
+            bronze: 240,
             silver: 480,
             gold: 960,
             diamond: 1440
@@ -661,6 +698,14 @@ const Config = {
         triggerSeconds: 5 * 60 * 1000
     },
     VIP: {
+        bronze: {
+            label: 'Bronze',
+            chatColor: 'bg-orange-700',
+            taxFree: false,
+            addonGarageSlots: 1,
+            paydayBonus: 250,
+            jobBonus: 0.05
+        },
         silver: {
             label: 'Silver',
             chatColor: 'bg-gray-400',
@@ -697,7 +742,7 @@ const Config = {
                 label: '15,000',
                 icon: 'fas fa-dollar-sign',
                 color: '#10b981',
-                probability: 20
+                probability: 15
             },
             {
                 id: 'vc_5',
@@ -706,7 +751,7 @@ const Config = {
                 label: '5 VC',
                 icon: 'VC',
                 color: '#ff3251',
-                probability: 15
+                probability: 10
             },
             {
                 id: 'cash_30k',
@@ -715,7 +760,7 @@ const Config = {
                 label: '30,000',
                 icon: 'fas fa-dollar-sign',
                 color: '#34d399',
-                probability: 10
+                probability: 8
             },
             {
                 id: 'vc_1',
@@ -724,7 +769,7 @@ const Config = {
                 label: '1 VC',
                 icon: 'VC',
                 color: '#f43f5e',
-                probability: 25
+                probability: 15
             },
             {
                 id: 'cash_10k',
@@ -733,7 +778,7 @@ const Config = {
                 label: '10,000',
                 icon: 'fas fa-dollar-sign',
                 color: '#059669',
-                probability: 25
+                probability: 15
             },
             {
                 id: 'car_roma',
@@ -743,7 +788,7 @@ const Config = {
                 label: 'Turismo Roma',
                 icon: '/assets/vimages/roma.png',
                 color: '#fbbf24',
-                probability: 1
+                probability: 0.5
             },
             {
                 id: 'vc_10',
@@ -752,7 +797,7 @@ const Config = {
                 label: '10 VC',
                 icon: 'VC',
                 color: '#be123c',
-                probability: 5
+                probability: 4
             },
             {
                 id: 'cash_5k',
@@ -761,7 +806,123 @@ const Config = {
                 label: '5,000',
                 icon: 'fas fa-dollar-sign',
                 color: '#047857',
-                probability: 30
+                probability: 20
+            },
+            // Tuning Tickets
+            {
+                id: 'ticket_chameleon',
+                type: 'item',
+                itemName: 'chameleon_ticket',
+                label: 'Vopsea Cameleon',
+                icon: '/assets/items/chameleon_ticket.webp',
+                color: '#a855f7',
+                probability: 1.5
+            },
+            {
+                id: 'ticket_camber',
+                type: 'item',
+                itemName: 'camber_ticket',
+                label: 'Tichet Camber',
+                icon: '/assets/items/camber_ticket.webp',
+                color: '#ec4899',
+                probability: 1.5
+            },
+            {
+                id: 'ticket_neon',
+                type: 'item',
+                itemName: 'neon_ticket',
+                label: 'Tichet Neon',
+                icon: '/assets/items/neon_ticket.webp',
+                color: '#06b6d4',
+                probability: 1.5
+            },
+            {
+                id: 'ticket_xenon',
+                type: 'item',
+                itemName: 'xenon_ticket',
+                label: 'Tichet Xenon',
+                icon: '/assets/items/xenon_ticket.webp',
+                color: '#3b82f6',
+                probability: 1.5
+            },
+            {
+                id: 'ticket_engine',
+                type: 'item',
+                itemName: 'engine_ticket',
+                label: 'Motor Level 4',
+                icon: '/assets/items/engine_ticket.webp',
+                color: '#ef4444',
+                probability: 1
+            },
+            {
+                id: 'ticket_wheels',
+                type: 'item',
+                itemName: 'wheels_ticket',
+                label: 'Jante Speciale',
+                icon: '/assets/items/wheels_ticket.webp',
+                color: '#f59e0b',
+                probability: 1.5
+            },
+            // VIP Ranks
+            {
+                id: 'vip_bronze_7d',
+                type: 'vip',
+                vipType: 'bronze',
+                days: 7,
+                label: 'Bronze 7 Zile',
+                icon: '/assets/vipranks/silver.png',
+                color: '#cd7f32',
+                probability: 2
+            },
+            {
+                id: 'vip_bronze_14d',
+                type: 'vip',
+                vipType: 'bronze',
+                days: 14,
+                label: 'Bronze 14 Zile',
+                icon: '/assets/vipranks/silver.png',
+                color: '#cd7f32',
+                probability: 1
+            },
+            {
+                id: 'vip_silver_7d',
+                type: 'vip',
+                vipType: 'silver',
+                days: 7,
+                label: 'Silver 7 Zile',
+                icon: '/assets/vipranks/silver.png',
+                color: '#94a3b8',
+                probability: 1.5
+            },
+            {
+                id: 'vip_silver_14d',
+                type: 'vip',
+                vipType: 'silver',
+                days: 14,
+                label: 'Silver 14 Zile',
+                icon: '/assets/vipranks/silver.png',
+                color: '#94a3b8',
+                probability: 0.8
+            },
+            {
+                id: 'vip_gold_7d',
+                type: 'vip',
+                vipType: 'gold',
+                days: 7,
+                label: 'Gold 7 Zile',
+                icon: '/assets/vipranks/gold.png',
+                color: '#eab308',
+                probability: 0.5
+            },
+            {
+                id: 'vip_diamond_7d',
+                type: 'vip',
+                vipType: 'diamond',
+                days: 7,
+                label: 'Diamond 7 Zile',
+                icon: '/assets/vipranks/diamond.png',
+                color: '#22d3ee',
+                probability: 0.2
             }
         ]
     },
@@ -1060,7 +1221,9 @@ function getActiveVipType(playerData) {
 function getMaxGarageSlots(playerData, type = 'car') {
     const vipConfig = getActiveVip(playerData);
     const baseSlots = Config.Tax.defaultGarageSlots[type] || Config.Tax.defaultGarageSlots.car || 5;
-    return baseSlots + (vipConfig?.addonGarageSlots || 0);
+    const shopSlotsByType = playerData?.shopGarageSlots;
+    const shopSlots = shopSlotsByType && typeof shopSlotsByType === 'object' ? Number(shopSlotsByType[type] || 0) : 0;
+    return baseSlots + (vipConfig?.addonGarageSlots || 0) + (Number.isFinite(shopSlots) ? Math.max(0, Math.floor(shopSlots)) : 0);
 }
 function getTempJobBoost(playerData) {
     if (!playerData) return 0;
@@ -1072,7 +1235,7 @@ function getTempJobBoost(playerData) {
 }
 
 // Helper to get player's faction name
-async function getPlayerFactionName(playerId) {
+async function getPlayerFactionName$1(playerId) {
     try {
         const factions = await Faction.findAll();
         for (const faction of factions){
@@ -1120,42 +1283,59 @@ const Chat = {
         });
     },
     RegisterCommand: (name, callback, adminlevel)=>{
-        Chat.commands.set(name, {
-            name,
+        const normalized = String(name || '').trim().toLowerCase();
+        if (!normalized) return;
+        Chat.commands.set(normalized, {
+            name: normalized,
             callback,
             adminlevel
         });
     },
     DoesCommandExist: (name)=>{
-        return Chat.commands.has(name);
+        return Chat.commands.has(String(name || '').trim().toLowerCase());
     }
 };
 mp.events.add('Server:Chat:SendMessage', async (player, message)=>{
     let playerData = await Core.GetPlayerData(player);
     if (!playerData) return;
-    if (message.startsWith('/')) {
-        let commandName = message.split(' ')[0].replace('/', '');
-        let args = message.split(' ').slice(1);
+    const normalizedMessage = String(message || '').trim();
+    if (normalizedMessage.startsWith('/')) {
+        const payload = normalizedMessage.slice(1).trim();
+        if (!payload) return;
+        const firstSpace = payload.indexOf(' ');
+        const commandName = (firstSpace === -1 ? payload : payload.slice(0, firstSpace)).toLowerCase();
+        const argsRaw = firstSpace === -1 ? '' : payload.slice(firstSpace + 1).trim();
+        const args = argsRaw ? argsRaw.split(/\s+/) : [];
         const command = Chat.commands.get(commandName);
         if (command) {
             if (command.adminlevel > playerData.admin) {
                 Chat.SendMessageToPlayer(player, 'Nu ai nivelul necesar pentru a folosi aceasta comanda', 'error');
                 return;
             }
+            // Enforce aduty for admin commands
+            if (command.adminlevel > 0 && commandName !== 'aduty') {
+                const isDuty = player.getVariable('aduty');
+                if (!isDuty) {
+                    Chat.SendMessageToPlayer(player, 'Trebuie să fii la datorie (/aduty) pentru a folosi comenzi de admin.', 'error');
+                    return;
+                }
+            }
             // Log admin commands to Discord
             if (command.adminlevel > 0) {
-                try {
-                    const { DiscordLogger } = await Promise.resolve().then(function () { return discordLogger; });
-                    const playerName = playerData.character && playerData.character.name ? `${playerData.character.name} ${playerData.character.surname}` : playerData.name;
-                    const argsStr = args.length > 0 ? args.join(' ') : 'none';
-                    const serial = player.serial || 'unknown';
-                    const rgscId = player.rgscId || 'unknown';
-                    const ip = player.ip || 'unknown';
-                    const details = `Command: /${commandName} | Args: ${argsStr} | Serial: ${serial} | RGSC: ${rgscId} | IP: ${ip}`;
-                    await DiscordLogger.logAdminAction(playerName, playerData.admin || 0, `Command: /${commandName}`, 'None', details);
-                } catch (err) {
-                    console.error('[CHAT] Discord logging failed:', err);
-                }
+                void (async ()=>{
+                    try {
+                        const { DiscordLogger } = await Promise.resolve().then(function () { return discordLogger; });
+                        const playerName = playerData.character && playerData.character.name ? `${playerData.character.name} ${playerData.character.surname}` : playerData.name;
+                        const argsStr = args.length > 0 ? args.join(' ') : 'none';
+                        const serial = player.serial || 'unknown';
+                        const rgscId = player.rgscId || 'unknown';
+                        const ip = player.ip || 'unknown';
+                        const details = `Command: /${commandName} | Args: ${argsStr} | Serial: ${serial} | RGSC: ${rgscId} | IP: ${ip}`;
+                        await DiscordLogger.logAdminAction(playerName, playerData.admin || 0, `Command: /${commandName}`, 'None', details);
+                    } catch (err) {
+                        console.error('[CHAT] Discord logging failed:', err);
+                    }
+                })();
             }
             try {
                 const result = command.callback(player, args);
@@ -1178,7 +1358,7 @@ mp.events.add('Server:Chat:SendMessage', async (player, message)=>{
         return;
     }
     // Get faction name if player is in one
-    const factionName = await getPlayerFactionName(playerData.id);
+    const factionName = await getPlayerFactionName$1(playerData.id);
     const vipType = getActiveVipType(playerData);
     let msg = `${playerData.name} (${playerData.id}): ${message}`;
     // Send with metadata
@@ -1284,7 +1464,10 @@ Core.GetPlayerById = (id)=>{
 Core.SavePlayer = async (player, data)=>{
     // Only update in-memory Players map, NOT the database
     // Database will be updated on disconnect or periodic saves
-    Players.set(parseInt(player.rgscId), data);
+    const rgscId = parseInt(player.rgscId);
+    Players.set(rgscId, data);
+    // Mark as dirty
+    Promise.resolve().then(function () { return livecache; }).then((m)=>m.dirtyPlayers.add(rgscId));
     // Maintain O(1) character ID mapping
     if (data && data.id) {
         dbIdToPlayer.set(data.id, player);
@@ -1324,7 +1507,8 @@ Core.RevivePlayer = async (player, cost = 0)=>{
 Core.SavePlayerToDatabase = async (player, rgscId)=>{
     try {
         const id = rgscId || player.rgscId;
-        const playerData = Players.get(parseInt(id));
+        const numId = parseInt(id);
+        const playerData = Players.get(numId);
         if (!playerData) return;
         // OPTIMIZATION: Use direct update instead of findOne + update to save 1 query
         const [affectedCount] = await Account.update(playerData, {
@@ -1336,6 +1520,8 @@ Core.SavePlayerToDatabase = async (player, rgscId)=>{
             // If update failed (account doesn't exist), try to create it
             await Account.create(playerData);
         }
+        // Clear dirty flag after successful save
+        Promise.resolve().then(function () { return livecache; }).then((m)=>m.dirtyPlayers.delete(numId));
     } catch (e) {
     // Silently fail if player object is already destroyed
     }
@@ -1395,7 +1581,7 @@ Chat.RegisterCommand('autocar', (player)=>{
     // Folosim un model vanilla, dar poți pune 'vivanite' dacă ai mod-ul pe server
     let vehicle = mp.vehicles.new(mp.joaat('vivanite2'), new mp.Vector3(pos.x + 2, pos.y + 2, pos.z), {
         heading: player.heading,
-        numberPlate: "AIDRIVE",
+        numberPlate: 'AIDRIVE',
         engine: true,
         color: [
             [
@@ -1417,7 +1603,7 @@ Chat.RegisterCommand('autocar', (player)=>{
             vehicle.id
         ]);
     }, 1000);
-    player.outputChatBox("!{00FF00}Mașina autonomă a fost spawnată și pleacă la coordonate!");
+    player.outputChatBox('!{00FF00}Mașina autonomă a fost spawnată și pleacă la coordonate!');
 }, 1);
 mp.events.add('waymo:spawnVehicle', (player, dataJson)=>{
     try {
@@ -1451,7 +1637,7 @@ mp.events.add('waymo:spawnVehicle', (player, dataJson)=>{
         // Spawn autonomous vehicle (hidden, far above player to avoid crush)
         const vehicle = mp.vehicles.new(mp.joaat(model), new mp.Vector3(spawnPos.x, spawnPos.y, spawnPos.z + 150), {
             heading: heading,
-            numberPlate: "WAYMO",
+            numberPlate: 'WAYMO',
             engine: false,
             color: [
                 [
@@ -1488,10 +1674,10 @@ mp.events.add('waymo:spawnVehicle', (player, dataJson)=>{
                 driveSpeed
             ]);
         }, 500);
-        player.outputChatBox("!{00FF00}Waymo dispatched!");
+        player.outputChatBox('!{00FF00}Waymo dispatched!');
     } catch (error) {
         console.error('[WAYMO] Error spawning vehicle:', error);
-        player.outputChatBox("!{FF0000}Failed to spawn Waymo");
+        player.outputChatBox('!{FF0000}Failed to spawn Waymo');
     }
 });
 mp.events.add('waymo:applySpawn', (_player, vehicleId, driverId, posJson, heading)=>{
@@ -1572,6 +1758,32 @@ mp.events.add('waymo:cleanup', (player)=>{
         playerWaymoDrivers.delete(player.socialClub);
     }
 });
+mp.events.add('playerQuit', (player)=>{
+    const existingId = playerWaymoVehicles.get(player.socialClub);
+    if (existingId) {
+        const existingVeh = mp.vehicles.at(existingId);
+        if (existingVeh) {
+            try {
+                existingVeh.destroy();
+            } catch (e) {
+            // ignore
+            }
+        }
+        playerWaymoVehicles.delete(player.socialClub);
+    }
+    const existingDriverId = playerWaymoDrivers.get(player.socialClub);
+    if (existingDriverId) {
+        const existingDriver = mp.peds.at(existingDriverId);
+        if (existingDriver) {
+            try {
+                existingDriver.destroy();
+            } catch (e) {
+            // ignore
+            }
+        }
+        playerWaymoDrivers.delete(player.socialClub);
+    }
+});
 mp.events.add('waymo:comeAtProcessed', (player, x, y, z)=>{
     const data = getPlayerWaymoData(player);
     data.comeAt.push(new mp.Vector3(x, y, z));
@@ -1592,6 +1804,10 @@ var index$1 = /*#__PURE__*/Object.freeze({
 
 // Store account data indexed by rgscId
 const Players = new Map();
+// Real-time last known positions indexed by rgscId
+const LivePositions = new Map();
+// OPTIMIZATION: Track which players need to be saved to the database
+const dirtyPlayers = new Set();
 // OPTIMIZATION: Index players by their database ID for O(1) lookups
 const dbIdToPlayer = new Map();
 mp.events.add('playerJoin', (player)=>{
@@ -1604,21 +1820,9 @@ mp.events.add('playerQuit', (player)=>{
     }
 });
 mp.events.addProc('Core:GetAllPlayersData', async (requester)=>{
-    const result = [];
-    // OPTIMIZATION: Synchronous Map lookups are faster than Promise.all for thousands of items
-    mp.players.forEach((p)=>{
-        const rgscid = parseInt(p.rgscId);
-        const data = Players.get(rgscid);
-        if (data) {
-            result.push({
-                id: p.id,
-                dbid: data.id,
-                name: p.name,
-                admin: data.admin
-            });
-        }
-    });
-    return JSON.stringify(result);
+    // DISABLED for scalability. Essential data (name, dbid, admin) is now
+    // synchronized via entity variables set on playerJoin.
+    return JSON.stringify([]);
 });
 mp.events.addProc('Core:UpdateData', async (player, data)=>{
     data = JSON.parse(data);
@@ -1635,6 +1839,8 @@ mp.events.addProc('Core:GetData', async (player)=>{
 var livecache = /*#__PURE__*/Object.freeze({
 	__proto__: null,
 	Players: Players,
+	LivePositions: LivePositions,
+	dirtyPlayers: dirtyPlayers,
 	dbIdToPlayer: dbIdToPlayer
 });
 
@@ -2037,12 +2243,28 @@ class InventoryManager {
             }
         });
         if (!inventory) {
-            inventory = await Inventory.create({
-                rgscid: rgscid,
-                items: [],
-                fastSlots: {},
-                maxWeight: 50.0
-            });
+            try {
+                inventory = await Inventory.create({
+                    rgscid: rgscid,
+                    items: [],
+                    fastSlots: {},
+                    maxWeight: 50.0
+                });
+            } catch (createError) {
+                const isUnique = createError?.name === 'SequelizeUniqueConstraintError';
+                if (!isUnique) {
+                    throw createError;
+                }
+                // Race-safe retry: another async join flow created inventory first.
+                inventory = await Inventory.findOne({
+                    where: {
+                        rgscid: rgscid
+                    }
+                });
+                if (!inventory) {
+                    throw createError;
+                }
+            }
         }
         const inventoryData = inventory.get({
             plain: true
@@ -2057,6 +2279,20 @@ class InventoryManager {
         const rgscid = parseInt(player.rgscId);
         const inventoryData = PlayerInventories.get(rgscid);
         if (!inventoryData) return;
+        // Synchronous ammo poll prior to any asynchronous destruction
+        try {
+            if (mp.players.exists(player)) {
+                for (const item of inventoryData.items){
+                    if (item && item.name.startsWith('weapon_') && item.metadata && item.metadata.equipped) {
+                        try {
+                            const weaponHash = mp.joaat(item.name);
+                            const currentAmmo = player.getWeaponAmmo(weaponHash);
+                            item.metadata.ammo = currentAmmo;
+                        } catch (e) {}
+                    }
+                }
+            }
+        } catch (e) {}
         // Only update the fields that should be saved (exclude id, createdAt, updatedAt, etc.)
         const dataToSave = {
             items: this.serializeInventory(inventoryData.items),
@@ -2525,7 +2761,7 @@ class InventoryManager {
     static async handleWeaponUse(player, item) {
         const now = Date.now();
         const lastUse = weaponCooldowns.get(player.id) || 0;
-        if (now - lastUse < 1000) {
+        if (now - lastUse < 3000) {
             player.outputChatBox("Please wait before switching weapons again.");
             return false;
         }
@@ -2537,6 +2773,14 @@ class InventoryManager {
         if (!inventoryItem) return false;
         // Check if THIS weapon is currently equipped
         if (inventoryItem.metadata && inventoryItem.metadata.equipped) {
+            player.call('Inventory:PlayAnim', [
+                'reaction@intimidation@1h',
+                'outro',
+                1500,
+                49
+            ]);
+            await new Promise((r)=>setTimeout(r, 1500));
+            if (!mp.players.exists(player)) return false;
             await this.unequipItem(player, inventoryItem);
             player.outputChatBox(`Unequipped ${item.label}`);
             return true;
@@ -2545,27 +2789,27 @@ class InventoryManager {
         // First, check if ANY other weapon is equipped and unequip it
         const equippedItem = inventory.items.find((i)=>i && i.name.startsWith('weapon_') && i.metadata && i.metadata.equipped);
         if (equippedItem) {
+            player.call('Inventory:PlayAnim', [
+                'reaction@intimidation@1h',
+                'outro',
+                1500,
+                49
+            ]);
+            await new Promise((r)=>setTimeout(r, 1500));
+            if (!mp.players.exists(player)) return false;
             await this.unequipItem(player, equippedItem);
         }
+        player.call('Inventory:PlayAnim', [
+            'reaction@intimidation@1h',
+            'intro',
+            1500,
+            49
+        ]);
+        await new Promise((r)=>setTimeout(r, 1500));
+        if (!mp.players.exists(player)) return false;
         // Equip the new weapon
         const weaponHash = mp.joaat(inventoryItem.name);
         let ammoToLoad = inventoryItem.metadata && inventoryItem.metadata.ammo !== undefined ? inventoryItem.metadata.ammo : 0;
-        // If ammo is 0, try to find compatible ammo in inventory
-        // REMOVED: Automatic ammo loading
-        // if (ammoToLoad === 0) {
-        //     const ammoType = this.getAmmoTypeForWeapon(inventoryItem.name);
-        //     if (ammoType) {
-        //         const ammoItemIndex = inventory.items.findIndex((i: any) => i && i.name === ammoType);
-        //         if (ammoItemIndex !== -1) {
-        //             const ammoItem = inventory.items[ammoItemIndex];
-        //             // Load all ammo from the stack
-        //             ammoToLoad = ammoItem.quantity;
-        //             // Remove the ammo item
-        //             inventory.items[ammoItemIndex] = null;
-        //             player.outputChatBox(`Loaded ${ammoToLoad} rounds from inventory.`);
-        //         }
-        //     }
-        // }
         // Give weapon - Enforce strict state
         const { Core } = await Promise.resolve().then(function () { return index$1; });
         Core.ConsoleLog(`[INVENTORY] Equipping ${inventoryItem.name}. Loading Ammo: ${ammoToLoad}`);
@@ -2929,6 +3173,46 @@ class InventoryManager {
                 syncFastSlot: noOp,
                 isVehicle: false
             };
+        } else if (type === 'player_search') {
+            const match = String(id || '').match(/^SEARCH_(\d+)$/);
+            const targetRemoteId = match ? Number(match[1]) : NaN;
+            if (!Number.isInteger(targetRemoteId)) {
+                return null;
+            }
+            const targetPlayer = mp.players.at(targetRemoteId);
+            if (!targetPlayer || !mp.players.exists(targetPlayer)) {
+                return null;
+            }
+            const inv = await this.loadPlayerInventory(targetPlayer);
+            return {
+                items: inv.items,
+                maxWeight: inv.maxWeight,
+                save: async ()=>await this.savePlayerInventory(targetPlayer),
+                sync: async (searcher)=>{
+                    const enrichedTarget = await this.enrichInventoryForClient(inv);
+                    searcher.call('Inventory:Update', [
+                        JSON.stringify({
+                            player: await this.enrichInventoryForClient(await this.loadPlayerInventory(searcher)),
+                            secondary: {
+                                type: 'player_search',
+                                id,
+                                items: enrichedTarget.items,
+                                maxWeight: inv.maxWeight,
+                                currentWeight: await this.calculateTotalWeight(inv.items),
+                                slots: 300,
+                                allowPut: false,
+                                allowTake: true,
+                                allowRearrange: false
+                            }
+                        })
+                    ]);
+                    targetPlayer.call('Inventory:Update', [
+                        JSON.stringify(await this.enrichInventoryForClient(inv))
+                    ]);
+                },
+                syncFastSlot: noOp,
+                isVehicle: false
+            };
         }
         return null;
     }
@@ -2939,15 +3223,15 @@ class InventoryManager {
         const target = await this.getContainer(player, toType, toId);
         if (!source || !target) {
             console.log(`[INVENTORY] Transfer FAILED: source or target missing (${fromType}:${fromId} -> ${toType}:${toId})`);
-            return false;
+            return 0;
         }
         if (!Number.isInteger(fromSlot) || !Number.isInteger(toSlot)) {
             console.log(`[INVENTORY] Transfer FAILED: Invalid slot type`);
-            return false;
+            return 0;
         }
         if (fromSlot < 0 || toSlot < 0) {
             console.log(`[INVENTORY] Transfer FAILED: Negative slots`);
-            return false;
+            return 0;
         }
         // Expand arrays if needed for virtual slots
         if (fromSlot >= source.items.length && fromSlot < 300) {
@@ -2958,12 +3242,12 @@ class InventoryManager {
         }
         if (fromSlot >= source.items.length || toSlot >= target.items.length) {
             console.log(`[INVENTORY] Transfer FAILED: Slot out of bounds. ${fromSlot} >= ${source.items.length} or ${toSlot} >= ${target.items.length}`);
-            return false;
+            return 0;
         }
         const item = source.items[fromSlot];
         if (!item) {
             console.log(`[INVENTORY] Transfer FAILED: Item not found at source slot ${fromSlot}`);
-            return false;
+            return 0;
         }
         // If moving an equipped weapon, unequip it first
         if (fromType === 'player' && item.name.startsWith('weapon_') && item.metadata && item.metadata.equipped) {
@@ -2972,7 +3256,7 @@ class InventoryManager {
             await source.save();
         }
         // If moving to same slot in same container, do nothing
-        if (fromType === toType && fromId === toId && fromSlot === toSlot) return true;
+        if (fromType === toType && fromId === toId && fromSlot === toSlot) return quantity;
         // Check target slot
         const targetItemRaw = target.items[toSlot];
         console.log(`[INVENTORY] Target Slot ${toSlot} Raw Content: ${JSON.stringify(targetItemRaw)} (Type: ${typeof targetItemRaw})`);
@@ -2984,14 +3268,27 @@ class InventoryManager {
             const itemDef = await getItemDefinition(item.name);
             if (!itemDef) {
                 console.log(`[INVENTORY] Transfer FAILED: Item Def not found for '${item.name}'`);
-                return false;
+                return 0;
             }
             const weightToAdd = itemDef.weight * quantity;
             const currentTargetWeight = await this.calculateTotalWeight(target.items);
             if (currentTargetWeight + weightToAdd > target.maxWeight) {
-                player.outputChatBox("Target inventory is full.");
-                console.log(`[INVENTORY] Transfer FAILED: Weight Limit Exceeded. ${currentTargetWeight} + ${weightToAdd} > ${target.maxWeight}`);
-                return false;
+                if (itemDef.weight > 0) {
+                    const remainingWeight = target.maxWeight - currentTargetWeight;
+                    const maxAllowedQuantity = Math.floor(remainingWeight / itemDef.weight);
+                    if (maxAllowedQuantity > 0) {
+                        quantity = Math.min(quantity, maxAllowedQuantity);
+                        console.log(`[INVENTORY] Transfer Truncated: Payload scaled down to ${quantity} to avoid weight limits.`);
+                    } else {
+                        player.outputChatBox("!{red}Target inventory is full.");
+                        console.log(`[INVENTORY] Transfer FAILED: Weight Limit Exceeded. ${currentTargetWeight} + ${weightToAdd} > ${target.maxWeight}`);
+                        return 0;
+                    }
+                } else {
+                    player.outputChatBox("!{red}Target inventory is full.");
+                    console.log(`[INVENTORY] Transfer FAILED: Weight Limit Exceeded.`);
+                    return 0;
+                }
             }
         }
         console.log(`[INVENTORY] Logic Check: quantity=${quantity}, item.quantity=${item.quantity}, source.isDispenser=${source.isDispenser}`);
@@ -3019,7 +3316,7 @@ class InventoryManager {
                         target.syncFastSlot(toSlot);
                         await source.save();
                         await target.save();
-                        return true;
+                        return canAdd;
                     }
                 }
             }
@@ -3040,7 +3337,7 @@ class InventoryManager {
                 target.syncFastSlot(toSlot);
                 await source.save();
                 await target.save();
-                return true;
+                return quantity;
             }
         } else {
             // Move to empty slot
@@ -3092,10 +3389,10 @@ class InventoryManager {
             }
             await source.save();
             await target.save();
-            return true;
+            return quantity;
         }
         console.log(`[INVENTORY] Transfer FAILED: end of function reached without true return.`);
-        return false;
+        return 0;
     }
     static async rearrangePlayerInventory(player, items) {
         const { Core } = await Promise.resolve().then(function () { return index$1; });
@@ -3145,8 +3442,2085 @@ var manager = /*#__PURE__*/Object.freeze({
 	InventoryManager: InventoryManager
 });
 
+//id, name, lock(int), position(x,y,z)(jsonb)
+const Doors = sequelize.define('Doors', {
+    id: {
+        type: sequelize$1.DataTypes.INTEGER,
+        primaryKey: true,
+        autoIncrement: true
+    },
+    name: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false,
+        defaultValue: 'Usa'
+    },
+    lock: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 0 // 0 = locked, 1 = unlocked
+    },
+    position: {
+        type: sequelize$1.DataTypes.JSONB,
+        allowNull: false,
+        defaultValue: {}
+    },
+    model: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false
+    },
+    factionOrJob: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: true
+    }
+}, {
+    timestamps: true,
+    createdAt: 'created_at',
+    updatedAt: 'updated_at'
+});
+
+var Doors$1 = /*#__PURE__*/Object.freeze({
+	__proto__: null,
+	'default': Doors
+});
+
+const Garage = sequelize.define('Garage', {
+    id: {
+        type: sequelize$1.DataTypes.INTEGER,
+        primaryKey: true,
+        autoIncrement: true
+    },
+    name: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false
+    },
+    type: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false,
+        defaultValue: 'car',
+        validate: {
+            isIn: [
+                [
+                    'car',
+                    'boat',
+                    'plane',
+                    'truck',
+                    'motorcycle',
+                    'trailers'
+                ]
+            ]
+        }
+    },
+    position: {
+        type: sequelize$1.DataTypes.JSONB,
+        allowNull: false
+    },
+    blipSprite: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 357
+    },
+    blipColor: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 0
+    },
+    blipScale: {
+        type: sequelize$1.DataTypes.FLOAT,
+        allowNull: false,
+        defaultValue: 1.0
+    }
+}, {
+    tableName: 'garages',
+    timestamps: false
+});
+
+const OwnedVehicle = sequelize.define('OwnedVehicle', {
+    id: {
+        type: sequelize$1.DataTypes.INTEGER,
+        primaryKey: true,
+        autoIncrement: true
+    },
+    ownerRgscId: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false
+    },
+    name: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false
+    },
+    model: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false
+    },
+    plate: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false,
+        unique: true
+    },
+    seats: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 4
+    },
+    trunk: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 50
+    },
+    tuning: {
+        type: sequelize$1.DataTypes.JSONB,
+        allowNull: false,
+        defaultValue: {}
+    },
+    type: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false,
+        defaultValue: 'car',
+        validate: {
+            isIn: [
+                [
+                    'car',
+                    'boat',
+                    'plane',
+                    'truck',
+                    'motorcycle',
+                    'trailers'
+                ]
+            ]
+        }
+    },
+    fuel: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 100
+    },
+    parked: {
+        type: sequelize$1.DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true
+    },
+    owner: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 0
+    },
+    extra_mods: {
+        type: sequelize$1.DataTypes.JSONB,
+        allowNull: false,
+        defaultValue: []
+    },
+    engine_data: {
+        type: sequelize$1.DataTypes.JSONB,
+        allowNull: false,
+        defaultValue: {
+            mileage: 0,
+            mileageSinceLastOilChange: 0,
+            mileageSinceLastBrakingPadsChange: 0,
+            engineHealth: 1000,
+            transmissionHealth: 1000
+        }
+    },
+    vehPrice: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 0
+    },
+    suspended: {
+        type: sequelize$1.DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
+    },
+    canSell: {
+        type: sequelize$1.DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true
+    },
+    favorite: {
+        type: sequelize$1.DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
+    },
+    expireTimestamp: {
+        type: sequelize$1.DataTypes.BIGINT,
+        allowNull: true,
+        defaultValue: null
+    },
+    vehicleTag: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: true,
+        defaultValue: null
+    }
+}, {
+    tableName: 'owned_vehicles',
+    timestamps: false,
+    indexes: [
+        {
+            fields: [
+                'ownerRgscId'
+            ]
+        }
+    ]
+});
+
+var OwnedVehicles = /*#__PURE__*/Object.freeze({
+	__proto__: null,
+	OwnedVehicle: OwnedVehicle
+});
+
+class ModifiedVehicle extends sequelize$1.Model {
+}
+ModifiedVehicle.init({
+    id: {
+        type: sequelize$1.DataTypes.INTEGER,
+        autoIncrement: true,
+        primaryKey: true
+    },
+    plate: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false,
+        unique: true
+    },
+    tuning: {
+        type: sequelize$1.DataTypes.JSONB,
+        defaultValue: {}
+    }
+}, {
+    sequelize,
+    tableName: 'modified_vehicles'
+});
+
+function hasUsableFuel(vehicle) {
+    const fuelLevel = Number(vehicle.getVariable('fuelLevel'));
+    return Number.isFinite(fuelLevel) ? fuelLevel > 0 : true;
+}
+// Check if player has car key for vehicle
+function hasCarKey(player, plate) {
+    const inventory = InventoryManager.getPlayerInventory(player);
+    if (!inventory) return false;
+    const hasKey = inventory.items.some((item)=>item && item.name === 'carkeys2' && item.metadata && item.metadata.plate === plate);
+    return hasKey;
+}
+// 1. Toggle Lock (Preserved)
+mp.events.addProc('vehicle:toggleLock', async (player)=>{
+    const vehicle = player.vehicle ? player.vehicle : getClosestVehicle(player.position, 5.0);
+    if (!vehicle) return {
+        success: false,
+        message: "No vehicle found"
+    };
+    const plate = vehicle.numberPlate?.trim();
+    if (!plate) return {
+        success: false,
+        message: "Invalid vehicle"
+    };
+    const hasKey = hasCarKey(player, plate);
+    const isAdmin = plate.toUpperCase() === 'ADMIN';
+    const isJobVehicle = !!vehicle.getVariable('isJobVehicle');
+    let hasFactionAccess = false;
+    const factionId = vehicle.getVariable('factionId');
+    if (factionId) {
+        const playerData = await Core.GetPlayerData(player);
+        if (playerData) {
+            hasFactionAccess = await isMemberOfFactionId(factionId, playerData.id);
+        }
+    }
+    if (!isAdmin && !hasKey && !hasFactionAccess && !isJobVehicle) {
+        return {
+            success: false,
+            message: "You don't have the keys"
+        };
+    }
+    const isLocked = !!vehicle.getVariable('locked');
+    const newState = !isLocked;
+    vehicle.setVariable('locked', newState);
+    vehicle.locked = newState;
+    mp.players.callInRange(vehicle.position, 50, 'client:vehicleLockEffect', [
+        vehicle.id,
+        newState
+    ]);
+    return {
+        success: true,
+        message: newState ? "Vehicle Locked" : "Vehicle Unlocked",
+        state: newState
+    };
+});
+// 2. Toggle Engine
+mp.events.addProc('vehicle:toggleEngine', async (player)=>{
+    let vehicle = player.vehicle;
+    let isInside = true;
+    if (!vehicle) {
+        vehicle = getClosestVehicle(player.position, 5.0);
+        isInside = false;
+    }
+    if (!vehicle) return {
+        success: false,
+        message: "No vehicle found"
+    };
+    const plate = vehicle.numberPlate?.trim();
+    if (!plate) return {
+        success: false,
+        message: "Invalid vehicle"
+    };
+    const isAdmin = plate.toUpperCase() === 'ADMIN';
+    const isJobVehicle = !!vehicle.getVariable('isJobVehicle');
+    console.log(`[DEBUG] ToggleEngine - Plate: ${plate} | IsAdmin: ${isAdmin} | IsInside: ${isInside} | IsJobVehicle: ${isJobVehicle}`);
+    if (!isAdmin && !isJobVehicle) {
+        if (player.vehicle !== vehicle) {
+            console.log(`[DEBUG] Blocked: Not inside non-admin vehicle`);
+            return {
+                success: false,
+                message: "You must be in the vehicle"
+            };
+        }
+        if (player.dist(vehicle.position) > 10.0) return {
+            success: false,
+            message: "Too far from vehicle"
+        };
+        let isDriver = false;
+        if (vehicle.getOccupant(0) === player) isDriver = true;
+        if (!isDriver) return {
+            success: false,
+            message: "You must be the driver"
+        };
+    } else {
+        console.log(`[DEBUG] Bypassing checks for ADMIN/JOB vehicle`);
+    }
+    const hasKey = hasCarKey(player, plate);
+    let hasFactionAccess = false;
+    const factionId = vehicle.getVariable('factionId');
+    const playerData = await Core.GetPlayerData(player);
+    console.log(`[DEBUG] ToggleEngine - Plate: ${plate} | IsAdmin: ${isAdmin} | HasKey: ${hasKey} | FactionID: ${factionId} | PlayerID: ${player.id} | DBID: ${playerData?.id}`);
+    if (factionId && playerData) {
+        hasFactionAccess = await isMemberOfFactionId(factionId, playerData.id);
+        console.log(`[DEBUG] ToggleEngine - HasFactionAccess: ${hasFactionAccess}`);
+    }
+    if (!isAdmin && !hasKey && !hasFactionAccess && !isJobVehicle) {
+        console.log(`[DEBUG] ToggleEngine - ACCESS DENIED`);
+        return {
+            success: false,
+            message: "You don't have the keys"
+        };
+    }
+    const currentState = !!vehicle.getVariable('engine');
+    const newState = !currentState;
+    if (newState && !hasUsableFuel(vehicle)) {
+        vehicle.setVariable('engine', false);
+        vehicle.setVariable('engineState', false);
+        mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [
+            vehicle.id,
+            false
+        ]);
+        return {
+            success: false,
+            message: "No fuel"
+        };
+    }
+    console.log(`[DEBUG] Setting Engine State: ${newState} (Old: ${currentState})`);
+    vehicle.setVariable('engine', newState);
+    vehicle.setVariable('engineState', newState);
+    mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [
+        vehicle.id,
+        newState
+    ]);
+    return {
+        success: true,
+        message: newState ? "Engine Started" : "Engine Stopped",
+        state: newState
+    };
+});
+// 3. Auto-Start Job Vehicle (called when driver enters a job vehicle)
+// Sets the engine variable server-side so all clients see it as ON
+mp.events.add('vehicle:autoStartJobVehicle', (player, vehicleRemoteId)=>{
+    const vehicle = mp.vehicles.at(vehicleRemoteId);
+    if (!vehicle) return;
+    const isJobVehicle = !!vehicle.getVariable('isJobVehicle');
+    if (!isJobVehicle) return; // Safety guard — only allow for job vehicles
+    // Only auto-start if not already marked as on
+    const currentState = !!vehicle.getVariable('engine');
+    if (!currentState) {
+        if (!hasUsableFuel(vehicle)) {
+            vehicle.setVariable('engine', false);
+            vehicle.setVariable('engineState', false);
+            mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [
+                vehicle.id,
+                false
+            ]);
+            return;
+        }
+        console.log(`[DEBUG] AutoStartJobVehicle - Vehicle ${vehicleRemoteId} engine set to ON by player ${player.id}`);
+        vehicle.setVariable('engine', true);
+        vehicle.setVariable('engineState', true);
+        mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [
+            vehicle.id,
+            true
+        ]);
+    }
+});
+// 4. Set Vehicle Variable (for client-side state sync)
+mp.events.add('vehicle:setVariable', (_player, vehicleRemoteId, varName, value)=>{
+    const vehicle = mp.vehicles.at(vehicleRemoteId);
+    if (!vehicle) return;
+    const allowedVars = [
+        'interiorLightOn',
+        'hazardLightsOn',
+        'window_0_down',
+        'window_1_down',
+        'window_2_down',
+        'window_3_down'
+    ];
+    if (!allowedVars.includes(varName)) return;
+    vehicle.setVariable(varName, value);
+});
+// Helper
+function getClosestVehicle(pos, range) {
+    let closest = null;
+    let minDist = range;
+    mp.vehicles.forEachInRange(pos, range, (veh)=>{
+        const dist = opDist(pos, veh.position);
+        if (dist < minDist) {
+            minDist = dist;
+            closest = veh;
+        }
+    });
+    return closest;
+}
+function opDist(v1, v2) {
+    return Math.sqrt(Math.pow(v1.x - v2.x, 2) + Math.pow(v1.y - v2.y, 2) + Math.pow(v1.z - v2.z, 2));
+}
+
+const normalizeVehicleType$4 = (value)=>{
+    const normalized = String(value || 'car').trim().toLowerCase();
+    if (normalized === 'trailer') return 'trailers';
+    return normalized;
+};
+const REMOTE_PARK_PRICE_PER_KM = 35;
+const REMOTE_PARK_MIN_PRICE = 150;
+const calculateRemoteParkCost = (distanceMeters)=>{
+    const distanceKm = distanceMeters / 1000;
+    const rawCost = Math.ceil(distanceKm * REMOTE_PARK_PRICE_PER_KM);
+    return Math.max(REMOTE_PARK_MIN_PRICE, rawCost);
+};
+function isVehicleSpawned$1(plate, spawnedByRgscId) {
+    const sanitizedPlate = plate.replace(/\s/g, '');
+    const vehicles = mp.vehicles.toArray();
+    return vehicles.some((v)=>{
+        const plateMatch = v.numberPlate.replace(/\s/g, '') === sanitizedPlate;
+        if (!plateMatch) return false;
+        if (spawnedByRgscId) return v.getVariable('spawnedByRgscId') === spawnedByRgscId;
+        return true;
+    });
+}
+class GarageManager {
+    async enterGarage(player, garageId) {
+        // Find garage to ensure it exists and maybe filter by type
+        const garage = this.garages.find((g)=>g.id === garageId);
+        if (!garage) return;
+        try {
+            const playerData = await Core.GetPlayerData(player);
+            const maxSlots = playerData ? getMaxGarageSlots(playerData, garage.type) : Config.Tax.defaultGarageSlots.car;
+            const targetTypes = garage.type === 'car' ? [
+                'car',
+                'motorcycle'
+            ] : [
+                garage.type
+            ];
+            console.log(`[GARAGE] Player ${player.name} (RGSC: ${player.rgscId}) entering garage ${garage.id} (Type: ${garage.type}). Fetching vehicles of types: ${targetTypes}`);
+            // Fetch owned vehicles for this player using rgscId
+            const vehicles = await OwnedVehicle.findAll({
+                where: {
+                    ownerRgscId: player.rgscId,
+                    type: {
+                        [sequelize$1.Op.in]: targetTypes
+                    }
+                },
+                raw: true
+            });
+            console.log(`[GARAGE] Found ${vehicles.length} vehicles for player ${player.name}`);
+            if (vehicles.length > 0) {
+                console.log(`[GARAGE] Vehicle types found: ${Array.from(new Set(vehicles.map((v)=>v.type))).join(', ')}`);
+            }
+            // Sort: non-suspended first, then suspended
+            const sorted = vehicles.sort((a, b)=>{
+                if (a.suspended && !b.suspended) return 1;
+                if (!a.suspended && b.suspended) return -1;
+                if (a.favorite && !b.favorite) return -1;
+                if (!a.favorite && b.favorite) return 1;
+                return 0;
+            });
+            // Limit to maxSlots
+            const limited = sorted.slice(0, maxSlots);
+            // OPTIMIZATION: Create a map of spawned vehicles by plate for O(1) lookup
+            const spawnedVehiclesByPlate = new Map();
+            mp.vehicles.forEach((worldVeh)=>{
+                spawnedVehiclesByPlate.set(worldVeh.numberPlate.replace(/\s/g, ''), worldVeh);
+            });
+            // Map to UI format — use live fuelLevel for spawned vehicles
+            const uiVehicles = limited.map((v)=>{
+                const sanitizedPlate = v.plate.replace(/\s/g, '');
+                const worldVeh = spawnedVehiclesByPlate.get(sanitizedPlate);
+                const spawned = worldVeh !== undefined && worldVeh.getVariable('spawnedByRgscId') === player.rgscId;
+                // If vehicle is spawned, read the live fuel variable instead of stale DB value
+                let fuel = v.fuel ?? 100;
+                if (worldVeh) {
+                    const liveFuel = worldVeh.getVariable('fuelLevel');
+                    if (typeof liveFuel === 'number') {
+                        fuel = liveFuel;
+                    }
+                }
+                return {
+                    id: v.id,
+                    model: v.model,
+                    name: v.name,
+                    type: v.type,
+                    plate: v.plate,
+                    parked: v.parked,
+                    spawned,
+                    fuel,
+                    vehPrice: v.vehPrice || 0,
+                    suspended: v.suspended || false,
+                    isFavorite: Boolean(v.favorite),
+                    canSell: v.canSell !== false,
+                    vehicleTag: v.vehicleTag || null,
+                    expireTimestamp: v.expireTimestamp || null,
+                    engineData: v.engine_data || {},
+                    taxAmount: Math.floor((v.vehPrice || 0) * Config.Tax.vehicleTaxRate)
+                };
+            });
+            player.call('Garage:Open', [
+                JSON.stringify(uiVehicles),
+                maxSlots
+            ]);
+        } catch (e) {
+            console.error('Error fetching owned vehicles', e);
+            player.call('Garage:Open', [
+                JSON.stringify([]),
+                Config.Tax.defaultGarageSlots.car
+            ]);
+        }
+    }
+    async refreshGarage(player, garageId) {
+        // Same logic as enterGarage but for refresh
+        await this.enterGarage(player, garageId);
+    }
+    async toggleFavorite(player, vehicleId) {
+        try {
+            const numericVehicleId = Number(vehicleId);
+            if (!Number.isFinite(numericVehicleId) || numericVehicleId <= 0) return;
+            const vehicle = await OwnedVehicle.findOne({
+                where: {
+                    id: numericVehicleId,
+                    ownerRgscId: player.rgscId
+                },
+                raw: true
+            });
+            if (!vehicle) return;
+            const newFavoriteState = !Boolean(vehicle.favorite);
+            await OwnedVehicle.update({
+                favorite: newFavoriteState
+            }, {
+                where: {
+                    id: numericVehicleId,
+                    ownerRgscId: player.rgscId
+                }
+            });
+            player.call('Garage:FavoriteToggled', [
+                numericVehicleId,
+                newFavoriteState
+            ]);
+        } catch (e) {
+            console.error('Toggle Favorite Error', e);
+        }
+    }
+    async loadGarages() {
+        try {
+            const data = await Garage.findAll({
+                raw: true
+            });
+            this.garages = data;
+            console.log(`Loaded ${this.garages.length} garages.`);
+            this.updateClientGarages();
+        } catch (error) {
+            console.error('Failed to load garages', error);
+        }
+    }
+    updateClientGarages() {
+        mp.players.call('Garage:UpdateGarages', [
+            JSON.stringify(this.garages)
+        ]);
+    }
+    async getGarages() {
+        if (this.garages.length === 0) {
+            await this.loadGarages();
+        }
+        return JSON.stringify(this.garages);
+    }
+    // Admin Methods
+    async saveGarage(player, garageJson) {
+        try {
+            const data = JSON.parse(garageJson);
+            data.type = normalizeVehicleType$4(data.type);
+            // Validate data
+            if (!data.name || !data.position) return;
+            if (data.id === -1) {
+                // Create
+                await Garage.create({
+                    name: data.name,
+                    type: data.type || 'car',
+                    position: data.position,
+                    blipSprite: data.blipSprite,
+                    blipColor: data.blipColor,
+                    blipScale: data.blipScale
+                });
+                // Refresh list from DB to get ID and clean data
+                await this.loadGarages();
+                // Notify admin with updated list (or just refresh everyone)
+                player.call('GarageAdmin:Open', [
+                    JSON.stringify(this.garages)
+                ]);
+            } else {
+                // Update
+                await Garage.update({
+                    name: data.name,
+                    type: data.type,
+                    position: data.position,
+                    blipSprite: data.blipSprite,
+                    blipColor: data.blipColor,
+                    blipScale: data.blipScale
+                }, {
+                    where: {
+                        id: data.id
+                    }
+                });
+                await this.loadGarages(); // Reload all to keep sync
+                player.call('GarageAdmin:Open', [
+                    JSON.stringify(this.garages)
+                ]);
+            }
+        } catch (e) {
+            console.error('Error saving garage', e);
+        }
+    }
+    async deleteGarage(player, id) {
+        try {
+            await Garage.destroy({
+                where: {
+                    id
+                }
+            });
+            await this.loadGarages();
+            player.call('GarageAdmin:Open', [
+                JSON.stringify(this.garages)
+            ]);
+        } catch (e) {
+            console.error('Error deleting garage', e);
+        }
+    }
+    sendPlayerPos(player, field) {
+        const pos = player.position;
+        const heading = player.heading || 0;
+        console.log(`Server: Sending pos to ${player.name} for ${field}: ${pos.x}, ${pos.y}, ${pos.z}`);
+        player.call('GarageAdmin:ReceivePos', [
+            field,
+            pos.x,
+            pos.y,
+            pos.z,
+            heading
+        ]);
+    }
+    async spawnVehicle(player, vehicleId) {
+        try {
+            let vehData = null;
+            if (typeof vehicleId === 'string' && vehicleId.startsWith('FAC_')) {
+                // FAC_factionId_index
+                const parts = vehicleId.split('_');
+                const factionId = parseInt(parts[1]);
+                const vehicleIdx = parseInt(parts[2]);
+                const faction = await Faction.findByPk(factionId);
+                if (!faction) return;
+                const vehicles = faction.vehicles || [];
+                if (vehicleIdx < 0 || vehicleIdx >= vehicles.length) return;
+                vehData = vehicles[vehicleIdx];
+            } else {
+                vehData = await OwnedVehicle.findOne({
+                    where: {
+                        id: vehicleId
+                    }
+                });
+            }
+            if (!vehData) return;
+            // VIP Check
+            if (vehData.vehicleTag === 'VIP') {
+                const playerData = await Core.GetPlayerData(player);
+                if (!playerData || !getActiveVipType(playerData)) {
+                    player.call('Notifications:Show', [
+                        'error',
+                        'Eroare',
+                        'Nu ai un grad de VIP'
+                    ]);
+                    return;
+                }
+            }
+            if (isVehicleSpawned$1(vehData.plate, player.rgscId)) {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Error',
+                    'Vehiculul este deja spawnat!'
+                ]);
+                return;
+            }
+            // Check for 0 fuel level
+            if (vehData.fuel != null && Math.round(vehData.fuel) <= 0) {
+                player.call('Garage:ShowEmergencyRefuelModal', [
+                    vehicleId,
+                    500,
+                    'spawn'
+                ]);
+                return;
+            }
+            await this.spawnVehicleDirect(player, vehicleId, vehData);
+        } catch (e) {
+            console.error('Spawn Vehicle Error', e);
+        }
+    }
+    async spawnVehicleDirect(player, vehicleId, vehData) {
+        try {
+            // Spawn logic
+            const pos = player.position;
+            const heading = player.heading || 0;
+            const vehicle = mp.vehicles.new(mp.joaat(vehData.model), new mp.Vector3(pos.x + 2, pos.y, pos.z), {
+                numberPlate: vehData.plate,
+                heading: heading,
+                color: [
+                    [
+                        255,
+                        255
+                    ],
+                    [
+                        255,
+                        255
+                    ]
+                ]
+            });
+            vehicle.controller = player;
+            // Set Data
+            if (vehData.id) vehicle.setVariable('ownedVehicleId', vehData.id);
+            if (vehData.ownerRgscId) vehicle.setVariable('ownerRgscId', vehData.ownerRgscId);
+            vehicle.setVariable('spawnedByRgscId', player.rgscId);
+            // Set Faction ID if present (parsed from ID string)
+            if (typeof vehicleId === 'string' && vehicleId.startsWith('FAC_')) {
+                const parts = vehicleId.split('_');
+                const fId = parseInt(parts[1]);
+                vehicle.setVariable('factionId', fId);
+            }
+            vehicle.setVariable('fuelLevel', vehData.fuel != null ? Math.round(vehData.fuel) : 100);
+            // Load Tuning
+            const sanitizedPlate = vehData.plate.replace(/\s/g, '');
+            const modVeh = await ModifiedVehicle.findOne({
+                where: {
+                    plate: sanitizedPlate
+                }
+            });
+            if (modVeh && modVeh.tuning) {
+                vehicle.setVariable('tuning', modVeh.tuning);
+            }
+            vehicle.setVariable('extra_mods', vehData.extra_mods || []);
+            vehicle.setVariable('engine_data', vehData.engine_data || {});
+            const fuelPercent = vehData.fuel != null ? Math.round(vehData.fuel) : 100;
+            setTimeout(()=>{
+                if (mp.players.exists(player)) {
+                    player.putIntoVehicle(vehicle, 0);
+                    // Explicitly sync fuel to client — fuel:requestSync can race with playerEnterVehicle
+                    player.call('fuel:update', [
+                        fuelPercent,
+                        60
+                    ]);
+                }
+            }, 500);
+            vehicle.setVariable('engine', false);
+            vehicle.setVariable('engineState', false);
+            // Give keys to owner for personal vehicles if they don't have one
+            if (typeof vehicleId !== 'string' || !vehicleId.startsWith('FAC_')) {
+                if (!hasCarKey(player, vehData.plate)) {
+                    InventoryManager.addItem(player, 'carkeys2', 1, {
+                        plate: vehData.plate
+                    });
+                }
+            }
+            player.call('Garage:UpdateVehicleState', [
+                vehicleId,
+                true
+            ]);
+            player.call('Notifications:Show', [
+                'success',
+                'Garaj',
+                'Vehicul spawnat cu succes!'
+            ]);
+        } catch (e) {
+            console.error('Spawn Vehicle Error', e);
+        }
+    }
+    async storeVehicle(player, vehicleId) {
+        try {
+            // Player must be seated in the vehicle they want to park
+            const worldVehicle = player.vehicle;
+            if (!worldVehicle || !mp.vehicles.exists(worldVehicle)) {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Error',
+                    'Trebuie sa fii in vehicul pentru a-l parca!'
+                ]);
+                return;
+            }
+            await this.storeVehicleDirect(player, worldVehicle, vehicleId);
+        } catch (e) {
+            console.error('Store Vehicle Error', e);
+        }
+    }
+    async requestStoreVehicle(player, vehicleId) {
+        try {
+            let vehData = null;
+            const isFaction = typeof vehicleId === 'string' && vehicleId.startsWith('FAC_');
+            if (isFaction) {
+                vehData = await this.getFactionVehicleData(vehicleId);
+            } else {
+                vehData = await OwnedVehicle.findOne({
+                    where: {
+                        id: vehicleId
+                    }
+                });
+            }
+            if (!vehData) return;
+            // OPTIMIZATION: Use direct lookup if possible, or indexed search
+            let targetVehicle = null;
+            const sanitizedPlate = vehData.plate.replace(/\s/g, '');
+            mp.vehicles.forEach((v)=>{
+                if (targetVehicle) return;
+                const plateMatch = v.numberPlate && v.numberPlate.replace(/\s/g, '') === sanitizedPlate;
+                if (plateMatch) {
+                    if (isFaction) {
+                        if (v.getVariable('spawnedByRgscId') === player.rgscId) {
+                            targetVehicle = v;
+                        }
+                    } else {
+                        targetVehicle = v;
+                    }
+                }
+            });
+            if (!targetVehicle) {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Error',
+                    'Vehiculul nu este pe harta.'
+                ]);
+                return;
+            }
+            // Check for 0 fuel level
+            const currentFuel = targetVehicle.getVariable('fuelLevel');
+            if (typeof currentFuel === 'number' && Math.round(currentFuel) <= 0) {
+                player.call('Garage:ShowEmergencyRefuelModal', [
+                    vehicleId,
+                    500,
+                    'park'
+                ]);
+                return;
+            }
+            // Check if player is inside it
+            const worldVehicle = player.vehicle;
+            if (worldVehicle && mp.vehicles.exists(worldVehicle) && worldVehicle.numberPlate.replace(/\s/g, '') === vehData.plate.replace(/\s/g, '')) {
+                // Player is inside it, park it normally, no modal
+                await this.storeVehicleDirect(player, worldVehicle, vehicleId);
+                return;
+            }
+            // Player is NOT inside it. Calculate distance.
+            const dist = player.dist(targetVehicle.position);
+            const cost = calculateRemoteParkCost(dist);
+            // Prompt client modal
+            player.call('Garage:ShowRemoteParkModal', [
+                vehicleId,
+                cost
+            ]);
+        } catch (e) {
+            console.error('Request Store Vehicle Error', e);
+        }
+    }
+    async getFactionVehicleData(vehicleId) {
+        const parts = vehicleId.split('_');
+        const factionId = parseInt(parts[1]);
+        const vehicleIdx = parseInt(parts[2]);
+        const faction = await Faction.findByPk(factionId);
+        if (!faction) return null;
+        const vehicles = faction.vehicles || [];
+        if (vehicleIdx < 0 || vehicleIdx >= vehicles.length) return null;
+        return vehicles[vehicleIdx];
+    }
+    async confirmRemotePark(player, vehicleId) {
+        try {
+            let vehData = null;
+            const isFaction = typeof vehicleId === 'string' && vehicleId.startsWith('FAC_');
+            if (isFaction) {
+                vehData = await this.getFactionVehicleData(vehicleId);
+            } else {
+                vehData = await OwnedVehicle.findOne({
+                    where: {
+                        id: vehicleId
+                    }
+                });
+            }
+            if (!vehData) return;
+            let targetVehicle = null;
+            const sanitizedPlate = vehData.plate.replace(/\s/g, '');
+            mp.vehicles.forEach((v)=>{
+                if (targetVehicle) return;
+                const plateMatch = v.numberPlate && v.numberPlate.replace(/\s/g, '') === sanitizedPlate;
+                if (plateMatch) {
+                    if (isFaction) {
+                        if (v.getVariable('spawnedByRgscId') === player.rgscId) {
+                            targetVehicle = v;
+                        }
+                    } else {
+                        targetVehicle = v;
+                    }
+                }
+            });
+            if (!targetVehicle) {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Eroare',
+                    'Vehiculul a fost deja despawnat sau nu este gasit.'
+                ]);
+                return;
+            }
+            const dist = player.dist(targetVehicle.position);
+            const cost = calculateRemoteParkCost(dist);
+            // Take money
+            const playerData = await Core.GetPlayerData(player);
+            if (!playerData || !playerData.money) return;
+            if (playerData.money.cash >= cost) {
+                playerData.money.cash -= cost;
+            } else if (playerData.money.bank >= cost) {
+                playerData.money.bank -= cost;
+            } else {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Eroare',
+                    `Nu ai suficienti bani (costa $${cost}).`
+                ]);
+                return;
+            }
+            await Core.SavePlayer(player, playerData);
+            await Core.SavePlayerToDatabase(player);
+            // Store it
+            await this.storeVehicleDirect(player, targetVehicle, vehicleId);
+            player.call('Notifications:Show', [
+                'success',
+                'Garaj',
+                `Ai platit $${cost} pentru a parca vehiculul de la distanta.`
+            ]);
+        } catch (e) {
+            console.error('Confirm Remote Park Error', e);
+        }
+    }
+    async confirmEmergencyRefuel(player, vehicleId, action) {
+        try {
+            let vehData = null;
+            if (typeof vehicleId === 'string' && vehicleId.startsWith('FAC_')) {
+                const parts = vehicleId.split('_');
+                const factionId = parseInt(parts[1]);
+                const vehicleIdx = parseInt(parts[2]);
+                const faction = await Faction.findByPk(factionId);
+                if (!faction) return;
+                vehData = faction.vehicles[vehicleIdx];
+            } else {
+                vehData = await OwnedVehicle.findOne({
+                    where: {
+                        id: vehicleId
+                    }
+                });
+            }
+            if (!vehData) return;
+            const cost = 500;
+            // Take money
+            const playerData = await Core.GetPlayerData(player);
+            if (!playerData || !playerData.money) return;
+            if (playerData.money.cash >= cost) {
+                playerData.money.cash -= cost;
+            } else if (playerData.money.bank >= cost) {
+                playerData.money.bank -= cost;
+            } else {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Eroare',
+                    `Nu ai suficienti bani (costa $${cost}).`
+                ]);
+                return;
+            }
+            await Core.SavePlayer(player, playerData);
+            await Core.SavePlayerToDatabase(player);
+            // Update fuel in DB
+            if (typeof vehicleId !== 'string' || !vehicleId.startsWith('FAC_')) {
+                const sanitizedPlate = vehData.plate.replace(/\s/g, '');
+                await OwnedVehicle.update({
+                    fuel: 20
+                }, {
+                    where: {
+                        plate: sanitizedPlate
+                    }
+                });
+                vehData.fuel = 20;
+            } else {
+                // Faction vehicles handle fuel differently usually, but let's update vehData locally for spawning
+                vehData.fuel = 20;
+            }
+            if (action === 'spawn') {
+                await this.spawnVehicleDirect(player, vehicleId, vehData);
+                player.call('Notifications:Show', [
+                    'success',
+                    'Garaj',
+                    `Ai platit $${cost} pentru alimentarea de urgenta si spawnarea vehiculului.`
+                ]);
+            } else {
+                // action === 'park'
+                let targetVehicle = null;
+                mp.vehicles.forEach((v)=>{
+                    if (v.numberPlate && v.numberPlate.replace(/\s/g, '') === vehData.plate.replace(/\s/g, '')) {
+                        targetVehicle = v;
+                    }
+                });
+                if (!targetVehicle) {
+                    player.call('Notifications:Show', [
+                        'error',
+                        'Eroare',
+                        'Vehiculul a fost deja despawnat sau nu este gasit.'
+                    ]);
+                    return;
+                }
+                // Store it
+                await this.storeVehicleDirect(player, targetVehicle, vehicleId, true);
+                player.call('Notifications:Show', [
+                    'success',
+                    'Garaj',
+                    `Ai platit $${cost} pentru alimentarea de urgenta.`
+                ]);
+            }
+        } catch (e) {
+            console.error('Confirm Emergency Refuel Error', e);
+        }
+    }
+    async storeVehicleDirect(player, worldVehicle, vehicleId, skipFuelUpdate = false) {
+        try {
+            const plate = worldVehicle.numberPlate;
+            if (!skipFuelUpdate) {
+                // Save fuel level to DB before destroying
+                const currentFuel = worldVehicle.getVariable('fuelLevel');
+                if (typeof currentFuel === 'number') {
+                    const sanitizedPlate = plate.replace(/\s/g, '');
+                    const isFaction = typeof vehicleId === 'string' && vehicleId.startsWith('FAC_');
+                    if (!isFaction) {
+                        await OwnedVehicle.update({
+                            fuel: Math.round(currentFuel)
+                        }, {
+                            where: {
+                                plate: sanitizedPlate
+                            }
+                        });
+                    }
+                }
+            }
+            // Remove keys for this plate from player's inventory
+            const inventory = InventoryManager.getPlayerInventory(player);
+            if (inventory && inventory.items) {
+                const keyIndex = inventory.items.findIndex((item)=>item && item.name === 'carkeys2' && item.metadata && item.metadata.plate === plate);
+                if (keyIndex !== -1) {
+                    inventory.items[keyIndex] = null;
+                    await InventoryManager.updatePlayerInventory(player, inventory);
+                }
+            }
+            worldVehicle.destroy();
+            player.call('Garage:UpdateVehicleState', [
+                vehicleId,
+                false
+            ]);
+            player.call('Notifications:Show', [
+                'success',
+                'Garaj',
+                'Vehicul parcat cu succes!'
+            ]);
+        } catch (e) {
+            console.error('Store Vehicle Direct Error', e);
+        }
+    }
+    async quickSellVehicle(player, vehicleId) {
+        try {
+            const vehicle = await OwnedVehicle.findOne({
+                where: {
+                    id: Number(vehicleId),
+                    ownerRgscId: player.rgscId
+                }
+            });
+            if (!vehicle) {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Eroare',
+                    'Vehiculul nu a fost gasit!'
+                ]);
+                return;
+            }
+            // Check if vehicle can be sold
+            if (vehicle.canSell === false) {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Eroare',
+                    'Acest vehicul nu poate fi vandut!'
+                ]);
+                return;
+            }
+            // Check if vehicle is currently spawned
+            if (isVehicleSpawned$1(vehicle.plate)) {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Eroare',
+                    'Nu poti vinde un vehicul care este scos din garaj!'
+                ]);
+                return;
+            }
+            const vehPrice = Number(vehicle.vehPrice || 0);
+            const sellPrice = Math.floor(vehPrice * Config.Tax.quickSellRate);
+            // Add money to player
+            const playerData = await Core.GetPlayerData(player);
+            if (!playerData) {
+                player.call('Notifications:Show', [
+                    'error',
+                    'Eroare',
+                    'Nu s-au putut incarca datele jucatorului!'
+                ]);
+                return;
+            }
+            if (!playerData.money) playerData.money = {
+                cash: 0,
+                bank: 0
+            };
+            playerData.money.bank += sellPrice;
+            await Core.SavePlayer(player, playerData);
+            await Core.SavePlayerToDatabase(player);
+            // Delete vehicle
+            await vehicle.destroy();
+            player.call('Garage:RefreshAfterPurchase');
+            player.call('Notifications:Show', [
+                'success',
+                'Vanzare Rapida',
+                `Ai vandut ${vehicle.name} pentru $${sellPrice.toLocaleString()}!`
+            ]);
+            console.log(`[GARAGE] Player ${player.name} quick-sold vehicle ${vehicle.name} (${vehicle.plate}) for $${sellPrice}`);
+        } catch (e) {
+            console.error('Quick Sell Error', e);
+            player.call('Notifications:Show', [
+                'error',
+                'Eroare',
+                'A aparut o eroare la vanzare!'
+            ]);
+        }
+    }
+    constructor(){
+        this.garages = [];
+        mp.events.addProc('Garage:GetGarages', ()=>this.getGarages());
+        // Admin Events
+        mp.events.add('GarageAdmin:OpenMenu', (player)=>{
+            player.call('GarageAdmin:Open', [
+                JSON.stringify(this.garages)
+            ]);
+        });
+        mp.events.add('GarageAdmin:SaveGarage', (player, garageJson)=>this.saveGarage(player, garageJson));
+        mp.events.add('GarageAdmin:DeleteGarage', (player, id)=>this.deleteGarage(player, id));
+        mp.events.add('GarageAdmin:RequestPos', (player, field)=>this.sendPlayerPos(player, field));
+        // Garage Interaction Events
+        mp.events.add('Garage:SpawnVehicle', (player, vehicleId)=>this.spawnVehicle(player, vehicleId));
+        mp.events.add('Garage:StoreVehicle', (player, vehicleId)=>this.storeVehicle(player, vehicleId));
+        mp.events.add('Garage:RequestStoreVehicle', (player, vehicleId)=>this.requestStoreVehicle(player, vehicleId));
+        mp.events.add('Garage:ConfirmRemotePark', (player, vehicleId)=>this.confirmRemotePark(player, vehicleId));
+        mp.events.add('Garage:ConfirmEmergencyRefuel', (player, vehicleId, action)=>this.confirmEmergencyRefuel(player, vehicleId, action));
+        mp.events.add('Garage:ToggleFavorite', (player, vehicleId)=>this.toggleFavorite(player, vehicleId));
+        mp.events.add('Garage:Enter', (player, garageId)=>this.enterGarage(player, garageId));
+        mp.events.add('Garage:Refresh', (player, garageId)=>this.refreshGarage(player, garageId));
+        mp.events.add('Garage:QuickSell', (player, vehicleId)=>this.quickSellVehicle(player, vehicleId));
+        this.loadGarages();
+    }
+}
+new GarageManager();
+
+const toRankId = (rank)=>{
+    const rawRank = typeof rank === 'object' && rank !== null ? rank.id : rank;
+    const numericRank = Number(rawRank);
+    return Number.isFinite(numericRank) ? numericRank : null;
+};
+const findRankById = (ranks, rankId)=>{
+    if (rankId === null) return null;
+    return ranks.find((r)=>Number(r?.id) === rankId) || null;
+};
+const getLowestRank = (ranks)=>{
+    if (!Array.isArray(ranks) || ranks.length === 0) return null;
+    const numericRanks = ranks.filter((r)=>Number.isFinite(Number(r?.id)));
+    if (numericRanks.length === 0) {
+        return ranks[0] || null;
+    }
+    return numericRanks.reduce((lowest, current)=>{
+        return Number(current.id) < Number(lowest.id) ? current : lowest;
+    });
+};
+const resolveMemberRank = (member, ranks)=>{
+    const rankId = toRankId(member?.rank);
+    const rank = findRankById(ranks, rankId);
+    const isBossFromMemberObj = typeof member?.rank === 'object' && member?.rank !== null ? Boolean(member.rank.isBoss || member.rank.isLeader) : false;
+    const isBoss = Boolean(rank?.isBoss || rank?.isLeader || isBossFromMemberObj);
+    return {
+        rankId: rankId ?? 0,
+        rank,
+        isBoss
+    };
+};
+const buildMenuMember = (member, ranks)=>{
+    const memberRankId = toRankId(member?.rank);
+    const rank = findRankById(ranks, memberRankId);
+    return {
+        ...member,
+        rankId: memberRankId ?? 0,
+        rank,
+        rankName: rank?.label || rank?.name || 'Unknown'
+    };
+};
+const buildFactionMenuPayload = (faction, member, playerData)=>{
+    const ranks = faction.ranks || [];
+    const { rankId, rank, isBoss } = resolveMemberRank(member, ranks);
+    const myRank = rank || (typeof member?.rank === 'object' ? member.rank : {
+        id: rankId,
+        name: 'Unknown'
+    });
+    const members = (faction.members || []).map((m)=>buildMenuMember(m, ranks));
+    return {
+        id: faction.id,
+        name: faction.name,
+        money: faction.money || 0,
+        members,
+        ranks,
+        vehicles: faction.vehicles || [],
+        isBoss,
+        myRank,
+        myId: playerData.id,
+        factionType: faction.factionType,
+        logs: faction.logs || []
+    };
+};
+const refreshFactionMenuForPlayer = async (player, factionId)=>{
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return false;
+    let faction = null;
+    let memberData = null;
+    if (Number.isFinite(factionId)) {
+        faction = await Faction.findByPk(factionId);
+        const members = faction?.members || [];
+        memberData = members.find((m)=>m.id === playerData.id) || null;
+    } else {
+        const factions = await Faction.findAll();
+        for (const fac of factions){
+            const members = fac.members || [];
+            const found = members.find((m)=>m.id === playerData.id);
+            if (found) {
+                faction = fac;
+                memberData = found;
+                break;
+            }
+        }
+    }
+    if (!faction || !memberData) return false;
+    const payload = buildFactionMenuPayload(faction, memberData, playerData);
+    player.call('Faction:Client:OpenMenu', [
+        JSON.stringify(payload)
+    ]);
+    return true;
+};
+// Helper function to check if a player is member of a faction
+async function isMemberOfFaction(factionName, playerId) {
+    try {
+        const faction = await Faction.findOne({
+            where: {
+                name: factionName
+            }
+        });
+        if (!faction) {
+            return {
+                isMember: false,
+                isBoss: false
+            };
+        }
+        const members = faction.members || [];
+        const ranks = faction.ranks || [];
+        const member = members.find((m)=>m.id === playerId);
+        if (!member) {
+            return {
+                isMember: false,
+                isBoss: false
+            };
+        }
+        // Resolve rank; if missing/invalid assign the lowest rank automatically.
+        const memberRankId = toRankId(member.rank);
+        let rank = findRankById(ranks, memberRankId);
+        if (!rank) {
+            const fallbackRank = getLowestRank(ranks);
+            if (fallbackRank) {
+                member.rank = Number(fallbackRank.id);
+                rank = fallbackRank;
+                faction.changed('members', true);
+                await faction.update({
+                    members
+                });
+            }
+        }
+        const isBoss = rank?.isBoss || rank?.isLeader || member.rank?.isBoss || member.rank?.isLeader || false;
+        return {
+            isMember: true,
+            isBoss,
+            faction,
+            memberData: member
+        };
+    } catch (e) {
+        console.error('[FACTION] Error checking membership:', e);
+        return {
+            isMember: false,
+            isBoss: false
+        };
+    }
+}
+async function isMemberOfFactionId(factionId, playerId) {
+    const faction = await Faction.findByPk(factionId);
+    if (!faction) return false;
+    const members = faction.members || [];
+    const member = members.find((m)=>m.id === playerId);
+    return !!member;
+}
+// Get faction ranks by faction name
+async function getRanks(factionName) {
+    try {
+        console.log('[FACTION] getRanks - getting ranks for:', factionName);
+        const faction = await Faction.findOne({
+            where: {
+                name: factionName
+            }
+        });
+        if (!faction) {
+            console.log('[FACTION] getRanks - faction not found');
+            return [];
+        }
+        const ranks = faction.ranks || [];
+        console.log('[FACTION] getRanks - found', ranks.length, 'ranks');
+        return ranks;
+    } catch (e) {
+        console.error('[FACTION] Error getting ranks:', e);
+        return [];
+    }
+}
+// Get faction members with full info
+async function getMembers(factionName) {
+    try {
+        // If there are no players cached, avoid hitting the DB at all
+        // to prevent unnecessary work / background spam.
+        if (Players.size === 0) {
+            return [];
+        }
+        const faction = await Faction.findOne({
+            where: {
+                name: factionName
+            }
+        });
+        if (!faction) {
+            return [];
+        }
+        const members = faction.members || [];
+        const ranks = faction.ranks || [];
+        const lowestRank = getLowestRank(ranks);
+        let shouldPersistMemberRanks = false;
+        // OPTIMIZATION: Create a map of online players by ID for O(1) lookup
+        const onlinePlayersById = new Map();
+        Players.forEach((p)=>onlinePlayersById.set(p.id, p));
+        // Enrich members with rank info and online status
+        const enrichedMembers = members.map((member)=>{
+            const memberRankId = toRankId(member.rank);
+            let rank = findRankById(ranks, memberRankId);
+            if (!rank && lowestRank) {
+                member.rank = Number(lowestRank.id);
+                rank = lowestRank;
+                shouldPersistMemberRanks = true;
+            }
+            const onlinePlayer = onlinePlayersById.get(member.id);
+            return {
+                id: member.id,
+                name: member.name,
+                rank: rank?.id || member.rank || 0,
+                rankName: rank?.label || rank?.name || 'Unknown',
+                isBoss: rank?.isBoss || false,
+                status: member.status || 'OFF_DUTY',
+                isOnline: !!onlinePlayer,
+                callSign: member.callSign || 'N/A',
+                badge: member.badge || 'N/A',
+                arrests: member.arrests || 0,
+                fines: member.fines || 0,
+                hours: member.hours || 0,
+                certifications: member.certifications || [],
+                recentReports: member.recentReports || [],
+                disciplinary: member.disciplinary || [],
+                bossNotes: member.bossNotes || ''
+            };
+        });
+        if (shouldPersistMemberRanks) {
+            faction.changed('members', true);
+            await faction.update({
+                members
+            });
+        }
+        return enrichedMembers;
+    } catch (e) {
+        console.error('[FACTION] Error getting members:', e);
+        return [];
+    }
+}
+const FactionManager = {
+    getAllFactions: async ()=>{
+        // Force reload from database to avoid cache issues
+        const factions = await Faction.findAll();
+        // Reload each faction to get fresh data
+        await Promise.all(factions.map((f)=>f.reload()));
+        return factions;
+    },
+    createFaction: async (name)=>{
+        try {
+            const faction = await Faction.create({
+                name,
+                ranks: [
+                    {
+                        id: 1,
+                        name: 'Leader',
+                        label: 'Leader',
+                        isBoss: true
+                    },
+                    {
+                        id: 0,
+                        name: 'Recruit',
+                        label: 'Recruit',
+                        isBoss: false
+                    }
+                ],
+                members: [],
+                garages: [],
+                vehicles: [],
+                hq_pos: null,
+                blip: 1,
+                blipColor: 1,
+                blipScale: 1.0,
+                factionType: 'legala',
+                zone: null,
+                doorAccess: [],
+                logs: []
+            });
+            return faction;
+        } catch (e) {
+            console.error('[FACTION] Error creating faction:', e);
+            return null;
+        }
+    },
+    deleteFaction: async (id)=>{
+        try {
+            await Faction.destroy({
+                where: {
+                    id
+                }
+            });
+            return true;
+        } catch (e) {
+            console.error('[FACTION] Error deleting faction:', e);
+            return false;
+        }
+    },
+    updateFaction: async (id, data)=>{
+        try {
+            const faction = await Faction.findByPk(id);
+            if (!faction) return false;
+            const oldName = faction.get('name');
+            await faction.update(data);
+            const newName = faction.get('name');
+            // 1. Handle Faction Name Change regarding Doors
+            if (oldName !== newName) {
+                await Doors.update({
+                    factionOrJob: newName
+                }, {
+                    where: {
+                        factionOrJob: oldName
+                    }
+                });
+            }
+            // 2. Handle Door Access Updates
+            if (data.doorAccess && Array.isArray(data.doorAccess)) {
+                const doorIds = data.doorAccess;
+                // Claim new doors
+                if (doorIds.length > 0) {
+                    await Doors.update({
+                        factionOrJob: newName
+                    }, {
+                        where: {
+                            id: {
+                                [sequelize$1.Op.in]: doorIds
+                            }
+                        }
+                    });
+                }
+                // Release removed doors (owned by this faction but not in the new list)
+                await Doors.update({
+                    factionOrJob: null
+                }, {
+                    where: {
+                        factionOrJob: newName,
+                        id: {
+                            [sequelize$1.Op.notIn]: doorIds
+                        }
+                    }
+                });
+            }
+            return true;
+        } catch (e) {
+            console.error('[FACTION] Error updating faction:', e);
+            return false;
+        }
+    },
+    addMember: async (factionId, playerId, name, rank)=>{
+        try {
+            console.log(`[FACTION] FactionManager.addMember: factionId=${factionId}, playerId=${playerId}, name=${name}`);
+            const faction = await Faction.findByPk(factionId);
+            if (!faction) {
+                console.log(`[FACTION] Faction ${factionId} not found`);
+                return false;
+            }
+            const members = faction.members || [];
+            console.log(`[FACTION] Current members count: ${members.length}`);
+            if (members.find((m)=>m.id === playerId)) {
+                console.log(`[FACTION] Player ${playerId} already in faction`);
+                return false;
+            }
+            // Ensure rank is stored as numeric ID only
+            const rankId = typeof rank === 'object' && rank !== null ? rank.id : rank;
+            members.push({
+                id: playerId,
+                name,
+                rank: rankId
+            });
+            console.log(`[FACTION] Pushing new member with rank ID: ${rankId}, new count: ${members.length}`);
+            // CRITICAL: Mark the field as changed so Sequelize saves JSONB arrays
+            faction.changed('members', true);
+            await faction.update({
+                members
+            });
+            console.log(`[FACTION] Database updated successfully`);
+            // Verify the update
+            await faction.reload();
+            const updatedMembers = faction.members || [];
+            console.log(`[FACTION] Verification: members count after reload: ${updatedMembers.length}`);
+            return true;
+        } catch (e) {
+            console.error('[FACTION] Error adding member:', e);
+            return false;
+        }
+    },
+    removeMember: async (factionId, playerId)=>{
+        try {
+            const faction = await Faction.findByPk(factionId);
+            if (!faction) return false;
+            let members = faction.members || [];
+            members = members.filter((m)=>m.id !== playerId);
+            // Mark as changed for JSONB
+            faction.changed('members', true);
+            await faction.update({
+                members
+            });
+            return true;
+        } catch (e) {
+            console.error('[FACTION] Error removing member:', e);
+            return false;
+        }
+    },
+    updateMemberRank: async (factionId, playerId, rank)=>{
+        try {
+            const faction = await Faction.findByPk(factionId);
+            if (!faction) return false;
+            const normalizedRankId = toRankId(rank);
+            if (normalizedRankId === null) return false;
+            const ranks = faction.ranks || [];
+            const rankExists = findRankById(ranks, normalizedRankId);
+            if (!rankExists) return false;
+            const members = faction.members || [];
+            const member = members.find((m)=>m.id === playerId);
+            if (!member) return false;
+            member.rank = normalizedRankId;
+            // Mark as changed for JSONB
+            faction.changed('members', true);
+            await faction.update({
+                members
+            });
+            return true;
+        } catch (e) {
+            console.error('[FACTION] Error updating member rank:', e);
+            return false;
+        }
+    },
+    addLog: async (factionId, text)=>{
+        try {
+            const faction = await Faction.findByPk(factionId);
+            if (!faction) return;
+            const logs = faction.logs || [];
+            logs.unshift({
+                time: Date.now(),
+                text
+            });
+            // Limit to 50 logs
+            if (logs.length > 50) logs.pop();
+            // Mark JSONB changed
+            faction.changed('logs', true);
+            await faction.update({
+                logs
+            });
+        } catch (e) {
+            console.error('[FACTION] Error adding log:', e);
+        }
+    }
+};
+// Remote Procedures for Admin Tablet
+mp.events.addProc('faction:getAll', async ()=>{
+    const factions = await FactionManager.getAllFactions();
+    return JSON.stringify(factions);
+});
+mp.events.addProc('faction:create', async (player, name)=>{
+    console.log(`[FACTION] Received create request from ${player.name} for: ${name}`);
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData || playerData.admin < 4) {
+        console.log(`[FACTION] Request denied: Insufficient permissions (Admin: ${playerData?.admin})`);
+        return false;
+    }
+    const faction = await FactionManager.createFaction(name);
+    console.log(`[FACTION] Creation result: ${!!faction}`);
+    return !!faction;
+});
+mp.events.addProc('faction:delete', async (player, id)=>{
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData || playerData.admin < 4) return false;
+    return await FactionManager.deleteFaction(id);
+});
+mp.events.addProc('faction:update', async (player, id, dataJson)=>{
+    console.log(`[FACTION] Received update request from ${player.name} for ID: ${id}`);
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData || playerData.admin < 4) return false;
+    try {
+        const data = JSON.parse(dataJson);
+        return await FactionManager.updateFaction(id, data);
+    } catch (e) {
+        console.error(`[FACTION] Update failed:`, e);
+        return false;
+    }
+});
+mp.events.addProc('faction:addMember', async (player, factionId, targetId, rankJson)=>{
+    console.log(`[FACTION] AddMember called: factionId=${factionId}, targetId=${targetId}`);
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData || playerData.admin < 4) {
+        console.log(`[FACTION] AddMember failed: Permission denied (admin=${playerData?.admin})`);
+        return false;
+    }
+    // Resolve target player
+    const target = Core.GetPlayerById(targetId);
+    if (!target) {
+        console.log(`[FACTION] AddMember failed: Target ID ${targetId} not found.`);
+        return false;
+    }
+    const targetData = await Core.GetPlayerData(target);
+    if (!targetData) {
+        console.log(`[FACTION] AddMember failed: Could not retrieve data for target ID ${targetId}.`);
+        return false;
+    }
+    console.log(`[FACTION] Resolved target: id=${targetData.id}, username=${targetData.name}`);
+    try {
+        const rank = JSON.parse(rankJson);
+        // Use the resolved name and ID from targetData
+        const result = await FactionManager.addMember(factionId, targetData.id, targetData.name, rank);
+        console.log(`[FACTION] AddMember result: ${result}`);
+        return result;
+    } catch (e) {
+        console.error('[FACTION] AddMember error:', e);
+        return false;
+    }
+});
+mp.events.addProc('faction:removeMember', async (player, factionId, targetId)=>{
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData || playerData.admin < 4) return false;
+    return await FactionManager.removeMember(factionId, targetId);
+});
+mp.events.addProc('faction:updateRank', async (player, factionId, targetId, rankJson)=>{
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData || playerData.admin < 4) return false;
+    try {
+        const rank = JSON.parse(rankJson);
+        return await FactionManager.updateMemberRank(factionId, targetId, rank);
+    } catch (e) {
+        return false;
+    }
+});
+mp.events.add('faction:openChest', async (player, factionId, chestId)=>{
+    console.log(`[FACTION] openChest request: Player=${player.name} (${player.rgscId}), FactionID=${factionId}, ChestID=${chestId}`);
+    // 1. Get Faction
+    const faction = await Faction.findByPk(factionId);
+    if (!faction) return;
+    // 2. Validate Player Membership and Rank
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return;
+    const members = faction.members || [];
+    const member = members.find((m)=>m.id === playerData.id);
+    if (!member) {
+        console.log(`[FACTION] Member check failed for ${player.name}`);
+        player.outputChatBox("!{original}You are not a member of this faction.");
+        return;
+    }
+    const ranks = faction.ranks || [];
+    const { rankId: playerRankId, isBoss } = resolveMemberRank(member, ranks);
+    // 3. Find Chest
+    const chests = faction.chests || [];
+    const chest = chests.find((c)=>c.id === chestId);
+    if (!chest) {
+        console.log(`[FACTION] Chest ${chestId} not found in faction ${factionId}`);
+        player.outputChatBox("Chest not found.");
+        return;
+    }
+    // 4. Distance Check
+    if (chest.position) {
+        const dist = player.dist(new mp.Vector3(chest.position.x, chest.position.y, chest.position.z));
+        if (dist > 5.0) return;
+    }
+    // 5. Rank Permission Check
+    const rankPut = chest.rankPut || 0;
+    const rankTake = chest.rankTake || 0;
+    const allowPut = chest.allowPut !== false;
+    const allowTake = chest.allowTake !== false;
+    // Boss bypass
+    const canPut = isBoss || allowPut && playerRankId >= rankPut;
+    const canTake = isBoss || allowTake && playerRankId >= rankTake;
+    console.log(`[FACTION] Permissions: Put=${canPut} (Allow:${allowPut}, Rank:${rankPut}), Take=${canTake} (Allow:${allowTake}, Rank:${rankTake}) [IsBoss: ${isBoss}, Rank: ${playerRankId}]`);
+    if (!canPut && !canTake) {
+        console.log(`[FACTION] Permission denied. Rank: ${playerRankId}, Put: ${rankPut}, Take: ${rankTake}`);
+        player.outputChatBox("!{original}You do not have permission to access this chest.");
+        return;
+    }
+    // 6. Infinite vs Storage
+    if (chest.isInfinite) {
+        const tempId = `FAC_INF_${factionId}_${chestId}_${player.rgscId}`; // Unique per player
+        const rawItems = chest.items || [];
+        // Map price into metadata so Inventory logic sees it
+        const items = rawItems.map((i)=>({
+                name: i.name,
+                quantity: i.quantity,
+                metadata: {
+                    price: i.price
+                }
+            }));
+        // Reset/Create chest content
+        await InventoryManager.createChestWithItems(tempId, 'temporary', items);
+        console.log(`[FACTION] Calling Inventory:OpenChest for Temp ID: ${tempId}`);
+        // User requested Server -> Client -> Server flow
+        player.call('Faction:Client:OpenChest', [
+            tempId,
+            'temporary',
+            canPut,
+            canTake,
+            true
+        ]);
+    } else {
+        const permId = `FAC_${factionId}_${chestId}`;
+        // Ensure it exists? loadChest logic handles creation if not found.
+        console.log(`[FACTION] Calling Inventory:OpenChest for Permanent ID: ${permId}`);
+        player.call('Faction:Client:OpenChest', [
+            permId,
+            'permanent',
+            canPut,
+            canTake,
+            true
+        ]);
+    }
+});
+// --- Faction Boss Menu Handlers ---
+Chat.RegisterCommand('fmenu', async (player)=>{
+    const opened = await refreshFactionMenuForPlayer(player);
+    if (!opened) {
+        Chat.SendMessageToPlayer(player, "You are not in a faction.", 'error');
+        return;
+    }
+}, 0);
+mp.events.addProc('Faction:UpdateVehicleRank', async (player, factionId, vehicleId, minRank)=>{
+    // Note: vehicleId here refers to the index in the vehicles array or a unique ID if present?
+    // Usually vehicles in JSONB might not have IDs. Using index is risky if array changes.
+    // Assuming user UI sends current index or we have an ID.
+    // Let's assume vehicles have an 'id' or we use index.
+    // If user says "certain vehicles", implies identification.
+    // Let's rely on an ID field in the vehicle object, or iterate to find match by plate/etc?
+    // Factions.ts says vehicles is JSONB default [].
+    // Let's look at `index.ts` to see how vehicles are managed?
+    // Usually via `garagemanager`? Step 874 line 103 calls `GarageAdmin:OpenMenu`.
+    // I will assume we try to match by a unique property if possible, or index if passed.
+    // Let's accept 'vehicleIdx' for now as simple solution, assuming array consistency.
+    // UI should pass index.
+    const playerData = Players.get(parseInt(player.rgscId));
+    const faction = await Faction.findByPk(factionId);
+    if (!faction || !playerData) return false;
+    const members = faction.members || [];
+    const me = members.find((m)=>m.id === playerData.id);
+    if (!me) return false;
+    const ranks = faction.ranks || [];
+    const { isBoss } = resolveMemberRank(me, ranks);
+    if (!isBoss) return false;
+    const vehicles = faction.vehicles || [];
+    if (vehicleId < 0 || vehicleId >= vehicles.length) return false;
+    // Update
+    vehicles[vehicleId].minRank = minRank;
+    // Save
+    await faction.update({
+        vehicles
+    });
+    FactionManager.addLog(factionId, `Leader ${playerData.name} updated vehicle ${vehicles[vehicleId].model} (index ${vehicleId}) minimum rank to ${minRank}.`);
+    await refreshFactionMenuForPlayer(player, factionId);
+    return true;
+});
+mp.events.addProc('Faction:WithdrawMoney', async (player, factionId, amount)=>{
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return false;
+    const faction = await Faction.findByPk(factionId);
+    if (!faction) return false;
+    // Check membership & rank
+    const members = faction.members || [];
+    const member = members.find((m)=>m.id === playerData.id);
+    if (!member || !member.rank?.isBoss) return false; // Only boss can withdraw
+    const currentMoney = faction.money || 0;
+    if (currentMoney < amount) return false;
+    // Update Faction
+    await faction.update({
+        money: currentMoney - amount
+    });
+    // Give money to player
+    if (player.data) {
+        player.data.money += amount;
+        player.call('updateMoney', [
+            player.data.money
+        ]);
+    }
+    await refreshFactionMenuForPlayer(player, factionId);
+    return true;
+});
+mp.events.addProc('Faction:DepositMoney', async (player, factionId, amount)=>{
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return false;
+    // Check player money
+    if (player.data.money < amount) return false;
+    const faction = await Faction.findByPk(factionId);
+    if (!faction) return false;
+    // Check membership
+    const members = faction.members || [];
+    const member = members.find((m)=>m.id === playerData.id);
+    if (!member) return false;
+    // Take money
+    player.data.money -= amount;
+    player.call('updateMoney', [
+        player.data.money
+    ]);
+    // Update Faction
+    const currentMoney = faction.money || 0;
+    await faction.update({
+        money: currentMoney + amount
+    });
+    await refreshFactionMenuForPlayer(player, factionId);
+    return true;
+});
+mp.events.addProc('Faction:Leader:KickMember', async (player, factionId, targetId)=>{
+    console.log(`[FACTION] KickMember: Player=${player.name}, Fac=${factionId}, Target=${targetId}`);
+    const playerData = Players.get(parseInt(player.rgscId));
+    const faction = await Faction.findByPk(factionId);
+    if (!faction || !playerData) return false;
+    const members = faction.members || [];
+    const me = members.find((m)=>m.id === playerData.id);
+    // Only Boss can kick
+    if (!me) return false;
+    const ranks = faction.ranks || [];
+    const { isBoss } = resolveMemberRank(me, ranks);
+    if (!isBoss) return false;
+    // Cannot kick self (optional check, but safer)
+    if (targetId === playerData.id) return false;
+    const result = await FactionManager.removeMember(factionId, targetId);
+    if (result) {
+        // Find member name for log?
+        // We have 'members' array before removal.
+        const kickedMember = members.find((m)=>m.id === targetId);
+        if (kickedMember) FactionManager.addLog(factionId, `Leader ${playerData.name} kicked ${kickedMember.name}.`);
+        await refreshFactionMenuForPlayer(player, factionId);
+    }
+    // Notify target if online?
+    // Optional: Find target player and notify them
+    return result;
+});
+mp.events.addProc('Faction:Leader:SetRank', async (player, factionId, targetId, rankId)=>{
+    console.log(`[FACTION] SetRank: Player=${player.name}, Fac=${factionId}, Target=${targetId}, RankId=${rankId}`);
+    const playerData = Players.get(parseInt(player.rgscId));
+    const faction = await Faction.findByPk(factionId);
+    if (!faction || !playerData) return false;
+    const members = faction.members || [];
+    const me = members.find((m)=>m.id === playerData.id);
+    const targetMember = members.find((m)=>m.id === targetId);
+    if (!me) return false;
+    if (!targetMember) return false;
+    if (targetId === playerData.id) return false;
+    const meRanks = faction.ranks || [];
+    const { isBoss } = resolveMemberRank(me, meRanks);
+    if (!isBoss) return false;
+    const normalizedRankId = toRankId(rankId);
+    if (normalizedRankId === null) return false;
+    // Find rank object to validate it exists
+    const ranks = faction.ranks || [];
+    const newRank = findRankById(ranks, normalizedRankId);
+    if (!newRank) return false;
+    const orderedRanks = [
+        ...ranks
+    ].filter((r)=>Number.isFinite(Number(r?.id))).sort((a, b)=>Number(a.id) - Number(b.id));
+    const currentTargetRankId = toRankId(targetMember.rank);
+    if (currentTargetRankId === null) return false;
+    const currentIdx = orderedRanks.findIndex((r)=>Number(r.id) === currentTargetRankId);
+    const nextIdx = orderedRanks.findIndex((r)=>Number(r.id) === normalizedRankId);
+    if (currentIdx === -1 || nextIdx === -1) return false;
+    // Guards for fmenu promote/demote: only adjacent steps, no promotion into leader/boss rank.
+    if (Math.abs(nextIdx - currentIdx) !== 1) return false;
+    if (nextIdx > currentIdx && Boolean(newRank.isBoss || newRank.isLeader)) return false;
+    // Pass only the numeric ID, not the full object
+    const result = await FactionManager.updateMemberRank(factionId, targetId, normalizedRankId);
+    if (result) {
+        if (targetMember) FactionManager.addLog(factionId, `Leader ${playerData.name} set rank of ${targetMember.name} to ${newRank.name}.`);
+        await refreshFactionMenuForPlayer(player, factionId);
+    }
+    return result;
+});
+mp.events.addProc('Faction:Leader:Invite', async (player, factionId, targetSource)=>{
+    // 1. Validate Boss
+    const leaderData = Players.get(parseInt(player.rgscId));
+    const faction = await Faction.findByPk(factionId);
+    if (!faction || !leaderData) return false;
+    const members = faction.members || [];
+    const me = members.find((m)=>m.id === leaderData.id);
+    if (!me) return false;
+    const ranks = faction.ranks || [];
+    const { isBoss } = resolveMemberRank(me, ranks);
+    if (!isBoss) return false;
+    // 2. Find Target (accept both server remoteId and DB character id)
+    const targetNumeric = Number(targetSource);
+    if (!Number.isInteger(targetNumeric) || targetNumeric <= 0) {
+        return "Target ID invalid";
+    }
+    let targetPlayer = null;
+    const byRemoteId = mp.players.at(targetNumeric);
+    if (byRemoteId && mp.players.exists(byRemoteId)) {
+        targetPlayer = byRemoteId;
+    } else {
+        const byDbId = Core.GetPlayerById(targetNumeric);
+        if (byDbId && mp.players.exists(byDbId)) {
+            targetPlayer = byDbId;
+        }
+    }
+    if (!targetPlayer) return "Player not found";
+    const targetData = Players.get(parseInt(targetPlayer.rgscId));
+    if (!targetData) return "Player data not found";
+    // 3. Add Member (Rank 0) - pass only the numeric ID
+    // Reuse FactionManager.addMember logic - pass only ID
+    const success = await FactionManager.addMember(factionId, targetData.id, targetData.name, 0);
+    if (success) {
+        targetPlayer.outputChatBox(`!{green}You have been invited to ${faction.name}!`);
+        FactionManager.addLog(factionId, `Leader ${leaderData.name} invited ${targetData.name}.`);
+        await refreshFactionMenuForPlayer(player, factionId);
+        return true;
+    }
+    return "Failed to add member (already in faction?)";
+});
+mp.events.add('faction:enterGarage', async (player, factionId, garageIndex)=>{
+    try {
+        const faction = await Faction.findByPk(factionId);
+        if (!faction) return;
+        const playerData = Players.get(parseInt(player.rgscId));
+        if (!playerData) return;
+        const members = faction.members || [];
+        const member = members.find((m)=>m.id === playerData.id);
+        if (!member) {
+            player.outputChatBox("!{red}You are not a member of this faction.");
+            return;
+        }
+        const garages = faction.garages || [];
+        const garage = garages[garageIndex];
+        const garageType = garage?.type || 'land';
+        const playerRankId = member.rank ? typeof member.rank === 'object' ? member.rank.id : member.rank : 0;
+        const factionVehicles = faction.vehicles || [];
+        const factionRanks = faction.ranks || [];
+        const myRankData = factionRanks.find((r)=>r.id === playerRankId);
+        const isBoss = myRankData?.isBoss || myRankData?.isLeader || false;
+        console.log(`[FACTION] Garage Enter: Faction=${factionId}, Vehicles Count=${factionVehicles.length}, GarageType=${garageType}, PlayerRank=${playerRankId}, IsBoss=${isBoss}`);
+        // Map to UI format
+        const uiVehicles = factionVehicles.map((v, index)=>{
+            const uiV = {
+                id: `FAC_${factionId}_${index}`,
+                model: v.model,
+                name: v.name || v.model,
+                type: v.type || 'car',
+                plate: v.plate,
+                parked: true,
+                spawned: isVehicleSpawned$1(v.plate, player.rgscId),
+                requiredRank: v.requiredrank || v.requiredRank || v.minRank || 0
+            };
+            return uiV;
+        }).filter((v)=>{
+            // Filter by Garage Type
+            const garageTypeNorm = garageType === 'land' || !garageType ? 'car' : garageType;
+            const vehTypeNorm = v.type === 'land' || !v.type ? 'car' : v.type;
+            const matchedType = vehTypeNorm === garageTypeNorm;
+            // Filter by Rank
+            const matchedRank = isBoss || playerRankId >= v.requiredRank;
+            console.log(`[FACTION] Vehicle Filter: Model=${v.model}, VehType=${v.type}, GarageType=${garageType}, MatchType=${matchedType}, ReqRank=${v.requiredRank}, PlayerRank=${playerRankId}, MatchRank=${matchedRank}`);
+            return matchedType && matchedRank;
+        });
+        player.call('Garage:Open', [
+            JSON.stringify(uiVehicles)
+        ]);
+    } catch (e) {
+        console.error('[FACTION] Error entering garage:', e);
+    }
+});
+
+const POLITIA_ROMANA_ALIASES = [
+    'POLITIA ROMANA',
+    'Politia Romana',
+    'Politia Română'
+];
+const InventoryOpenCache = new Map();
+const isPlayerInPolitiaRomana = async (player)=>{
+    const playerData = await Core.GetPlayerData(player);
+    const playerId = Number(playerData?.id ?? player.getVariable('dbid') ?? 0);
+    if (!Number.isInteger(playerId) || playerId <= 0) {
+        return false;
+    }
+    for (const factionName of POLITIA_ROMANA_ALIASES){
+        const result = await isMemberOfFaction(factionName, playerId);
+        if (result?.isMember) {
+            return true;
+        }
+    }
+    return false;
+};
 mp.events.addProc('Inventory:GetInventory', async (player, containerType, containerId)=>{
     try {
+        const cacheKey = `${String(containerType || '')}:${String(containerId || '')}`;
+        const now = Date.now();
+        const cached = InventoryOpenCache.get(player.id);
+        if (cached && cached.key === cacheKey && cached.expiresAt > now) {
+            return cached.value;
+        }
         console.log(`[SERVER INVENTORY] GetInventory called for ${player.name} (type: ${containerType}, id: ${containerId})`);
         const inventory = await InventoryManager.loadPlayerInventory(player);
         if (!inventory) {
@@ -3200,10 +5574,17 @@ mp.events.addProc('Inventory:GetInventory', async (player, containerType, contai
                 }
             }
         }
-        return JSON.stringify({
+        const payload = JSON.stringify({
             player: enrichedInventory,
             secondary: secondaryInventory
         });
+        // Tiny TTL absorbs open/close spam without keeping stale state for long.
+        InventoryOpenCache.set(player.id, {
+            key: cacheKey,
+            value: payload,
+            expiresAt: now + 350
+        });
+        return payload;
     } catch (e) {
         console.error(`[SERVER INVENTORY] Error in GetInventory:`, e);
         return JSON.stringify({
@@ -3211,9 +5592,22 @@ mp.events.addProc('Inventory:GetInventory', async (player, containerType, contai
         });
     }
 });
+mp.events.addProc('inventory:isPoliceOfficer', async (player)=>{
+    try {
+        const isPolice = await isPlayerInPolitiaRomana(player);
+        return JSON.stringify({
+            isPolice
+        });
+    } catch (e) {
+        console.error('[SERVER INVENTORY] inventory:isPoliceOfficer failed:', e);
+        return JSON.stringify({
+            isPolice: false
+        });
+    }
+});
 mp.events.add('Inventory:UseItem', async (player, itemId)=>{
     const item = await InventoryManager.getItem(player, itemId);
-    if (!item || !item.usable) return;
+    if (!item) return;
     // Call registered use callback
     const used = await InventoryManager.useItem(player, item);
     if (used) {
@@ -3341,6 +5735,16 @@ mp.events.add('Inventory:DropItem', async (player, itemId, quantity)=>{
         console.log(`[SERVER] Inventory:DropItem - Item not found: ${itemId}`);
         return;
     }
+    const NON_DROPPABLE_ID_ITEMS = new Set([
+        'id_card',
+        'id_card_driver_license',
+        'id_card_medics',
+        'id_card_police'
+    ]);
+    if (NON_DROPPABLE_ID_ITEMS.has(String(item.name))) {
+        player.outputChatBox('!{red}Acest act nu poate fi aruncat.');
+        return;
+    }
     console.log(`[SERVER] Inventory:DropItem - Found item: ${item.name}, current quantity: ${item.quantity}`);
     // If equipped, unequip first to save ammo and remove from hands
     if (item.name.startsWith('weapon_') && item.metadata && item.metadata.equipped) {
@@ -3407,6 +5811,9 @@ mp.events.add('Inventory:GiveItem', async (player, itemId, quantity, targetId)=>
         if (await InventoryManager.addItem(targetPlayer, item.name, actualQuantity, item.metadata)) {
             player.outputChatBox(`You gave ${actualQuantity}x ${item.label} to ${targetPlayer.name}`);
             targetPlayer.outputChatBox(`You received ${actualQuantity}x ${item.label} from ${player.name}`);
+            // Play animations for both players
+            mp.events.call('server:playSyncedAnimation', player, player.id, 'mp_common', 'givetake1_a', 4.0, 4.0, 2000, 49, 0, false, false, false);
+            mp.events.call('server:playSyncedAnimation', targetPlayer, targetPlayer.id, 'mp_common', 'givetake1_b', 4.0, 4.0, 2000, 49, 0, false, false, false);
         } else {
             await InventoryManager.addItem(player, item.name, actualQuantity, item.metadata);
             player.outputChatBox('Target player inventory is full');
@@ -3450,6 +5857,48 @@ mp.events.add('Inventory:Rearrange', async (player, containerType, _containerId,
 });
 // Map to store player's current open chest permissions
 const PlayerChestSessions = new Map();
+const buildSecondarySnapshot = async (player, type, id, session)=>{
+    const container = await InventoryManager.getContainer(player, type, id);
+    if (!container) return null;
+    const enrichedSecondary = await InventoryManager.enrichInventoryForClient({
+        items: container.items
+    });
+    const currentWeight = await InventoryManager.calculateTotalWeight(container.items || []);
+    const permissions = {
+        allowPut: session ? session.allowPut : true,
+        allowTake: session ? session.allowTake : true,
+        allowRearrange: session ? session.allowRearrange : true
+    };
+    return {
+        type,
+        id,
+        items: enrichedSecondary.items,
+        maxWeight: container.maxWeight,
+        currentWeight,
+        slots: Array.isArray(container.items) ? container.items.length : 300,
+        ...permissions
+    };
+};
+const syncTransferSnapshot = async (player, fromType, fromId, toType, toId, includePlayer = true)=>{
+    const payload = {};
+    if (includePlayer) {
+        const playerInv = await InventoryManager.loadPlayerInventory(player);
+        payload.player = await InventoryManager.enrichInventoryForClient(playerInv);
+    }
+    const preferredSecondaryType = fromType !== 'player' ? fromType : toType !== 'player' ? toType : '';
+    const preferredSecondaryId = fromType !== 'player' ? fromId : toType !== 'player' ? toId : '';
+    if (preferredSecondaryType && preferredSecondaryId) {
+        const session = PlayerChestSessions.get(player.id);
+        payload.secondary = await buildSecondarySnapshot(player, preferredSecondaryType, preferredSecondaryId, session && String(session.id).trim() === String(preferredSecondaryId).trim() ? session : undefined);
+    }
+    player.call('Inventory:Update', [
+        JSON.stringify(payload)
+    ]);
+};
+mp.events.add('Inventory:Close', (player)=>{
+    PlayerChestSessions.delete(player.id);
+    InventoryOpenCache.delete(player.id);
+});
 mp.events.add('Inventory:OpenChest', async (player, id, type, allowPut = true, allowTake = true, allowRearrange = true)=>{
     const normalizeBoolean = (value, fallback = true)=>{
         if (typeof value === 'boolean') return value;
@@ -3516,7 +5965,7 @@ mp.events.add('Inventory:OpenChest', async (player, id, type, allowPut = true, a
 mp.events.add('Inventory:TransferItem', async (player, fromType, fromId, fromSlot, toType, toId, toSlot, quantity = 1)=>{
     const parsedFromSlot = Number(fromSlot);
     const parsedToSlot = Number(toSlot);
-    const parsedQuantity = Number(quantity);
+    let parsedQuantity = Number(quantity);
     let normalizedFromType = String(fromType || '').trim();
     let normalizedToType = String(toType || '').trim();
     let normalizedFromId = String(fromId ?? '').trim();
@@ -3561,49 +6010,58 @@ mp.events.add('Inventory:TransferItem', async (player, fromType, fromId, fromSlo
         }
     }
     // Payment Logic for Faction Infinite Chests
-    let cost = 0;
+    let itemPrice = 0;
     if (normalizedFromType === 'chest_temporary' && normalizedFromId.startsWith('FAC_INF_')) {
         const chest = await InventoryManager.loadChest(normalizedFromId, 'temporary');
         if (chest && chest.items && chest.items[parsedFromSlot]) {
             const item = chest.items[parsedFromSlot];
             if (item && item.metadata && typeof item.metadata.price === 'number' && item.metadata.price > 0) {
-                cost = item.metadata.price * parsedQuantity;
+                itemPrice = item.metadata.price;
+                const cost = itemPrice * parsedQuantity;
                 // Assuming player.data.money exists and is the source of truth
                 if (player.data.money < cost) {
-                    player.outputChatBox(`!{red}You cannot afford this item ($${cost}).`);
-                    return;
+                    const maxAffordable = Math.floor(player.data.money / itemPrice);
+                    if (maxAffordable <= 0) {
+                        player.outputChatBox(`!{red}Nu ai suficienți bani ($${itemPrice}/buc).`);
+                        return;
+                    }
+                    // Cap the request based on their wallet affordability before transferring
+                    parsedQuantity = Math.min(parsedQuantity, maxAffordable);
                 }
             }
         }
     }
     console.log(`[SERVER] events.ts: calling InventoryManager.transferItem(player, ${normalizedFromType}, ${normalizedFromId}, ${parsedFromSlot}, ${normalizedToType}, ${normalizedToId}, ${parsedToSlot}, ${Math.floor(parsedQuantity)})`);
-    let success = false;
+    let transferredQuantity = 0;
     try {
-        success = await InventoryManager.transferItem(player, normalizedFromType, normalizedFromId, parsedFromSlot, normalizedToType, normalizedToId, parsedToSlot, Math.floor(parsedQuantity));
+        transferredQuantity = await InventoryManager.transferItem(player, normalizedFromType, normalizedFromId, parsedFromSlot, normalizedToType, normalizedToId, parsedToSlot, Math.floor(parsedQuantity));
     } catch (e) {
         console.error(`[SERVER] events.ts Exception during transferItem:`, e);
     }
     // Determine if we need to send updates to everyone involved
     const source = await InventoryManager.getContainer(player, normalizedFromType, normalizedFromId);
     const target = await InventoryManager.getContainer(player, normalizedToType, normalizedToId);
-    if (!success) {
+    if (transferredQuantity <= 0) {
         console.log(`[SERVER] TransferItem FAILED for ${player.name}: ${normalizedFromType}[${parsedFromSlot}] -> ${normalizedToType}[${parsedToSlot}]`);
-        // Sync back to UNDO optimistic client updates
-        if (source) await source.sync(player);
-        if (target && target !== source) await target.sync(player);
+        // Single compact sync to undo optimistic client updates.
+        await syncTransferSnapshot(player, normalizedFromType, normalizedFromId, normalizedToType, normalizedToId, true);
         return;
     }
-    console.log(`[SERVER] TransferItem SUCCESS for ${player.name}: ${normalizedFromType}[${parsedFromSlot}] -> ${normalizedToType}[${parsedToSlot}]`);
-    if (cost > 0) {
-        player.data.money -= cost;
+    console.log(`[SERVER] TransferItem SUCCESS for ${player.name}: ${normalizedFromType}[${parsedFromSlot}] -> ${normalizedToType}[${parsedToSlot}] (Qty: ${transferredQuantity})`);
+    // Handle payments or notifications dynamically based on what was *actually* transferred
+    if (itemPrice > 0) {
+        const actualCost = itemPrice * transferredQuantity;
+        player.data.money -= actualCost;
         player.call('updateMoney', [
             player.data.money
         ]);
-        player.outputChatBox(`!{green}Paid $${cost} for items.`);
+        player.outputChatBox(`!{green}Ai plătit $${actualCost} pentru ${transferredQuantity} buc.`);
     }
-    // Sync the acting player
-    if (source) await source.sync(player);
-    if (target && target !== source) await target.sync(player);
+    if (transferredQuantity < Math.floor(parsedQuantity) && itemPrice <= 0) {
+        player.outputChatBox(`!{orange}S-au putut transfera doar ${transferredQuantity} bucăți datorită limitelor.`);
+    }
+    // Single sync for acting player to avoid duplicate large packets.
+    await syncTransferSnapshot(player, normalizedFromType, normalizedFromId, normalizedToType, normalizedToId, true);
     // If either container is a chest, update all other players viewing it
     const affectedContainers = [
         {
@@ -3623,7 +6081,7 @@ mp.events.add('Inventory:TransferItem', async (player, fromType, fromId, fromSlo
                 if (playerId !== player.id && String(session.id).trim() === entry.id) {
                     const otherPlayer = mp.players.at(playerId);
                     if (otherPlayer && mp.players.exists(otherPlayer)) {
-                        entry.container?.sync(otherPlayer);
+                        syncTransferSnapshot(otherPlayer, entry.type, entry.id, 'player', '', false);
                     }
                 }
             });
@@ -3681,6 +6139,8 @@ mp.events.add('Inventory:UpdateFastSlot', async (player, slotNumber, itemId)=>{
     }
 });
 mp.events.add('playerQuit', async (player)=>{
+    PlayerChestSessions.delete(player.id);
+    InventoryOpenCache.delete(player.id);
     await InventoryManager.savePlayerInventory(player);
 });
 setInterval(()=>{
@@ -3689,7 +6149,15 @@ setInterval(()=>{
     });
 }, 300000);
 mp.events.add('playerJoin', async (player)=>{
-    await InventoryManager.unequipAllWeapons(player);
+    try {
+        const playerData = await Core.GetPlayerData(player);
+        if (!playerData) {
+            return;
+        }
+        await InventoryManager.unequipAllWeapons(player);
+    } catch (e) {
+        console.error(`[SERVER INVENTORY] playerJoin inventory init failed for ${player.name}:`, e);
+    }
 });
 mp.events.add('playerSpawn', async (player)=>{
     await InventoryManager.restoreWeapons(player);
@@ -3721,6 +6189,7 @@ mp.events.add('Inventory:SearchPlayer', async (player, targetRemoteId)=>{
     if (!isCuffed) {
         return player.outputChatBox("!{red}Player is not restricted.");
     }
+    const canTakeItems = await isPlayerInPolitiaRomana(player);
     console.log(`[SERVER] ${player.name} is searching ${targetPlayer.name}`);
     // Load Target Inventory
     const targetInventory = await InventoryManager.loadPlayerInventory(targetPlayer);
@@ -3734,13 +6203,13 @@ mp.events.add('Inventory:SearchPlayer', async (player, targetRemoteId)=>{
     // Prepare Secondary Inventory Object (Read-Only)
     const secondaryInventory = {
         type: 'player_search',
-        id: `SEARCH_${targetPlayer.name}`,
+        id: `SEARCH_${targetPlayer.id}`,
         items: enrichedTargetInventory.items,
         maxWeight: maxWeight,
         currentWeight: currentWeight,
-        slots: 42,
+        slots: 300,
         allowPut: false,
-        allowTake: false,
+        allowTake: canTakeItems,
         allowRearrange: false
     };
     // Store Session to enforce permissions on server-side logic (TransferItem, etc)
@@ -3750,7 +6219,7 @@ mp.events.add('Inventory:SearchPlayer', async (player, targetRemoteId)=>{
         id: secondaryInventory.id,
         type: 'player_search',
         allowPut: false,
-        allowTake: false,
+        allowTake: canTakeItems,
         allowRearrange: false
     });
     // Prepare Player's Own Inventory
@@ -3810,6 +6279,1109 @@ Chat.RegisterCommand('giveitem', async (player, args)=>{
         Chat.SendMessageToPlayer(player, `Failed to give item (invalid item or inventory full)`, 'error');
     }
 }, 5);
+
+let Plant = class Plant extends sequelize$1.Model {
+};
+Plant.init({
+    id: {
+        type: sequelize$1.DataTypes.STRING,
+        primaryKey: true
+    },
+    plantType: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false
+    },
+    ownerRgscId: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: true,
+        defaultValue: null
+    },
+    position: {
+        type: sequelize$1.DataTypes.JSONB,
+        allowNull: false
+    },
+    dimension: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 0
+    },
+    progress: {
+        type: sequelize$1.DataTypes.FLOAT,
+        allowNull: false,
+        defaultValue: 0
+    },
+    stage: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 1
+    },
+    isDead: {
+        type: sequelize$1.DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
+    },
+    readyToHarvest: {
+        type: sequelize$1.DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
+    },
+    activeNeedType: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: true,
+        defaultValue: null
+    },
+    needDeadlineAt: {
+        type: sequelize$1.DataTypes.DATE,
+        allowNull: true,
+        defaultValue: null
+    },
+    nextNeedAt: {
+        type: sequelize$1.DataTypes.DATE,
+        allowNull: false
+    },
+    lastWateredAt: {
+        type: sequelize$1.DataTypes.DATE,
+        allowNull: true,
+        defaultValue: null
+    },
+    lastFertilizedAt: {
+        type: sequelize$1.DataTypes.DATE,
+        allowNull: true,
+        defaultValue: null
+    },
+    plantedAt: {
+        type: sequelize$1.DataTypes.DATE,
+        allowNull: false
+    },
+    metadata: {
+        type: sequelize$1.DataTypes.JSONB,
+        allowNull: false,
+        defaultValue: {}
+    }
+}, {
+    sequelize,
+    tableName: 'plants',
+    timestamps: true
+});
+
+var Plants = /*#__PURE__*/Object.freeze({
+	__proto__: null,
+	Plant: Plant
+});
+
+const PlantDefinitions = [
+    {
+        id: 'tobacco',
+        label: 'Tutun',
+        name: 'tobacco',
+        description: 'O planta de tutun in crestere.',
+        seedItem: 'tobbaco_seeds',
+        harvestItem: 'tobacco',
+        harvestMin: 3,
+        harvestMax: 6,
+        models: {
+            stage1: 'ecl_tobacco_1',
+            stage2: 'ecl_tobacco_2'
+        },
+        allowedFieldIds: [
+            'camptutun1',
+            'camptutun2',
+            'camptutun3'
+        ],
+        minPlantDistance: 2.0,
+        uiDistance: 3.0,
+        interactionDistance: 2.0,
+        growthPerTick: 0.9,
+        needBlockMultiplier: 0.2,
+        needIntervalMinMs: 10 * 60 * 1000,
+        needIntervalMaxMs: 20 * 60 * 1000,
+        needDeathTimeoutMs: 20 * 60 * 1000,
+        wateringBoost: 7,
+        fertilizingBoost: 7,
+        wrongTreatmentBoost: 2,
+        plantingDurationMs: 10000,
+        treatmentDurationMs: 5000
+    }
+];
+const PlantDefinitionsById = Object.fromEntries(PlantDefinitions.map((def)=>[
+        def.id,
+        def
+    ]));
+const PlantDefinitionsBySeedItem = Object.fromEntries(PlantDefinitions.map((def)=>[
+        def.seedItem,
+        def
+    ]));
+
+const PlantFieldZones = [
+    {
+        id: 'camptutun1',
+        name: 'Camp Tutun 1',
+        points: [
+            {
+                x: 1829.84,
+                y: 4809.39
+            },
+            {
+                x: 1891.60,
+                y: 4869.24
+            },
+            {
+                x: 1900.99,
+                y: 4889.02
+            },
+            {
+                x: 1928.03,
+                y: 4917.29
+            },
+            {
+                x: 1931.48,
+                y: 4920.99
+            },
+            {
+                x: 1933.39,
+                y: 4920.81
+            },
+            {
+                x: 1937.14,
+                y: 4917.65
+            },
+            {
+                x: 1960.37,
+                y: 4893.76
+            },
+            {
+                x: 1982.46,
+                y: 4870.56
+            },
+            {
+                x: 1984.79,
+                y: 4866.73
+            },
+            {
+                x: 1947.22,
+                y: 4828.31
+            },
+            {
+                x: 1910.44,
+                y: 4791.95
+            },
+            {
+                x: 1885.86,
+                y: 4775.02
+            },
+            {
+                x: 1876.62,
+                y: 4768.71
+            },
+            {
+                x: 1874.56,
+                y: 4767.01
+            }
+        ],
+        minZ: 40.96,
+        maxZ: 62.96
+    },
+    {
+        id: 'camptutun2',
+        name: 'Camp Tutun 2',
+        points: [
+            {
+                x: 1976.20,
+                y: 4901.01
+            },
+            {
+                x: 2005.99,
+                y: 4930.22
+            },
+            {
+                x: 2044.86,
+                y: 4969.45
+            },
+            {
+                x: 2070.06,
+                y: 4945.40
+            },
+            {
+                x: 2096.89,
+                y: 4918.50
+            },
+            {
+                x: 2070.19,
+                y: 4891.07
+            },
+            {
+                x: 2055.23,
+                y: 4875.85
+            },
+            {
+                x: 2030.56,
+                y: 4850.18
+            }
+        ],
+        minZ: 11.88,
+        maxZ: 63.88
+    },
+    {
+        id: 'camptutun3',
+        name: 'Camp Tutun 3',
+        points: [
+            {
+                x: 2076.09,
+                y: 5184.32
+            },
+            {
+                x: 2084.48,
+                y: 5199.05
+            },
+            {
+                x: 2092.25,
+                y: 5203.54
+            },
+            {
+                x: 2108.92,
+                y: 5210.50
+            },
+            {
+                x: 2130.49,
+                y: 5213.61
+            },
+            {
+                x: 2152.51,
+                y: 5215.56
+            },
+            {
+                x: 2170.04,
+                y: 5211.05
+            },
+            {
+                x: 2192.81,
+                y: 5204.65
+            },
+            {
+                x: 2221.32,
+                y: 5193.87
+            },
+            {
+                x: 2229.23,
+                y: 5189.43
+            },
+            {
+                x: 2256.29,
+                y: 5176.83
+            },
+            {
+                x: 2275.90,
+                y: 5171.86
+            },
+            {
+                x: 2289.62,
+                y: 5170.48
+            },
+            {
+                x: 2298.47,
+                y: 5171.95
+            },
+            {
+                x: 2304.57,
+                y: 5169.95
+            },
+            {
+                x: 2309.71,
+                y: 5163.23
+            },
+            {
+                x: 2320.25,
+                y: 5149.80
+            },
+            {
+                x: 2330.48,
+                y: 5142.16
+            },
+            {
+                x: 2346.67,
+                y: 5125.48
+            },
+            {
+                x: 2356.32,
+                y: 5115.63
+            },
+            {
+                x: 2345.99,
+                y: 5104.74
+            },
+            {
+                x: 2324.71,
+                y: 5087.41
+            },
+            {
+                x: 2291.95,
+                y: 5054.90
+            },
+            {
+                x: 2266.96,
+                y: 5033.04
+            },
+            {
+                x: 2257.36,
+                y: 5025.37
+            },
+            {
+                x: 2245.43,
+                y: 5038.30
+            },
+            {
+                x: 2225.01,
+                y: 5021.19
+            }
+        ],
+        minZ: 11.59,
+        maxZ: 216.59
+    }
+];
+const PlantFieldZonesById = Object.fromEntries(PlantFieldZones.map((zone)=>[
+        zone.id,
+        zone
+    ]));
+
+const GROWTH_TICK_MS = 30 * 1000;
+const ActivePlants = new Map();
+const PendingTreatments = new Map();
+const PendingPlantings = new Map();
+const ActionObjects = new Map();
+function randomNeedIntervalMs(definition) {
+    return Math.floor(Math.random() * (definition.needIntervalMaxMs - definition.needIntervalMinMs + 1)) + definition.needIntervalMinMs;
+}
+function pointInPolygon(x, y, points) {
+    let inside = false;
+    for(let i = 0, j = points.length - 1; i < points.length; j = i++){
+        const xi = points[i].x;
+        const yi = points[i].y;
+        const xj = points[j].x;
+        const yj = points[j].y;
+        const intersect = yi > y !== yj > y && x < (xj - xi) * (y - yi) / (yj - yi || 1e-7) + xi;
+        if (intersect) inside = !inside;
+    }
+    return inside;
+}
+function isInsideAllowedField(position, definition) {
+    for (const fieldId of definition.allowedFieldIds){
+        const field = PlantFieldZonesById[fieldId];
+        if (!field) continue;
+        if (position.z < field.minZ || position.z > field.maxZ) continue;
+        if (pointInPolygon(position.x, position.y, field.points)) return true;
+    }
+    return false;
+}
+function playerDistanceToPlant(player, plant) {
+    return player.dist(new mp.Vector3(plant.position.x, plant.position.y, plant.position.z));
+}
+function resolvePlantDefinition(plant) {
+    return PlantDefinitionsById[plant.plantType] || null;
+}
+function serializePlant(plant) {
+    const definition = resolvePlantDefinition(plant);
+    if (!definition) return null;
+    const requires = {};
+    if (plant.activeNeedType === 'water') requires.watering_can_full = 1;
+    if (plant.activeNeedType === 'fertilizer') requires.farm_fertilizer = 1;
+    return {
+        id: plant.id,
+        plantType: plant.plantType,
+        label: definition.label,
+        name: definition.name,
+        description: plant.isDead ? 'Planta a murit. O poti distruge.' : plant.readyToHarvest ? 'Planta este gata de recoltat.' : definition.description,
+        progress: Math.max(0, Math.min(100, Math.round(plant.progress))),
+        requires,
+        done: !!plant.readyToHarvest && !plant.isDead,
+        dead: !!plant.isDead,
+        canDestroy: !!plant.isDead,
+        action: plant.isDead ? 'destroy' : 'harvest',
+        position: plant.position,
+        dimension: plant.dimension,
+        uiDistance: definition.uiDistance,
+        interactionDistance: definition.interactionDistance
+    };
+}
+function markPlantDirty(plant) {
+    plant.dirty = true;
+}
+function getPlantModelName(plant) {
+    const definition = resolvePlantDefinition(plant);
+    if (!definition) return null;
+    if (plant.readyToHarvest || plant.stage >= 2 || plant.isDead) return definition.models.stage2;
+    return definition.models.stage1;
+}
+function getFinalStageZOffset(plant) {
+    const isFinalStage = plant.readyToHarvest || plant.stage >= 2 || plant.isDead;
+    if (!isFinalStage) return 0;
+    // Only tobacco should be lowered to hide the visible pot at final stage.
+    if (plant.plantType === 'tobacco') return 1.15;
+    return 0;
+}
+function destroyPlantObject(plant) {
+    if (plant.object && mp.objects.exists(plant.object)) {
+        plant.object.destroy();
+    }
+    plant.object = null;
+}
+function spawnPlantObject(plant) {
+    destroyPlantObject(plant);
+    const modelName = getPlantModelName(plant);
+    if (!modelName) return;
+    const object = mp.objects.new(mp.joaat(modelName), new mp.Vector3(plant.position.x, plant.position.y, plant.position.z), {
+        dimension: plant.dimension,
+        alpha: 255
+    });
+    const finalStageZOffset = getFinalStageZOffset(plant);
+    object.setVariable('isPlant', true);
+    object.setVariable('plantZOffset', finalStageZOffset);
+    plant.object = object;
+    // Immediate instruct for nearby players (planter, etc.)
+    setTimeout(()=>{
+        if (!plant.object || !mp.objects.exists(plant.object)) return;
+        mp.players.callInRange(new mp.Vector3(plant.position.x, plant.position.y, plant.position.z), 200, 'plants:client:finalizeObjectPlacement', [
+            object.id,
+            finalStageZOffset
+        ]);
+    }, 400); // 400ms to ensure object is synced
+}
+function syncPlantAdd(plant) {
+    const serialized = serializePlant(plant);
+    if (!serialized) return;
+    mp.players.call('plants:add', [
+        JSON.stringify(serialized)
+    ]);
+}
+function syncPlantUpdate(plant) {
+    const serialized = serializePlant(plant);
+    if (!serialized) return;
+    mp.players.call('plants:update', [
+        JSON.stringify(serialized)
+    ]);
+}
+function syncPlantRemove(plantId) {
+    mp.players.call('plants:remove', [
+        plantId
+    ]);
+}
+async function persistPlant(plant) {
+    await Plant.update({
+        plantType: plant.plantType,
+        ownerRgscId: plant.ownerRgscId,
+        position: plant.position,
+        dimension: plant.dimension,
+        progress: plant.progress,
+        stage: plant.stage,
+        isDead: plant.isDead,
+        readyToHarvest: plant.readyToHarvest,
+        activeNeedType: plant.activeNeedType,
+        needDeadlineAt: plant.needDeadlineAt,
+        nextNeedAt: plant.nextNeedAt,
+        lastWateredAt: plant.lastWateredAt,
+        lastFertilizedAt: plant.lastFertilizedAt,
+        plantedAt: plant.plantedAt,
+        metadata: plant.metadata || {}
+    }, {
+        where: {
+            id: plant.id
+        }
+    });
+    plant.dirty = false;
+}
+async function saveDirtyPlants() {
+    for (const plant of ActivePlants.values()){
+        if (!plant.dirty) continue;
+        await persistPlant(plant);
+    }
+}
+function clearPendingTreatmentForPlayer(playerId) {
+    PendingTreatments.delete(playerId);
+    const actionObj = ActionObjects.get(playerId);
+    if (actionObj && mp.objects.exists(actionObj)) {
+        actionObj.destroy();
+    }
+    ActionObjects.delete(playerId);
+}
+function startSyncedTreatmentAnimation(player) {
+    const actionDurationMs = 5000;
+    mp.events.call('server:playSyncedAnimation', player, player.id, 'mini@repair', 'fixing_a_player', 8.0, 8.0, actionDurationMs, 49, 0, false, false, false);
+    const pending = PendingTreatments.get(player.id);
+    const modelName = pending?.type === 'fertilizer' ? 'prop_cs_sack_01' : 'prop_wateringcan';
+    let obj = null;
+    try {
+        obj = mp.objects.new(mp.joaat(modelName), player.position, {
+            dimension: player.dimension,
+            alpha: 255
+        });
+    } catch  {
+        obj = null;
+    }
+    if (!obj) return;
+    ActionObjects.set(player.id, obj);
+    setTimeout(()=>{
+        if (!mp.players.exists(player)) return;
+        const currentObj = ActionObjects.get(player.id);
+        if (!currentObj || currentObj.id !== obj.id || !mp.objects.exists(currentObj)) return;
+        mp.players.callInRange(player.position, 120, 'client:attachScenarioObject', [
+            player.id,
+            currentObj.id,
+            57005,
+            0.12,
+            0.02,
+            -0.02,
+            280.0,
+            10.0,
+            360.0
+        ]);
+    }, 200);
+    setTimeout(()=>{
+        if (mp.players.exists(player)) {
+            mp.events.call('server:stopSyncedAnimation', player, player.id);
+        }
+        const currentObj = ActionObjects.get(player.id);
+        if (currentObj && mp.objects.exists(currentObj)) {
+            currentObj.destroy();
+        }
+        ActionObjects.delete(player.id);
+    }, actionDurationMs + 200);
+}
+function findNearestPlantForPlayer(player, maxDistance) {
+    let nearest = null;
+    let minDist = maxDistance;
+    for (const plant of ActivePlants.values()){
+        if (plant.dimension !== player.dimension) continue;
+        const dist = playerDistanceToPlant(player, plant);
+        if (dist <= minDist) {
+            minDist = dist;
+            nearest = plant;
+        }
+    }
+    return nearest;
+}
+function hasPlantNearby(position, dimension, minDistance) {
+    for (const plant of ActivePlants.values()){
+        if (plant.dimension !== dimension) continue;
+        const dx = plant.position.x - position.x;
+        const dy = plant.position.y - position.y;
+        const dz = plant.position.z - position.z;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < minDistance) return true;
+    }
+    return false;
+}
+function getPlantingValidationError(position, dimension, definition) {
+    if (!isInsideAllowedField(position, definition)) {
+        return 'Nu poti planta aici. Mergi intr-o zona valida pentru aceasta planta.';
+    }
+    if (hasPlantNearby(position, dimension, definition.minPlantDistance)) {
+        return `Prea aproape de alta planta (minim ${definition.minPlantDistance.toFixed(1)}m).`;
+    }
+    return null;
+}
+function handleNeedAndGrowthTick(plant, now) {
+    const definition = resolvePlantDefinition(plant);
+    if (!definition) {
+        ActivePlants.delete(plant.id);
+        return;
+    }
+    if (plant.isDead || plant.readyToHarvest) return;
+    if (plant.activeNeedType && plant.needDeadlineAt && now >= plant.needDeadlineAt.getTime()) {
+        plant.isDead = true;
+        plant.readyToHarvest = false;
+        plant.stage = 2;
+        markPlantDirty(plant);
+        spawnPlantObject(plant);
+        syncPlantUpdate(plant);
+        return;
+    }
+    if (!plant.activeNeedType && now >= plant.nextNeedAt.getTime()) {
+        plant.activeNeedType = Math.random() > 0.5 ? 'water' : 'fertilizer';
+        plant.needDeadlineAt = new Date(now + definition.needDeathTimeoutMs);
+        markPlantDirty(plant);
+        syncPlantUpdate(plant);
+    }
+    const growthMultiplier = plant.activeNeedType ? definition.needBlockMultiplier : 1.0;
+    plant.progress = Math.min(100, plant.progress + definition.growthPerTick * growthMultiplier);
+    if (plant.progress >= 100) {
+        plant.progress = 100;
+        plant.readyToHarvest = true;
+        plant.stage = 2;
+        plant.activeNeedType = null;
+        plant.needDeadlineAt = null;
+        plant.nextNeedAt = new Date(now + randomNeedIntervalMs(definition));
+        spawnPlantObject(plant);
+    }
+    markPlantDirty(plant);
+    syncPlantUpdate(plant);
+}
+async function tickGrowthLoop() {
+    const now = Date.now();
+    for (const plant of ActivePlants.values()){
+        handleNeedAndGrowthTick(plant, now);
+    }
+}
+async function removePlant(plant) {
+    destroyPlantObject(plant);
+    ActivePlants.delete(plant.id);
+    syncPlantRemove(plant.id);
+    await Plant.destroy({
+        where: {
+            id: plant.id
+        }
+    });
+}
+function makePlantId(plantType) {
+    return `${plantType}_${Date.now()}_${Math.floor(Math.random() * 1000000)}`;
+}
+async function createPlantAtPosition(player, definition, position, dimension) {
+    const validationError = getPlantingValidationError(position, dimension, definition);
+    if (validationError) {
+        Chat.SendMessageToPlayer(player, validationError, 'error');
+        return false;
+    }
+    const plantId = makePlantId(definition.id);
+    const now = new Date();
+    const nextNeedAt = new Date(Date.now() + randomNeedIntervalMs(definition));
+    const plant = {
+        id: plantId,
+        plantType: definition.id,
+        ownerRgscId: Number(player.rgscId) || null,
+        position: {
+            x: position.x,
+            y: position.y,
+            z: position.z
+        },
+        dimension,
+        progress: 0,
+        stage: 1,
+        isDead: false,
+        readyToHarvest: false,
+        activeNeedType: null,
+        needDeadlineAt: null,
+        nextNeedAt,
+        lastWateredAt: null,
+        lastFertilizedAt: null,
+        plantedAt: now,
+        metadata: {},
+        object: null,
+        dirty: false,
+        lockByPlayerId: null
+    };
+    await Plant.create({
+        id: plant.id,
+        plantType: plant.plantType,
+        ownerRgscId: plant.ownerRgscId,
+        position: plant.position,
+        dimension: plant.dimension,
+        progress: plant.progress,
+        stage: plant.stage,
+        isDead: plant.isDead,
+        readyToHarvest: plant.readyToHarvest,
+        activeNeedType: plant.activeNeedType,
+        needDeadlineAt: plant.needDeadlineAt,
+        nextNeedAt: plant.nextNeedAt,
+        lastWateredAt: plant.lastWateredAt,
+        lastFertilizedAt: plant.lastFertilizedAt,
+        plantedAt: plant.plantedAt,
+        metadata: plant.metadata
+    });
+    ActivePlants.set(plant.id, plant);
+    spawnPlantObject(plant);
+    syncPlantAdd(plant);
+    Chat.SendMessageToPlayer(player, `Ai plantat cu succes seminte de ${definition.label.toLowerCase()}.`, 'success');
+    return true;
+}
+async function usePlantSeedItem(player, item) {
+    const rawName = String(item?.name || '').trim();
+    const rawId = String(item?.id || '').trim();
+    const candidateSeedItemNames = Array.from(new Set([
+        rawName,
+        rawId,
+        rawName.replace('tobacco_seeds', 'tobbaco_seeds'),
+        rawId.replace('tobacco_seeds', 'tobbaco_seeds'),
+        rawName.replace('tobbaco_seeds', 'tobacco_seeds'),
+        rawId.replace('tobbaco_seeds', 'tobacco_seeds')
+    ].filter((value)=>value.length > 0)));
+    const seedItemName = candidateSeedItemNames.find((value)=>!!PlantDefinitionsBySeedItem[value]) || '';
+    const definition = seedItemName ? PlantDefinitionsBySeedItem[seedItemName] : null;
+    if (!definition) {
+        Chat.SendMessageToPlayer(player, 'Acest tip de seminte nu este configurat.', 'error');
+        return;
+    }
+    if (PendingPlantings.has(player.id)) {
+        Chat.SendMessageToPlayer(player, 'Plantezi deja seminte.', 'error');
+        return;
+    }
+    const validationError = getPlantingValidationError(player.position, player.dimension, definition);
+    if (validationError) {
+        Chat.SendMessageToPlayer(player, validationError, 'error');
+        return;
+    }
+    PendingPlantings.set(player.id, {
+        seedItemName,
+        startPosition: {
+            x: player.position.x,
+            y: player.position.y,
+            z: player.position.z
+        },
+        dimension: player.dimension
+    });
+    mp.events.call('server:playSyncedAnimation', player, player.id, 'mini@repair', 'fixing_a_player', 8.0, 8.0, definition.plantingDurationMs, 49, 0, false, false, false);
+    player.call('plants:client:startPlanting', [
+        definition.plantingDurationMs
+    ]);
+}
+async function usePlantTreatmentItem(player, type, itemName) {
+    const candidate = findNearestPlantForPlayer(player, 2.0);
+    if (!candidate) {
+        Chat.SendMessageToPlayer(player, 'Nu este nicio planta in apropiere.', 'error');
+        return;
+    }
+    const definition = resolvePlantDefinition(candidate);
+    if (!definition) {
+        Chat.SendMessageToPlayer(player, 'Aceasta planta are configuratie invalida.', 'error');
+        return;
+    }
+    if (candidate.isDead) {
+        Chat.SendMessageToPlayer(player, 'Planta este moarta.', 'error');
+        return;
+    }
+    if (playerDistanceToPlant(player, candidate) > definition.interactionDistance) {
+        Chat.SendMessageToPlayer(player, 'Esti prea departe de planta.', 'error');
+        return;
+    }
+    if (candidate.lockByPlayerId && candidate.lockByPlayerId !== player.id) {
+        Chat.SendMessageToPlayer(player, 'Aceasta planta este deja actionata de altcineva.', 'error');
+        return;
+    }
+    candidate.lockByPlayerId = player.id;
+    PendingTreatments.set(player.id, {
+        plantId: candidate.id,
+        type,
+        itemName
+    });
+    startSyncedTreatmentAnimation(player);
+    player.call('plants:client:startTreatment', [
+        candidate.id,
+        type,
+        definition.treatmentDurationMs
+    ]);
+}
+async function completeTreatment(player, plantId, type) {
+    const pending = PendingTreatments.get(player.id);
+    if (!pending || pending.plantId !== plantId || pending.type !== type) {
+        Chat.SendMessageToPlayer(player, 'Actiune invalida.', 'error');
+        return;
+    }
+    const plant = ActivePlants.get(plantId);
+    if (!plant) {
+        clearPendingTreatmentForPlayer(player.id);
+        return;
+    }
+    const definition = resolvePlantDefinition(plant);
+    if (!definition) {
+        clearPendingTreatmentForPlayer(player.id);
+        return;
+    }
+    if (plant.lockByPlayerId && plant.lockByPlayerId !== player.id) {
+        clearPendingTreatmentForPlayer(player.id);
+        return;
+    }
+    if (playerDistanceToPlant(player, plant) > definition.interactionDistance) {
+        Chat.SendMessageToPlayer(player, 'Te-ai indepartat de planta.', 'error');
+        plant.lockByPlayerId = null;
+        clearPendingTreatmentForPlayer(player.id);
+        return;
+    }
+    const removed = await InventoryManager.removeItem(player, pending.itemName, 1);
+    if (!removed) {
+        Chat.SendMessageToPlayer(player, 'Nu ai itemul necesar.', 'error');
+        plant.lockByPlayerId = null;
+        clearPendingTreatmentForPlayer(player.id);
+        return;
+    }
+    const now = Date.now();
+    if (type === 'water') {
+        plant.lastWateredAt = new Date(now);
+    } else {
+        plant.lastFertilizedAt = new Date(now);
+    }
+    if (plant.activeNeedType === type) {
+        plant.activeNeedType = null;
+        plant.needDeadlineAt = null;
+        plant.nextNeedAt = new Date(now + randomNeedIntervalMs(definition));
+        if (type === 'water') {
+            plant.progress = Math.min(100, plant.progress + definition.wateringBoost);
+            Chat.SendMessageToPlayer(player, 'Ai udat planta.', 'success');
+        } else {
+            plant.progress = Math.min(100, plant.progress + definition.fertilizingBoost);
+            Chat.SendMessageToPlayer(player, 'Ai fertilizat planta.', 'success');
+        }
+    } else {
+        plant.progress = Math.min(100, plant.progress + definition.wrongTreatmentBoost);
+        Chat.SendMessageToPlayer(player, 'Planta nu avea aceasta nevoie acum, dar ai ajutat-o putin.', 'info');
+    }
+    if (plant.progress >= 100 && !plant.isDead) {
+        plant.progress = 100;
+        plant.readyToHarvest = true;
+        plant.stage = 2;
+        spawnPlantObject(plant);
+    }
+    markPlantDirty(plant);
+    syncPlantUpdate(plant);
+    plant.lockByPlayerId = null;
+    clearPendingTreatmentForPlayer(player.id);
+}
+function cancelTreatment(player) {
+    const pending = PendingTreatments.get(player.id);
+    if (pending) {
+        const plant = ActivePlants.get(pending.plantId);
+        if (plant && plant.lockByPlayerId === player.id) {
+            plant.lockByPlayerId = null;
+        }
+    }
+    clearPendingTreatmentForPlayer(player.id);
+}
+async function completePlanting(player) {
+    const pending = PendingPlantings.get(player.id);
+    if (!pending) return;
+    PendingPlantings.delete(player.id);
+    mp.events.call('server:stopSyncedAnimation', player, player.id);
+    const definition = PlantDefinitionsBySeedItem[pending.seedItemName];
+    if (!definition) {
+        Chat.SendMessageToPlayer(player, 'Configuratia semintelor nu mai exista.', 'error');
+        return;
+    }
+    if (player.dimension !== pending.dimension) {
+        Chat.SendMessageToPlayer(player, 'Ai schimbat dimensiunea. Plantarea a fost anulata.', 'error');
+        return;
+    }
+    const distToStart = player.dist(new mp.Vector3(pending.startPosition.x, pending.startPosition.y, pending.startPosition.z));
+    if (distToStart > 2.5) {
+        Chat.SendMessageToPlayer(player, 'Te-ai indepartat prea mult. Plantarea a fost anulata.', 'error');
+        return;
+    }
+    const removed = await InventoryManager.removeItem(player, pending.seedItemName, 1);
+    if (!removed) {
+        Chat.SendMessageToPlayer(player, 'Nu mai ai semintele necesare.', 'error');
+        return;
+    }
+    await createPlantAtPosition(player, definition, new mp.Vector3(pending.startPosition.x, pending.startPosition.y, pending.startPosition.z), pending.dimension);
+}
+function cancelPlanting(player) {
+    if (!PendingPlantings.has(player.id)) return;
+    PendingPlantings.delete(player.id);
+    mp.events.call('server:stopSyncedAnimation', player, player.id);
+}
+async function handleUiAction(player, plantId, action) {
+    const plant = ActivePlants.get(plantId);
+    if (!plant) return;
+    const definition = resolvePlantDefinition(plant);
+    if (!definition) return;
+    if (player.dimension !== plant.dimension || playerDistanceToPlant(player, plant) > definition.interactionDistance) {
+        Chat.SendMessageToPlayer(player, 'Esti prea departe de planta.', 'error');
+        return;
+    }
+    if (action === 'harvest') {
+        if (plant.isDead) {
+            Chat.SendMessageToPlayer(player, 'Planta este moarta.', 'error');
+            return;
+        }
+        if (!plant.readyToHarvest) {
+            Chat.SendMessageToPlayer(player, 'Planta nu este gata inca.', 'error');
+            return;
+        }
+        const harvestItemDef = await getItemDefinition(definition.harvestItem);
+        if (!harvestItemDef) {
+            Chat.SendMessageToPlayer(player, `Itemul de recolta (${definition.harvestItem}) nu este configurat.`, 'error');
+            return;
+        }
+        const amount = Math.floor(Math.random() * (definition.harvestMax - definition.harvestMin + 1)) + definition.harvestMin;
+        const added = await InventoryManager.addItem(player, definition.harvestItem, amount, {});
+        if (!added) {
+            Chat.SendMessageToPlayer(player, 'Nu ai loc in inventar (greutate sau sloturi libere insuficiente).', 'error');
+            return;
+        }
+        await removePlant(plant);
+        Chat.SendMessageToPlayer(player, `Ai recoltat ${amount}x ${definition.harvestItem}.`, 'success');
+        return;
+    }
+    if (action === 'destroy') {
+        if (!plant.isDead) {
+            Chat.SendMessageToPlayer(player, 'Planta nu este moarta.', 'error');
+            return;
+        }
+        await removePlant(plant);
+        Chat.SendMessageToPlayer(player, 'Ai distrus planta moarta.', 'success');
+    }
+}
+function serializeAllPlants() {
+    const serialized = Array.from(ActivePlants.values()).map((plant)=>serializePlant(plant)).filter(Boolean);
+    return JSON.stringify(serialized);
+}
+async function loadPlantsFromDatabase() {
+    const rows = await Plant.findAll();
+    for (const row of rows){
+        const data = row.get({
+            plain: true
+        });
+        if (!PlantDefinitionsById[String(data.plantType || '')]) {
+            continue;
+        }
+        const plant = {
+            id: String(data.id),
+            plantType: String(data.plantType),
+            ownerRgscId: Number.isFinite(Number(data.ownerRgscId)) ? Number(data.ownerRgscId) : null,
+            position: {
+                x: Number(data.position?.x || 0),
+                y: Number(data.position?.y || 0),
+                z: Number(data.position?.z || 0)
+            },
+            dimension: Number(data.dimension || 0),
+            progress: Number(data.progress || 0),
+            stage: Number(data.stage || 1),
+            isDead: Boolean(data.isDead),
+            readyToHarvest: Boolean(data.readyToHarvest),
+            activeNeedType: data.activeNeedType || null,
+            needDeadlineAt: data.needDeadlineAt ? new Date(data.needDeadlineAt) : null,
+            nextNeedAt: data.nextNeedAt ? new Date(data.nextNeedAt) : new Date(Date.now() + 10 * 60 * 1000),
+            lastWateredAt: data.lastWateredAt ? new Date(data.lastWateredAt) : null,
+            lastFertilizedAt: data.lastFertilizedAt ? new Date(data.lastFertilizedAt) : null,
+            plantedAt: data.plantedAt ? new Date(data.plantedAt) : new Date(),
+            metadata: data.metadata || {},
+            object: null,
+            dirty: false,
+            lockByPlayerId: null
+        };
+        ActivePlants.set(plant.id, plant);
+        spawnPlantObject(plant);
+    }
+    console.log(`[PLANTS] Loaded ${ActivePlants.size} persistent plants.`);
+}
+function serializeWizardPayload() {
+    return JSON.stringify({
+        definitions: PlantDefinitions,
+        fields: Object.values(PlantFieldZonesById)
+    });
+}
+Chat.RegisterCommand('plantwizard', (player)=>{
+    player.call('PlantingWizard:Show', [
+        serializeWizardPayload()
+    ]);
+}, 5);
+Chat.RegisterCommand('plantsreload', async (player)=>{
+    player.call('PlantingWizard:Reloaded', [
+        serializeWizardPayload()
+    ]);
+    Chat.SendMessageToPlayer(player, 'Configuratia plantelor a fost reincarcata din fisierele TS.', 'success');
+}, 5);
+Chat.RegisterCommand('plantsdebug', async (player, args)=>{
+    const mode = String(args[0] || '').toLowerCase();
+    const enabled = mode === 'on' || mode === '1' || mode === 'true';
+    player.call('plants:client:setDebug', [
+        enabled
+    ]);
+    Chat.SendMessageToPlayer(player, `Debug plante: ${enabled ? 'ON' : 'OFF'}.`, enabled ? 'success' : 'info');
+}, 5);
+mp.events.add('PlantingWizard:GenerateFieldSnippet', (player, rawPayload)=>{
+    try {
+        const payload = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;
+        const id = String(payload?.id || '').trim();
+        const name = String(payload?.name || '').trim();
+        const minZ = Number(payload?.minZ);
+        const maxZ = Number(payload?.maxZ);
+        const points = Array.isArray(payload?.points) ? payload.points : [];
+        if (!id || !name || !Number.isFinite(minZ) || !Number.isFinite(maxZ) || points.length < 3) {
+            Chat.SendMessageToPlayer(player, 'Date invalide pentru camp. Completeaza toate campurile.', 'error');
+            return;
+        }
+        const normalizedPoints = points.map((point)=>({
+                x: Number(point?.x),
+                y: Number(point?.y)
+            })).filter((point)=>Number.isFinite(point.x) && Number.isFinite(point.y));
+        if (normalizedPoints.length < 3) {
+            Chat.SendMessageToPlayer(player, 'Campul trebuie sa aiba minim 3 puncte valide.', 'error');
+            return;
+        }
+        const snippet = [
+            '{',
+            `    id: '${id}',`,
+            `    name: '${name}',`,
+            `    points: ${JSON.stringify(normalizedPoints)},`,
+            `    minZ: ${minZ},`,
+            `    maxZ: ${maxZ},`,
+            '},'
+        ].join('\n');
+        player.call('PlantingWizard:FieldSnippet', [
+            snippet
+        ]);
+        Chat.SendMessageToPlayer(player, 'Snippet-ul campului a fost generat in wizard.', 'success');
+    } catch  {
+        Chat.SendMessageToPlayer(player, 'Payload invalid pentru generare snippet.', 'error');
+    }
+});
+mp.events.add('PlantingWizard:ReloadRequest', (player)=>{
+    player.call('PlantingWizard:Reloaded', [
+        serializeWizardPayload()
+    ]);
+    Chat.SendMessageToPlayer(player, 'Wizard-ul a primit configuratia actualizata din fisierele TS.', 'success');
+});
+let initialized = false;
+async function initializePlants() {
+    if (initialized) return;
+    initialized = true;
+    await loadPlantsFromDatabase();
+    setInterval(()=>{
+        void tickGrowthLoop();
+    }, GROWTH_TICK_MS);
+    setInterval(()=>{
+        void saveDirtyPlants();
+    }, 60 * 1000);
+    console.log('[PLANTS] System initialized.');
+}
+mp.events.add('plants:requestSync', (player)=>{
+    player.call('plants:syncAll', [
+        serializeAllPlants()
+    ]);
+    setTimeout(()=>{
+        if (!mp.players.exists(player)) return;
+        for (const plant of ActivePlants.values()){
+            if (!plant.object || !mp.objects.exists(plant.object)) continue;
+            if (plant.dimension !== player.dimension) continue;
+            const finalStageZOffset = getFinalStageZOffset(plant);
+            player.call('plants:client:finalizeObjectPlacement', [
+                plant.object.id,
+                finalStageZOffset
+            ]);
+        }
+    }, 500);
+});
+mp.events.add('plants:completeTreatment', (player, plantId, type)=>{
+    void completeTreatment(player, String(plantId), type);
+});
+mp.events.add('plants:cancelTreatment', (player)=>{
+    cancelTreatment(player);
+});
+mp.events.add('plants:completePlanting', (player)=>{
+    void completePlanting(player);
+});
+mp.events.add('plants:cancelPlanting', (player)=>{
+    cancelPlanting(player);
+});
+mp.events.add('plants:uiAction', (player, plantId, action)=>{
+    void handleUiAction(player, String(plantId), String(action || ''));
+});
+mp.events.add('playerQuit', (player)=>{
+    cancelTreatment(player);
+    cancelPlanting(player);
+});
+
+var plants = /*#__PURE__*/Object.freeze({
+	__proto__: null,
+	usePlantSeedItem: usePlantSeedItem,
+	usePlantTreatmentItem: usePlantTreatmentItem,
+	initializePlants: initializePlants
+});
 
 // packages/server/index.ts
 // Map your weapon hashes to base damage values
@@ -4011,9 +7583,11 @@ mp.events.add('Server:OnPlayerHit', (player, target, weaponHash, boneIndex)=>{
     if (boneIndex === 20 || boneIndex === 21) {
         baseDamage *= 2.5; // 2.5x critical damage
         if (Math.random() < 0.5) {
-            target.call('Client:ForceRagdoll', [
-                1500
-            ]); // Knockdown on headshot
+            if (!target.vehicle) {
+                target.call('Client:ForceRagdoll', [
+                    1500
+                ]); // Knockdown on headshot
+            }
         }
     }
     // Base damage is now properly distanced
@@ -4068,11 +7642,14 @@ mp.events.add('Server:OnPlayerHit', (player, target, weaponHash, boneIndex)=>{
     // --- LEG SHOTS & PROGRESSIVE LIMPING ---
     if (LegBones.includes(boneIndex) && remainingDamage > 0) {
         state.legShots += 1;
+        const isInVehicle = !!target.vehicle;
         if (state.legShots === 1) {
             // First shot: Standard trip/ragdoll
-            target.call('Client:ForceRagdoll', [
-                2000
-            ]);
+            if (!isInVehicle) {
+                target.call('Client:ForceRagdoll', [
+                    2000
+                ]);
+            }
         } else if (state.legShots >= 2 && !target.getVariable('isLimping')) {
             // Second/Multiple shots: Permanent Limp
             target.setVariable('isLimping', true);
@@ -4268,6 +7845,19 @@ InventoryManager.registerUsableItem('carkeys2', async (player, item)=>{
         }
         const currentState = vehicle.getVariable('engine') || false;
         const newState = !currentState;
+        if (newState) {
+            const fuelLevel = Number(vehicle.getVariable('fuelLevel'));
+            if (Number.isFinite(fuelLevel) && fuelLevel <= 0) {
+                vehicle.setVariable('engine', false);
+                vehicle.setVariable('engineState', false);
+                mp.players.call('client:vehicle:setEngine', [
+                    vehicle.id,
+                    false
+                ]);
+                Chat.SendMessageToPlayer(player, "Nu poti porni motorul: rezervorul este gol.", 'error');
+                return;
+            }
+        }
         vehicle.setVariable('engine', newState);
         vehicle.setVariable('engineState', newState);
         mp.players.call('client:vehicle:setEngine', [
@@ -4357,11 +7947,6 @@ mp.events.add('handcuffs:apply', async (officer, targetRemoteId)=>{
                 ]);
             }
         }, 3000);
-        setTimeout(async ()=>{
-            if (mp.players.exists(officer)) {
-                await InventoryManager.removeItem(officer, 'handcuffs', 1);
-            }
-        }, 3000);
         Chat.SendMessageToPlayer(officer, `Ai incatusat pe ${target.name}`, 'success');
         Chat.SendMessageToPlayer(target, `${officer.name} te-a incatusat!`, 'error');
     }, 100);
@@ -4429,6 +8014,18 @@ InventoryManager.registerUsableItem('id_card_driver_license', async (player, ite
 InventoryManager.registerUsableItem('phone', async (player, _item)=>{
     player.call('phone:ui:open');
 });
+// --- Planting ---
+for (const definition of PlantDefinitions){
+    InventoryManager.registerUsableItem(definition.seedItem, async (player, item)=>{
+        await usePlantSeedItem(player, item);
+    });
+}
+InventoryManager.registerUsableItem('watering_can_full', async (player, _item)=>{
+    await usePlantTreatmentItem(player, 'water', 'watering_can_full');
+});
+InventoryManager.registerUsableItem('farm_fertilizer', async (player, _item)=>{
+    await usePlantTreatmentItem(player, 'fertilizer', 'farm_fertilizer');
+});
 // --- Toolbox ---
 InventoryManager.registerUsableItem('toolbox', async (player, item)=>{
     player.call('toolbox:use', [
@@ -4470,1839 +8067,11 @@ InventoryManager.registerUsableItem('laptop', async (player, item)=>{
         JSON.stringify(item)
     ]);
 });
-
-//id, name, lock(int), position(x,y,z)(jsonb)
-const Doors = sequelize.define('Doors', {
-    id: {
-        type: sequelize$1.DataTypes.INTEGER,
-        primaryKey: true,
-        autoIncrement: true
-    },
-    name: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false,
-        defaultValue: 'Usa'
-    },
-    lock: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false,
-        defaultValue: 0 // 0 = locked, 1 = unlocked
-    },
-    position: {
-        type: sequelize$1.DataTypes.JSONB,
-        allowNull: false,
-        defaultValue: {}
-    },
-    model: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false
-    },
-    factionOrJob: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: true
-    }
-}, {
-    timestamps: true,
-    createdAt: 'created_at',
-    updatedAt: 'updated_at'
-});
-
-var Doors$1 = /*#__PURE__*/Object.freeze({
-	__proto__: null,
-	'default': Doors
-});
-
-const Garage = sequelize.define('Garage', {
-    id: {
-        type: sequelize$1.DataTypes.INTEGER,
-        primaryKey: true,
-        autoIncrement: true
-    },
-    name: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false
-    },
-    type: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false,
-        defaultValue: 'car',
-        validate: {
-            isIn: [
-                [
-                    'car',
-                    'boat',
-                    'plane',
-                    'truck',
-                    'motorcycle',
-                    'trailers'
-                ]
-            ]
-        }
-    },
-    position: {
-        type: sequelize$1.DataTypes.JSONB,
-        allowNull: false
-    },
-    blipSprite: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false,
-        defaultValue: 357
-    },
-    blipColor: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false,
-        defaultValue: 0
-    },
-    blipScale: {
-        type: sequelize$1.DataTypes.FLOAT,
-        allowNull: false,
-        defaultValue: 1.0
-    }
-}, {
-    tableName: 'garages',
-    timestamps: false
-});
-
-const OwnedVehicle = sequelize.define('OwnedVehicle', {
-    id: {
-        type: sequelize$1.DataTypes.INTEGER,
-        primaryKey: true,
-        autoIncrement: true
-    },
-    ownerRgscId: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false
-    },
-    name: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false
-    },
-    model: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false
-    },
-    plate: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false,
-        unique: true
-    },
-    seats: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false,
-        defaultValue: 4
-    },
-    trunk: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false,
-        defaultValue: 50
-    },
-    tuning: {
-        type: sequelize$1.DataTypes.JSONB,
-        allowNull: false,
-        defaultValue: {}
-    },
-    type: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false,
-        defaultValue: 'car',
-        validate: {
-            isIn: [
-                [
-                    'car',
-                    'boat',
-                    'plane',
-                    'truck',
-                    'motorcycle',
-                    'trailers'
-                ]
-            ]
-        }
-    },
-    fuel: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false,
-        defaultValue: 100
-    },
-    parked: {
-        type: sequelize$1.DataTypes.BOOLEAN,
-        allowNull: false,
-        defaultValue: true
-    },
-    owner: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false,
-        defaultValue: 0
-    },
-    extra_mods: {
-        type: sequelize$1.DataTypes.JSONB,
-        allowNull: false,
-        defaultValue: []
-    },
-    engine_data: {
-        type: sequelize$1.DataTypes.JSONB,
-        allowNull: false,
-        defaultValue: {
-            mileage: 0,
-            mileageSinceLastOilChange: 0,
-            mileageSinceLastBrakingPadsChange: 0,
-            engineHealth: 1000,
-            transmissionHealth: 1000
-        }
-    },
-    vehPrice: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false,
-        defaultValue: 0
-    },
-    suspended: {
-        type: sequelize$1.DataTypes.BOOLEAN,
-        allowNull: false,
-        defaultValue: false
-    },
-    canSell: {
-        type: sequelize$1.DataTypes.BOOLEAN,
-        allowNull: false,
-        defaultValue: true
-    },
-    expireTimestamp: {
-        type: sequelize$1.DataTypes.BIGINT,
-        allowNull: true,
-        defaultValue: null
-    },
-    vehicleTag: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: true,
-        defaultValue: null
-    }
-}, {
-    tableName: 'owned_vehicles',
-    timestamps: false,
-    indexes: [
-        {
-            fields: [
-                'ownerRgscId'
-            ]
-        }
-    ]
-});
-
-var OwnedVehicles = /*#__PURE__*/Object.freeze({
-	__proto__: null,
-	OwnedVehicle: OwnedVehicle
-});
-
-class ModifiedVehicle extends sequelize$1.Model {
-}
-ModifiedVehicle.init({
-    id: {
-        type: sequelize$1.DataTypes.INTEGER,
-        autoIncrement: true,
-        primaryKey: true
-    },
-    plate: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false,
-        unique: true
-    },
-    tuning: {
-        type: sequelize$1.DataTypes.JSONB,
-        defaultValue: {}
-    }
-}, {
-    sequelize,
-    tableName: 'modified_vehicles'
-});
-
-// Check if player has car key for vehicle
-function hasCarKey(player, plate) {
-    const inventory = InventoryManager.getPlayerInventory(player);
-    if (!inventory) return false;
-    const hasKey = inventory.items.some((item)=>item && item.name === 'carkeys2' && item.metadata && item.metadata.plate === plate);
-    return hasKey;
-}
-// 1. Toggle Lock (Preserved)
-mp.events.addProc('vehicle:toggleLock', async (player)=>{
-    const vehicle = player.vehicle ? player.vehicle : getClosestVehicle(player.position, 5.0);
-    if (!vehicle) return {
-        success: false,
-        message: "No vehicle found"
-    };
-    const plate = vehicle.numberPlate?.trim();
-    if (!plate) return {
-        success: false,
-        message: "Invalid vehicle"
-    };
-    const hasKey = hasCarKey(player, plate);
-    const isAdmin = plate.toUpperCase() === 'ADMIN';
-    const isJobVehicle = !!vehicle.getVariable('isJobVehicle');
-    let hasFactionAccess = false;
-    const factionId = vehicle.getVariable('factionId');
-    if (factionId) {
-        const playerData = await Core.GetPlayerData(player);
-        if (playerData) {
-            hasFactionAccess = await isMemberOfFactionId(factionId, playerData.id);
-        }
-    }
-    if (!isAdmin && !hasKey && !hasFactionAccess && !isJobVehicle) {
-        return {
-            success: false,
-            message: "You don't have the keys"
-        };
-    }
-    const isLocked = !!vehicle.getVariable('locked');
-    const newState = !isLocked;
-    vehicle.setVariable('locked', newState);
-    vehicle.locked = newState;
-    mp.players.callInRange(vehicle.position, 50, 'client:vehicleLockEffect', [
-        vehicle.id,
-        newState
-    ]);
-    return {
-        success: true,
-        message: newState ? "Vehicle Locked" : "Vehicle Unlocked",
-        state: newState
-    };
-});
-// 2. Toggle Engine
-mp.events.addProc('vehicle:toggleEngine', async (player)=>{
-    let vehicle = player.vehicle;
-    let isInside = true;
-    if (!vehicle) {
-        vehicle = getClosestVehicle(player.position, 5.0);
-        isInside = false;
-    }
-    if (!vehicle) return {
-        success: false,
-        message: "No vehicle found"
-    };
-    const plate = vehicle.numberPlate?.trim();
-    if (!plate) return {
-        success: false,
-        message: "Invalid vehicle"
-    };
-    const isAdmin = plate.toUpperCase() === 'ADMIN';
-    const isJobVehicle = !!vehicle.getVariable('isJobVehicle');
-    console.log(`[DEBUG] ToggleEngine - Plate: ${plate} | IsAdmin: ${isAdmin} | IsInside: ${isInside} | IsJobVehicle: ${isJobVehicle}`);
-    if (!isAdmin && !isJobVehicle) {
-        if (player.vehicle !== vehicle) {
-            console.log(`[DEBUG] Blocked: Not inside non-admin vehicle`);
-            return {
-                success: false,
-                message: "You must be in the vehicle"
-            };
-        }
-        if (player.dist(vehicle.position) > 10.0) return {
-            success: false,
-            message: "Too far from vehicle"
-        };
-        let isDriver = false;
-        if (vehicle.getOccupant(0) === player) isDriver = true;
-        if (!isDriver) return {
-            success: false,
-            message: "You must be the driver"
-        };
-    } else {
-        console.log(`[DEBUG] Bypassing checks for ADMIN/JOB vehicle`);
-    }
-    const hasKey = hasCarKey(player, plate);
-    let hasFactionAccess = false;
-    const factionId = vehicle.getVariable('factionId');
-    const playerData = await Core.GetPlayerData(player);
-    console.log(`[DEBUG] ToggleEngine - Plate: ${plate} | IsAdmin: ${isAdmin} | HasKey: ${hasKey} | FactionID: ${factionId} | PlayerID: ${player.id} | DBID: ${playerData?.id}`);
-    if (factionId && playerData) {
-        hasFactionAccess = await isMemberOfFactionId(factionId, playerData.id);
-        console.log(`[DEBUG] ToggleEngine - HasFactionAccess: ${hasFactionAccess}`);
-    }
-    if (!isAdmin && !hasKey && !hasFactionAccess && !isJobVehicle) {
-        console.log(`[DEBUG] ToggleEngine - ACCESS DENIED`);
-        return {
-            success: false,
-            message: "You don't have the keys"
-        };
-    }
-    const currentState = !!vehicle.getVariable('engine');
-    const newState = !currentState;
-    console.log(`[DEBUG] Setting Engine State: ${newState} (Old: ${currentState})`);
-    vehicle.setVariable('engine', newState);
-    vehicle.setVariable('engineState', newState);
-    mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [
-        vehicle.id,
-        newState
-    ]);
-    return {
-        success: true,
-        message: newState ? "Engine Started" : "Engine Stopped",
-        state: newState
-    };
-});
-// 3. Auto-Start Job Vehicle (called when driver enters a job vehicle)
-// Sets the engine variable server-side so all clients see it as ON
-mp.events.add('vehicle:autoStartJobVehicle', (player, vehicleRemoteId)=>{
-    const vehicle = mp.vehicles.at(vehicleRemoteId);
-    if (!vehicle) return;
-    const isJobVehicle = !!vehicle.getVariable('isJobVehicle');
-    if (!isJobVehicle) return; // Safety guard — only allow for job vehicles
-    // Only auto-start if not already marked as on
-    const currentState = !!vehicle.getVariable('engine');
-    if (!currentState) {
-        console.log(`[DEBUG] AutoStartJobVehicle - Vehicle ${vehicleRemoteId} engine set to ON by player ${player.id}`);
-        vehicle.setVariable('engine', true);
-        vehicle.setVariable('engineState', true);
-        mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [
-            vehicle.id,
-            true
-        ]);
-    }
-});
-// 4. Set Vehicle Variable (for client-side state sync)
-mp.events.add('vehicle:setVariable', (_player, vehicleRemoteId, varName, value)=>{
-    const vehicle = mp.vehicles.at(vehicleRemoteId);
-    if (!vehicle) return;
-    const allowedVars = [
-        'interiorLightOn',
-        'hazardLightsOn',
-        'window_0_down',
-        'window_1_down',
-        'window_2_down',
-        'window_3_down'
-    ];
-    if (!allowedVars.includes(varName)) return;
-    vehicle.setVariable(varName, value);
-});
-// Helper
-function getClosestVehicle(pos, range) {
-    let closest = null;
-    let minDist = range;
-    mp.vehicles.forEachInRange(pos, range, (veh)=>{
-        const dist = opDist(pos, veh.position);
-        if (dist < minDist) {
-            minDist = dist;
-            closest = veh;
-        }
-    });
-    return closest;
-}
-function opDist(v1, v2) {
-    return Math.sqrt(Math.pow(v1.x - v2.x, 2) + Math.pow(v1.y - v2.y, 2) + Math.pow(v1.z - v2.z, 2));
-}
-
-const normalizeVehicleType$4 = (value)=>{
-    const normalized = String(value || 'car').trim().toLowerCase();
-    if (normalized === 'trailer') return 'trailers';
-    return normalized;
-};
-function isVehicleSpawned$1(plate, spawnedByRgscId) {
-    const sanitizedPlate = plate.replace(/\s/g, '');
-    const vehicles = mp.vehicles.toArray();
-    return vehicles.some((v)=>{
-        const plateMatch = v.numberPlate.replace(/\s/g, '') === sanitizedPlate;
-        if (!plateMatch) return false;
-        if (spawnedByRgscId) return v.getVariable('spawnedByRgscId') === spawnedByRgscId;
-        return true;
-    });
-}
-class GarageManager {
-    async enterGarage(player, garageId) {
-        // Find garage to ensure it exists and maybe filter by type
-        const garage = this.garages.find((g)=>g.id === garageId);
-        if (!garage) return;
-        try {
-            const playerData = await Core.GetPlayerData(player);
-            const maxSlots = playerData ? getMaxGarageSlots(playerData, garage.type) : Config.Tax.defaultGarageSlots.car;
-            const targetTypes = garage.type === 'car' ? [
-                'car',
-                'motorcycle'
-            ] : [
-                garage.type
-            ];
-            console.log(`[GARAGE] Player ${player.name} (RGSC: ${player.rgscId}) entering garage ${garage.id} (Type: ${garage.type}). Fetching vehicles of types: ${targetTypes}`);
-            // Fetch owned vehicles for this player using rgscId
-            const vehicles = await OwnedVehicle.findAll({
-                where: {
-                    ownerRgscId: player.rgscId,
-                    type: {
-                        [sequelize$1.Op.in]: targetTypes
-                    }
-                },
-                raw: true
-            });
-            console.log(`[GARAGE] Found ${vehicles.length} vehicles for player ${player.name}`);
-            if (vehicles.length > 0) {
-                console.log(`[GARAGE] Vehicle types found: ${Array.from(new Set(vehicles.map((v)=>v.type))).join(', ')}`);
-            }
-            // Sort: non-suspended first, then suspended
-            const sorted = vehicles.sort((a, b)=>{
-                if (a.suspended && !b.suspended) return 1;
-                if (!a.suspended && b.suspended) return -1;
-                return 0;
-            });
-            // Limit to maxSlots
-            const limited = sorted.slice(0, maxSlots);
-            // OPTIMIZATION: Create a map of spawned vehicles by plate for O(1) lookup
-            const spawnedVehiclesByPlate = new Map();
-            mp.vehicles.forEach((worldVeh)=>{
-                spawnedVehiclesByPlate.set(worldVeh.numberPlate.replace(/\s/g, ''), worldVeh);
-            });
-            // Map to UI format — use live fuelLevel for spawned vehicles
-            const uiVehicles = limited.map((v)=>{
-                const sanitizedPlate = v.plate.replace(/\s/g, '');
-                const worldVeh = spawnedVehiclesByPlate.get(sanitizedPlate);
-                const spawned = worldVeh !== undefined && worldVeh.getVariable('spawnedByRgscId') === player.rgscId;
-                // If vehicle is spawned, read the live fuel variable instead of stale DB value
-                let fuel = v.fuel ?? 100;
-                if (worldVeh) {
-                    const liveFuel = worldVeh.getVariable('fuelLevel');
-                    if (typeof liveFuel === 'number') {
-                        fuel = liveFuel;
-                    }
-                }
-                return {
-                    id: v.id,
-                    model: v.model,
-                    name: v.name,
-                    type: v.type,
-                    plate: v.plate,
-                    parked: v.parked,
-                    spawned,
-                    fuel,
-                    vehPrice: v.vehPrice || 0,
-                    suspended: v.suspended || false,
-                    canSell: v.canSell !== false,
-                    vehicleTag: v.vehicleTag || null,
-                    expireTimestamp: v.expireTimestamp || null,
-                    engineData: v.engine_data || {},
-                    taxAmount: Math.floor((v.vehPrice || 0) * Config.Tax.vehicleTaxRate)
-                };
-            });
-            player.call('Garage:Open', [
-                JSON.stringify(uiVehicles),
-                maxSlots
-            ]);
-        } catch (e) {
-            console.error('Error fetching owned vehicles', e);
-            player.call('Garage:Open', [
-                JSON.stringify([]),
-                Config.Tax.defaultGarageSlots.car
-            ]);
-        }
-    }
-    async refreshGarage(player, garageId) {
-        // Same logic as enterGarage but for refresh
-        await this.enterGarage(player, garageId);
-    }
-    async loadGarages() {
-        try {
-            const data = await Garage.findAll({
-                raw: true
-            });
-            this.garages = data;
-            console.log(`Loaded ${this.garages.length} garages.`);
-            this.updateClientGarages();
-        } catch (error) {
-            console.error('Failed to load garages', error);
-        }
-    }
-    updateClientGarages() {
-        mp.players.call('Garage:UpdateGarages', [
-            JSON.stringify(this.garages)
-        ]);
-    }
-    async getGarages() {
-        if (this.garages.length === 0) {
-            await this.loadGarages();
-        }
-        return JSON.stringify(this.garages);
-    }
-    // Admin Methods
-    async saveGarage(player, garageJson) {
-        try {
-            const data = JSON.parse(garageJson);
-            data.type = normalizeVehicleType$4(data.type);
-            // Validate data
-            if (!data.name || !data.position) return;
-            if (data.id === -1) {
-                // Create
-                await Garage.create({
-                    name: data.name,
-                    type: data.type || 'car',
-                    position: data.position,
-                    blipSprite: data.blipSprite,
-                    blipColor: data.blipColor,
-                    blipScale: data.blipScale
-                });
-                // Refresh list from DB to get ID and clean data
-                await this.loadGarages();
-                // Notify admin with updated list (or just refresh everyone)
-                player.call('GarageAdmin:Open', [
-                    JSON.stringify(this.garages)
-                ]);
-            } else {
-                // Update
-                await Garage.update({
-                    name: data.name,
-                    type: data.type,
-                    position: data.position,
-                    blipSprite: data.blipSprite,
-                    blipColor: data.blipColor,
-                    blipScale: data.blipScale
-                }, {
-                    where: {
-                        id: data.id
-                    }
-                });
-                await this.loadGarages(); // Reload all to keep sync
-                player.call('GarageAdmin:Open', [
-                    JSON.stringify(this.garages)
-                ]);
-            }
-        } catch (e) {
-            console.error('Error saving garage', e);
-        }
-    }
-    async deleteGarage(player, id) {
-        try {
-            await Garage.destroy({
-                where: {
-                    id
-                }
-            });
-            await this.loadGarages();
-            player.call('GarageAdmin:Open', [
-                JSON.stringify(this.garages)
-            ]);
-        } catch (e) {
-            console.error('Error deleting garage', e);
-        }
-    }
-    sendPlayerPos(player, field) {
-        const pos = player.position;
-        const heading = player.heading || 0;
-        console.log(`Server: Sending pos to ${player.name} for ${field}: ${pos.x}, ${pos.y}, ${pos.z}`);
-        player.call('GarageAdmin:ReceivePos', [
-            field,
-            pos.x,
-            pos.y,
-            pos.z,
-            heading
-        ]);
-    }
-    async spawnVehicle(player, vehicleId) {
-        try {
-            let vehData = null;
-            if (typeof vehicleId === 'string' && vehicleId.startsWith('FAC_')) {
-                // FAC_factionId_index
-                const parts = vehicleId.split('_');
-                const factionId = parseInt(parts[1]);
-                const vehicleIdx = parseInt(parts[2]);
-                const faction = await Faction.findByPk(factionId);
-                if (!faction) return;
-                const vehicles = faction.vehicles || [];
-                if (vehicleIdx < 0 || vehicleIdx >= vehicles.length) return;
-                vehData = vehicles[vehicleIdx];
-            } else {
-                vehData = await OwnedVehicle.findOne({
-                    where: {
-                        id: vehicleId
-                    }
-                });
-            }
-            if (!vehData) return;
-            // VIP Check
-            if (vehData.vehicleTag === 'VIP') {
-                const playerData = await Core.GetPlayerData(player);
-                if (!playerData || !getActiveVipType(playerData)) {
-                    player.call('Notifications:Show', [
-                        'error',
-                        'Eroare',
-                        'Nu ai un grad de VIP'
-                    ]);
-                    return;
-                }
-            }
-            if (isVehicleSpawned$1(vehData.plate, player.rgscId)) {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Error',
-                    'Vehiculul este deja spawnat!'
-                ]);
-                return;
-            }
-            // Check for 0 fuel level
-            if (vehData.fuel != null && Math.round(vehData.fuel) <= 0) {
-                player.call('Garage:ShowEmergencyRefuelModal', [
-                    vehicleId,
-                    500,
-                    'spawn'
-                ]);
-                return;
-            }
-            await this.spawnVehicleDirect(player, vehicleId, vehData);
-        } catch (e) {
-            console.error('Spawn Vehicle Error', e);
-        }
-    }
-    async spawnVehicleDirect(player, vehicleId, vehData) {
-        try {
-            // Spawn logic
-            const pos = player.position;
-            const heading = player.heading || 0;
-            const vehicle = mp.vehicles.new(mp.joaat(vehData.model), new mp.Vector3(pos.x + 2, pos.y, pos.z), {
-                numberPlate: vehData.plate,
-                heading: heading,
-                color: [
-                    [
-                        255,
-                        255
-                    ],
-                    [
-                        255,
-                        255
-                    ]
-                ]
-            });
-            vehicle.controller = player;
-            // Set Data
-            if (vehData.id) vehicle.setVariable('ownedVehicleId', vehData.id);
-            if (vehData.ownerRgscId) vehicle.setVariable('ownerRgscId', vehData.ownerRgscId);
-            vehicle.setVariable('spawnedByRgscId', player.rgscId);
-            // Set Faction ID if present (parsed from ID string)
-            if (typeof vehicleId === 'string' && vehicleId.startsWith('FAC_')) {
-                const parts = vehicleId.split('_');
-                const fId = parseInt(parts[1]);
-                vehicle.setVariable('factionId', fId);
-            }
-            vehicle.setVariable('fuelLevel', vehData.fuel != null ? Math.round(vehData.fuel) : 100);
-            // Load Tuning
-            const sanitizedPlate = vehData.plate.replace(/\s/g, '');
-            const modVeh = await ModifiedVehicle.findOne({
-                where: {
-                    plate: sanitizedPlate
-                }
-            });
-            if (modVeh && modVeh.tuning) {
-                vehicle.setVariable('tuning', modVeh.tuning);
-            }
-            vehicle.setVariable('extra_mods', vehData.extra_mods || []);
-            vehicle.setVariable('engine_data', vehData.engine_data || {});
-            setTimeout(()=>{
-                if (mp.players.exists(player)) player.putIntoVehicle(vehicle, 0);
-            }, 500);
-            vehicle.setVariable('engine', false);
-            vehicle.setVariable('engineState', false);
-            // Give keys to owner for personal vehicles if they don't have one
-            if (typeof vehicleId !== 'string' || !vehicleId.startsWith('FAC_')) {
-                if (!hasCarKey(player, vehData.plate)) {
-                    InventoryManager.addItem(player, 'carkeys2', 1, {
-                        plate: vehData.plate
-                    });
-                }
-            }
-            player.call('Garage:UpdateVehicleState', [
-                vehicleId,
-                true
-            ]);
-            player.call('Notifications:Show', [
-                'success',
-                'Garaj',
-                'Vehicul spawnat cu succes!'
-            ]);
-        } catch (e) {
-            console.error('Spawn Vehicle Error', e);
-        }
-    }
-    async storeVehicle(player, vehicleId) {
-        try {
-            // Player must be seated in the vehicle they want to park
-            const worldVehicle = player.vehicle;
-            if (!worldVehicle || !mp.vehicles.exists(worldVehicle)) {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Error',
-                    'Trebuie sa fii in vehicul pentru a-l parca!'
-                ]);
-                return;
-            }
-            await this.storeVehicleDirect(player, worldVehicle, vehicleId);
-        } catch (e) {
-            console.error('Store Vehicle Error', e);
-        }
-    }
-    async requestStoreVehicle(player, vehicleId) {
-        try {
-            const vehData = await OwnedVehicle.findOne({
-                where: {
-                    id: vehicleId
-                }
-            });
-            if (!vehData) return;
-            // OPTIMIZATION: Use direct lookup if possible, or indexed search
-            let targetVehicle = null;
-            const isFaction = typeof vehicleId === 'string' && vehicleId.startsWith('FAC_');
-            const sanitizedPlate = vehData.plate.replace(/\s/g, '');
-            mp.vehicles.forEach((v)=>{
-                if (targetVehicle) return;
-                const plateMatch = v.numberPlate && v.numberPlate.replace(/\s/g, '') === sanitizedPlate;
-                if (plateMatch) {
-                    if (isFaction) {
-                        if (v.getVariable('spawnedByRgscId') === player.rgscId) {
-                            targetVehicle = v;
-                        }
-                    } else {
-                        targetVehicle = v;
-                    }
-                }
-            });
-            if (!targetVehicle) {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Error',
-                    'Vehiculul nu este pe harta.'
-                ]);
-                return;
-            }
-            // Check for 0 fuel level
-            const currentFuel = targetVehicle.getVariable('fuelLevel');
-            if (typeof currentFuel === 'number' && Math.round(currentFuel) <= 0) {
-                player.call('Garage:ShowEmergencyRefuelModal', [
-                    vehicleId,
-                    500,
-                    'park'
-                ]);
-                return;
-            }
-            // Check if player is inside it
-            const worldVehicle = player.vehicle;
-            if (worldVehicle && mp.vehicles.exists(worldVehicle) && worldVehicle.numberPlate.replace(/\s/g, '') === vehData.plate.replace(/\s/g, '')) {
-                // Player is inside it, park it normally, no modal
-                await this.storeVehicleDirect(player, worldVehicle, vehicleId);
-                return;
-            }
-            // Player is NOT inside it. Calculate distance.
-            const dist = player.dist(targetVehicle.position);
-            const distanceKm = dist / 1000;
-            let cost = Math.ceil(distanceKm * 2);
-            if (cost < 1) cost = 1; // Minimum $1 just in case, or 0 if we want it free nearby
-            // Prompt client modal
-            player.call('Garage:ShowRemoteParkModal', [
-                vehicleId,
-                cost
-            ]);
-        } catch (e) {
-            console.error('Request Store Vehicle Error', e);
-        }
-    }
-    async getFactionVehicleData(vehicleId) {
-        const parts = vehicleId.split('_');
-        const factionId = parseInt(parts[1]);
-        const vehicleIdx = parseInt(parts[2]);
-        const faction = await Faction.findByPk(factionId);
-        if (!faction) return null;
-        const vehicles = faction.vehicles || [];
-        if (vehicleIdx < 0 || vehicleIdx >= vehicles.length) return null;
-        return vehicles[vehicleIdx];
-    }
-    async confirmRemotePark(player, vehicleId) {
-        try {
-            let vehData = null;
-            const isFaction = typeof vehicleId === 'string' && vehicleId.startsWith('FAC_');
-            if (isFaction) {
-                vehData = await this.getFactionVehicleData(vehicleId);
-            } else {
-                vehData = await OwnedVehicle.findOne({
-                    where: {
-                        id: vehicleId
-                    }
-                });
-            }
-            if (!vehData) return;
-            let targetVehicle = null;
-            const sanitizedPlate = vehData.plate.replace(/\s/g, '');
-            mp.vehicles.forEach((v)=>{
-                if (targetVehicle) return;
-                const plateMatch = v.numberPlate && v.numberPlate.replace(/\s/g, '') === sanitizedPlate;
-                if (plateMatch) {
-                    if (isFaction) {
-                        if (v.getVariable('spawnedByRgscId') === player.rgscId) {
-                            targetVehicle = v;
-                        }
-                    } else {
-                        targetVehicle = v;
-                    }
-                }
-            });
-            if (!targetVehicle) {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Eroare',
-                    'Vehiculul a fost deja despawnat sau nu este gasit.'
-                ]);
-                return;
-            }
-            const dist = player.dist(targetVehicle.position);
-            const distanceKm = dist / 1000;
-            let cost = Math.ceil(distanceKm * 2);
-            if (cost < 1) cost = 1;
-            // Take money
-            const playerData = await Core.GetPlayerData(player);
-            if (!playerData || !playerData.money) return;
-            if (playerData.money.cash >= cost) {
-                playerData.money.cash -= cost;
-            } else if (playerData.money.bank >= cost) {
-                playerData.money.bank -= cost;
-            } else {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Eroare',
-                    `Nu ai suficienti bani (costa $${cost}).`
-                ]);
-                return;
-            }
-            await Core.SavePlayer(player, playerData);
-            await Core.SavePlayerToDatabase(player);
-            // Store it
-            await this.storeVehicleDirect(player, targetVehicle, vehicleId);
-            player.call('Notifications:Show', [
-                'success',
-                'Garaj',
-                `Ai platit $${cost} pentru a parca vehiculul de la distanta.`
-            ]);
-        } catch (e) {
-            console.error('Confirm Remote Park Error', e);
-        }
-    }
-    async confirmEmergencyRefuel(player, vehicleId, action) {
-        try {
-            let vehData = null;
-            if (typeof vehicleId === 'string' && vehicleId.startsWith('FAC_')) {
-                const parts = vehicleId.split('_');
-                const factionId = parseInt(parts[1]);
-                const vehicleIdx = parseInt(parts[2]);
-                const faction = await Faction.findByPk(factionId);
-                if (!faction) return;
-                vehData = faction.vehicles[vehicleIdx];
-            } else {
-                vehData = await OwnedVehicle.findOne({
-                    where: {
-                        id: vehicleId
-                    }
-                });
-            }
-            if (!vehData) return;
-            const cost = 500;
-            // Take money
-            const playerData = await Core.GetPlayerData(player);
-            if (!playerData || !playerData.money) return;
-            if (playerData.money.cash >= cost) {
-                playerData.money.cash -= cost;
-            } else if (playerData.money.bank >= cost) {
-                playerData.money.bank -= cost;
-            } else {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Eroare',
-                    `Nu ai suficienti bani (costa $${cost}).`
-                ]);
-                return;
-            }
-            await Core.SavePlayer(player, playerData);
-            await Core.SavePlayerToDatabase(player);
-            // Update fuel in DB
-            if (typeof vehicleId !== 'string' || !vehicleId.startsWith('FAC_')) {
-                const sanitizedPlate = vehData.plate.replace(/\s/g, '');
-                await OwnedVehicle.update({
-                    fuel: 20
-                }, {
-                    where: {
-                        plate: sanitizedPlate
-                    }
-                });
-            } else {
-                // Faction vehicles handle fuel differently usually, but let's update vehData locally for spawning
-                vehData.fuel = 20;
-            }
-            if (action === 'spawn') {
-                await this.spawnVehicleDirect(player, vehicleId, vehData);
-                player.call('Notifications:Show', [
-                    'success',
-                    'Garaj',
-                    `Ai platit $${cost} pentru alimentarea de urgenta si spawnarea vehiculului.`
-                ]);
-            } else {
-                // action === 'park'
-                let targetVehicle = null;
-                mp.vehicles.forEach((v)=>{
-                    if (v.numberPlate && v.numberPlate.replace(/\s/g, '') === vehData.plate.replace(/\s/g, '')) {
-                        targetVehicle = v;
-                    }
-                });
-                if (!targetVehicle) {
-                    player.call('Notifications:Show', [
-                        'error',
-                        'Eroare',
-                        'Vehiculul a fost deja despawnat sau nu este gasit.'
-                    ]);
-                    return;
-                }
-                // Store it
-                await this.storeVehicleDirect(player, targetVehicle, vehicleId, true);
-                player.call('Notifications:Show', [
-                    'success',
-                    'Garaj',
-                    `Ai platit $${cost} pentru alimentarea de urgenta.`
-                ]);
-            }
-        } catch (e) {
-            console.error('Confirm Emergency Refuel Error', e);
-        }
-    }
-    async storeVehicleDirect(player, worldVehicle, vehicleId, skipFuelUpdate = false) {
-        try {
-            const plate = worldVehicle.numberPlate;
-            if (!skipFuelUpdate) {
-                // Save fuel level to DB before destroying
-                const currentFuel = worldVehicle.getVariable('fuelLevel');
-                if (typeof currentFuel === 'number') {
-                    const sanitizedPlate = plate.replace(/\s/g, '');
-                    const isFaction = typeof vehicleId === 'string' && vehicleId.startsWith('FAC_');
-                    if (!isFaction) {
-                        await OwnedVehicle.update({
-                            fuel: Math.round(currentFuel)
-                        }, {
-                            where: {
-                                plate: sanitizedPlate
-                            }
-                        });
-                    }
-                }
-            }
-            // Remove keys for this plate from player's inventory
-            const inventory = InventoryManager.getPlayerInventory(player);
-            if (inventory && inventory.items) {
-                const keyIndex = inventory.items.findIndex((item)=>item && item.name === 'carkeys2' && item.metadata && item.metadata.plate === plate);
-                if (keyIndex !== -1) {
-                    inventory.items[keyIndex] = null;
-                    await InventoryManager.updatePlayerInventory(player, inventory);
-                }
-            }
-            worldVehicle.destroy();
-            player.call('Garage:UpdateVehicleState', [
-                vehicleId,
-                false
-            ]);
-            player.call('Notifications:Show', [
-                'success',
-                'Garaj',
-                'Vehicul parcat cu succes!'
-            ]);
-        } catch (e) {
-            console.error('Store Vehicle Direct Error', e);
-        }
-    }
-    async quickSellVehicle(player, vehicleId) {
-        try {
-            const vehicle = await OwnedVehicle.findOne({
-                where: {
-                    id: vehicleId,
-                    ownerRgscId: Number(player.rgscId)
-                }
-            });
-            if (!vehicle) {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Eroare',
-                    'Vehiculul nu a fost gasit!'
-                ]);
-                return;
-            }
-            // Check if vehicle can be sold
-            if (vehicle.canSell === false) {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Eroare',
-                    'Acest vehicul nu poate fi vandut!'
-                ]);
-                return;
-            }
-            // Check if vehicle is currently spawned
-            if (isVehicleSpawned$1(vehicle.plate)) {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Eroare',
-                    'Nu poti vinde un vehicul care este scos din garaj!'
-                ]);
-                return;
-            }
-            const vehPrice = Number(vehicle.vehPrice || 0);
-            const sellPrice = Math.floor(vehPrice * Config.Tax.quickSellRate);
-            // Add money to player
-            const playerData = await Core.GetPlayerData(player);
-            if (!playerData) {
-                player.call('Notifications:Show', [
-                    'error',
-                    'Eroare',
-                    'Nu s-au putut incarca datele jucatorului!'
-                ]);
-                return;
-            }
-            if (!playerData.money) playerData.money = {
-                cash: 0,
-                bank: 0
-            };
-            playerData.money.bank += sellPrice;
-            await Core.SavePlayer(player, playerData);
-            await Core.SavePlayerToDatabase(player);
-            // Delete vehicle
-            await vehicle.destroy();
-            player.call('Notifications:Show', [
-                'success',
-                'Vanzare Rapida',
-                `Ai vandut ${vehicle.name} pentru $${sellPrice.toLocaleString()}!`
-            ]);
-            console.log(`[GARAGE] Player ${player.name} quick-sold vehicle ${vehicle.name} (${vehicle.plate}) for $${sellPrice}`);
-        } catch (e) {
-            console.error('Quick Sell Error', e);
-            player.call('Notifications:Show', [
-                'error',
-                'Eroare',
-                'A aparut o eroare la vanzare!'
-            ]);
-        }
-    }
-    constructor(){
-        this.garages = [];
-        mp.events.addProc('Garage:GetGarages', ()=>this.getGarages());
-        // Admin Events
-        mp.events.add('GarageAdmin:OpenMenu', (player)=>{
-            player.call('GarageAdmin:Open', [
-                JSON.stringify(this.garages)
-            ]);
-        });
-        mp.events.add('GarageAdmin:SaveGarage', (player, garageJson)=>this.saveGarage(player, garageJson));
-        mp.events.add('GarageAdmin:DeleteGarage', (player, id)=>this.deleteGarage(player, id));
-        mp.events.add('GarageAdmin:RequestPos', (player, field)=>this.sendPlayerPos(player, field));
-        // Garage Interaction Events
-        mp.events.add('Garage:SpawnVehicle', (player, vehicleId)=>this.spawnVehicle(player, vehicleId));
-        mp.events.add('Garage:StoreVehicle', (player, vehicleId)=>this.storeVehicle(player, vehicleId));
-        mp.events.add('Garage:RequestStoreVehicle', (player, vehicleId)=>this.requestStoreVehicle(player, vehicleId));
-        mp.events.add('Garage:ConfirmRemotePark', (player, vehicleId)=>this.confirmRemotePark(player, vehicleId));
-        mp.events.add('Garage:ConfirmEmergencyRefuel', (player, vehicleId, action)=>this.confirmEmergencyRefuel(player, vehicleId, action));
-        mp.events.add('Garage:Enter', (player, garageId)=>this.enterGarage(player, garageId));
-        mp.events.add('Garage:Refresh', (player, garageId)=>this.refreshGarage(player, garageId));
-        mp.events.add('Garage:QuickSell', (player, vehicleId)=>this.quickSellVehicle(player, vehicleId));
-        this.loadGarages();
-    }
-}
-new GarageManager();
-
-// Helper function to check if a player is member of a faction
-async function isMemberOfFaction(factionName, playerId) {
-    try {
-        const faction = await Faction.findOne({
-            where: {
-                name: factionName
-            }
-        });
-        if (!faction) {
-            return {
-                isMember: false,
-                isBoss: false
-            };
-        }
-        const members = faction.members || [];
-        const member = members.find((m)=>m.id === playerId);
-        if (!member) {
-            return {
-                isMember: false,
-                isBoss: false
-            };
-        }
-        // Check if member is boss based on rank
-        const isBoss = member.rank?.isBoss || member.rank?.isLeader || false;
-        return {
-            isMember: true,
-            isBoss,
-            faction,
-            memberData: member
-        };
-    } catch (e) {
-        console.error('[FACTION] Error checking membership:', e);
-        return {
-            isMember: false,
-            isBoss: false
-        };
-    }
-}
-async function isMemberOfFactionId(factionId, playerId) {
-    const faction = await Faction.findByPk(factionId);
-    if (!faction) return false;
-    const members = faction.members || [];
-    const member = members.find((m)=>m.id === playerId);
-    return !!member;
-}
-// Get faction ranks by faction name
-async function getRanks(factionName) {
-    try {
-        console.log('[FACTION] getRanks - getting ranks for:', factionName);
-        const faction = await Faction.findOne({
-            where: {
-                name: factionName
-            }
-        });
-        if (!faction) {
-            console.log('[FACTION] getRanks - faction not found');
-            return [];
-        }
-        const ranks = faction.ranks || [];
-        console.log('[FACTION] getRanks - found', ranks.length, 'ranks');
-        return ranks;
-    } catch (e) {
-        console.error('[FACTION] Error getting ranks:', e);
-        return [];
-    }
-}
-// Get faction members with full info
-async function getMembers(factionName) {
-    try {
-        // If there are no players cached, avoid hitting the DB at all
-        // to prevent unnecessary work / background spam.
-        if (Players.size === 0) {
-            return [];
-        }
-        const faction = await Faction.findOne({
-            where: {
-                name: factionName
-            }
-        });
-        if (!faction) {
-            return [];
-        }
-        const members = faction.members || [];
-        const ranks = faction.ranks || [];
-        // OPTIMIZATION: Create a map of online players by ID for O(1) lookup
-        const onlinePlayersById = new Map();
-        Players.forEach((p)=>onlinePlayersById.set(p.id, p));
-        // Enrich members with rank info and online status
-        const enrichedMembers = members.map((member)=>{
-            const rank = ranks.find((r)=>r.id === member.rank);
-            const onlinePlayer = onlinePlayersById.get(member.id);
-            return {
-                id: member.id,
-                name: member.name,
-                rank: rank?.id || member.rank || 0,
-                rankName: rank?.label || rank?.name || 'Unknown',
-                isBoss: rank?.isBoss || false,
-                status: member.status || 'OFF_DUTY',
-                isOnline: !!onlinePlayer,
-                callSign: member.callSign || 'N/A',
-                badge: member.badge || 'N/A',
-                arrests: member.arrests || 0,
-                fines: member.fines || 0,
-                hours: member.hours || 0,
-                certifications: member.certifications || [],
-                recentReports: member.recentReports || [],
-                disciplinary: member.disciplinary || [],
-                bossNotes: member.bossNotes || ''
-            };
-        });
-        return enrichedMembers;
-    } catch (e) {
-        console.error('[FACTION] Error getting members:', e);
-        return [];
-    }
-}
-const FactionManager = {
-    getAllFactions: async ()=>{
-        // Force reload from database to avoid cache issues
-        const factions = await Faction.findAll();
-        // Reload each faction to get fresh data
-        await Promise.all(factions.map((f)=>f.reload()));
-        return factions;
-    },
-    createFaction: async (name)=>{
-        try {
-            const faction = await Faction.create({
-                name,
-                ranks: [
-                    {
-                        id: 1,
-                        name: 'Leader',
-                        label: 'Leader',
-                        isBoss: true
-                    },
-                    {
-                        id: 0,
-                        name: 'Recruit',
-                        label: 'Recruit',
-                        isBoss: false
-                    }
-                ],
-                members: [],
-                garages: [],
-                vehicles: [],
-                hq_pos: null,
-                blip: 1,
-                blipColor: 1,
-                blipScale: 1.0,
-                factionType: 'legala',
-                zone: null,
-                doorAccess: [],
-                logs: []
-            });
-            return faction;
-        } catch (e) {
-            console.error('[FACTION] Error creating faction:', e);
-            return null;
-        }
-    },
-    deleteFaction: async (id)=>{
-        try {
-            await Faction.destroy({
-                where: {
-                    id
-                }
-            });
-            return true;
-        } catch (e) {
-            console.error('[FACTION] Error deleting faction:', e);
-            return false;
-        }
-    },
-    updateFaction: async (id, data)=>{
-        try {
-            const faction = await Faction.findByPk(id);
-            if (!faction) return false;
-            const oldName = faction.get('name');
-            await faction.update(data);
-            const newName = faction.get('name');
-            // 1. Handle Faction Name Change regarding Doors
-            if (oldName !== newName) {
-                await Doors.update({
-                    factionOrJob: newName
-                }, {
-                    where: {
-                        factionOrJob: oldName
-                    }
-                });
-            }
-            // 2. Handle Door Access Updates
-            if (data.doorAccess && Array.isArray(data.doorAccess)) {
-                const doorIds = data.doorAccess;
-                // Claim new doors
-                if (doorIds.length > 0) {
-                    await Doors.update({
-                        factionOrJob: newName
-                    }, {
-                        where: {
-                            id: {
-                                [sequelize$1.Op.in]: doorIds
-                            }
-                        }
-                    });
-                }
-                // Release removed doors (owned by this faction but not in the new list)
-                await Doors.update({
-                    factionOrJob: null
-                }, {
-                    where: {
-                        factionOrJob: newName,
-                        id: {
-                            [sequelize$1.Op.notIn]: doorIds
-                        }
-                    }
-                });
-            }
-            return true;
-        } catch (e) {
-            console.error('[FACTION] Error updating faction:', e);
-            return false;
-        }
-    },
-    addMember: async (factionId, playerId, name, rank)=>{
-        try {
-            console.log(`[FACTION] FactionManager.addMember: factionId=${factionId}, playerId=${playerId}, name=${name}`);
-            const faction = await Faction.findByPk(factionId);
-            if (!faction) {
-                console.log(`[FACTION] Faction ${factionId} not found`);
-                return false;
-            }
-            const members = faction.members || [];
-            console.log(`[FACTION] Current members count: ${members.length}`);
-            if (members.find((m)=>m.id === playerId)) {
-                console.log(`[FACTION] Player ${playerId} already in faction`);
-                return false;
-            }
-            // Ensure rank is stored as numeric ID only
-            const rankId = typeof rank === 'object' && rank !== null ? rank.id : rank;
-            members.push({
-                id: playerId,
-                name,
-                rank: rankId
-            });
-            console.log(`[FACTION] Pushing new member with rank ID: ${rankId}, new count: ${members.length}`);
-            // CRITICAL: Mark the field as changed so Sequelize saves JSONB arrays
-            faction.changed('members', true);
-            await faction.update({
-                members
-            });
-            console.log(`[FACTION] Database updated successfully`);
-            // Verify the update
-            await faction.reload();
-            const updatedMembers = faction.members || [];
-            console.log(`[FACTION] Verification: members count after reload: ${updatedMembers.length}`);
-            return true;
-        } catch (e) {
-            console.error('[FACTION] Error adding member:', e);
-            return false;
-        }
-    },
-    removeMember: async (factionId, playerId)=>{
-        try {
-            const faction = await Faction.findByPk(factionId);
-            if (!faction) return false;
-            let members = faction.members || [];
-            members = members.filter((m)=>m.id !== playerId);
-            // Mark as changed for JSONB
-            faction.changed('members', true);
-            await faction.update({
-                members
-            });
-            return true;
-        } catch (e) {
-            console.error('[FACTION] Error removing member:', e);
-            return false;
-        }
-    },
-    updateMemberRank: async (factionId, playerId, rank)=>{
-        try {
-            const faction = await Faction.findByPk(factionId);
-            if (!faction) return false;
-            const members = faction.members || [];
-            const member = members.find((m)=>m.id === playerId);
-            if (!member) return false;
-            member.rank = rank;
-            // Mark as changed for JSONB
-            faction.changed('members', true);
-            await faction.update({
-                members
-            });
-            return true;
-        } catch (e) {
-            console.error('[FACTION] Error updating member rank:', e);
-            return false;
-        }
-    },
-    addLog: async (factionId, text)=>{
-        try {
-            const faction = await Faction.findByPk(factionId);
-            if (!faction) return;
-            const logs = faction.logs || [];
-            logs.unshift({
-                time: Date.now(),
-                text
-            });
-            // Limit to 50 logs
-            if (logs.length > 50) logs.pop();
-            // Mark JSONB changed
-            faction.changed('logs', true);
-            await faction.update({
-                logs
-            });
-        } catch (e) {
-            console.error('[FACTION] Error adding log:', e);
-        }
-    }
-};
-// Remote Procedures for Admin Tablet
-mp.events.addProc('faction:getAll', async ()=>{
-    const factions = await FactionManager.getAllFactions();
-    return JSON.stringify(factions);
-});
-mp.events.addProc('faction:create', async (player, name)=>{
-    console.log(`[FACTION] Received create request from ${player.name} for: ${name}`);
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData || playerData.admin < 4) {
-        console.log(`[FACTION] Request denied: Insufficient permissions (Admin: ${playerData?.admin})`);
-        return false;
-    }
-    const faction = await FactionManager.createFaction(name);
-    console.log(`[FACTION] Creation result: ${!!faction}`);
-    return !!faction;
-});
-mp.events.addProc('faction:delete', async (player, id)=>{
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData || playerData.admin < 4) return false;
-    return await FactionManager.deleteFaction(id);
-});
-mp.events.addProc('faction:update', async (player, id, dataJson)=>{
-    console.log(`[FACTION] Received update request from ${player.name} for ID: ${id}`);
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData || playerData.admin < 4) return false;
-    try {
-        const data = JSON.parse(dataJson);
-        return await FactionManager.updateFaction(id, data);
-    } catch (e) {
-        console.error(`[FACTION] Update failed:`, e);
-        return false;
-    }
-});
-mp.events.addProc('faction:addMember', async (player, factionId, targetId, rankJson)=>{
-    console.log(`[FACTION] AddMember called: factionId=${factionId}, targetId=${targetId}`);
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData || playerData.admin < 4) {
-        console.log(`[FACTION] AddMember failed: Permission denied (admin=${playerData?.admin})`);
-        return false;
-    }
-    // Resolve target player
-    const target = Core.GetPlayerById(targetId);
-    if (!target) {
-        console.log(`[FACTION] AddMember failed: Target ID ${targetId} not found.`);
-        return false;
-    }
-    const targetData = await Core.GetPlayerData(target);
-    if (!targetData) {
-        console.log(`[FACTION] AddMember failed: Could not retrieve data for target ID ${targetId}.`);
-        return false;
-    }
-    console.log(`[FACTION] Resolved target: id=${targetData.id}, username=${targetData.name}`);
-    try {
-        const rank = JSON.parse(rankJson);
-        // Use the resolved name and ID from targetData
-        const result = await FactionManager.addMember(factionId, targetData.id, targetData.name, rank);
-        console.log(`[FACTION] AddMember result: ${result}`);
-        return result;
-    } catch (e) {
-        console.error('[FACTION] AddMember error:', e);
-        return false;
-    }
-});
-mp.events.addProc('faction:removeMember', async (player, factionId, targetId)=>{
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData || playerData.admin < 4) return false;
-    return await FactionManager.removeMember(factionId, targetId);
-});
-mp.events.addProc('faction:updateRank', async (player, factionId, targetId, rankJson)=>{
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData || playerData.admin < 4) return false;
-    try {
-        const rank = JSON.parse(rankJson);
-        return await FactionManager.updateMemberRank(factionId, targetId, rank);
-    } catch (e) {
-        return false;
-    }
-});
-mp.events.add('faction:openChest', async (player, factionId, chestId)=>{
-    console.log(`[FACTION] openChest request: Player=${player.name} (${player.rgscId}), FactionID=${factionId}, ChestID=${chestId}`);
-    // 1. Get Faction
-    const faction = await Faction.findByPk(factionId);
-    if (!faction) return;
-    // 2. Validate Player Membership and Rank
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData) return;
-    const members = faction.members || [];
-    const member = members.find((m)=>m.id === playerData.id);
-    if (!member) {
-        console.log(`[FACTION] Member check failed for ${player.name}`);
-        player.outputChatBox("!{original}You are not a member of this faction.");
-        return;
-    }
-    const playerRankId = member.rank ? member.rank.id : 0;
-    // 3. Find Chest
-    const chests = faction.chests || [];
-    const chest = chests.find((c)=>c.id === chestId);
-    if (!chest) {
-        console.log(`[FACTION] Chest ${chestId} not found in faction ${factionId}`);
-        player.outputChatBox("Chest not found.");
-        return;
-    }
-    // 4. Distance Check
-    if (chest.position) {
-        const dist = player.dist(new mp.Vector3(chest.position.x, chest.position.y, chest.position.z));
-        if (dist > 5.0) return;
-    }
-    // 5. Rank Permission Check
-    const rankPut = chest.rankPut || 0;
-    const rankTake = chest.rankTake || 0;
-    const allowPut = chest.allowPut !== false;
-    const allowTake = chest.allowTake !== false;
-    // Boss bypass
-    const isBoss = member.rank && member.rank.isBoss === true;
-    const canPut = isBoss || allowPut && playerRankId >= rankPut;
-    const canTake = isBoss || allowTake && playerRankId >= rankTake;
-    console.log(`[FACTION] Permissions: Put=${canPut} (Allow:${allowPut}, Rank:${rankPut}), Take=${canTake} (Allow:${allowTake}, Rank:${rankTake}) [IsBoss: ${isBoss}, Rank: ${playerRankId}]`);
-    if (!canPut && !canTake) {
-        console.log(`[FACTION] Permission denied. Rank: ${playerRankId}, Put: ${rankPut}, Take: ${rankTake}`);
-        player.outputChatBox("!{original}You do not have permission to access this chest.");
-        return;
-    }
-    // 6. Infinite vs Storage
-    if (chest.isInfinite) {
-        const tempId = `FAC_INF_${factionId}_${chestId}_${player.rgscId}`; // Unique per player
-        const rawItems = chest.items || [];
-        // Map price into metadata so Inventory logic sees it
-        const items = rawItems.map((i)=>({
-                name: i.name,
-                quantity: i.quantity,
-                metadata: {
-                    price: i.price
-                }
-            }));
-        // Reset/Create chest content
-        await InventoryManager.createChestWithItems(tempId, 'temporary', items);
-        console.log(`[FACTION] Calling Inventory:OpenChest for Temp ID: ${tempId}`);
-        // User requested Server -> Client -> Server flow
-        player.call('Faction:Client:OpenChest', [
-            tempId,
-            'temporary',
-            canPut,
-            canTake,
-            true
-        ]);
-    } else {
-        const permId = `FAC_${factionId}_${chestId}`;
-        // Ensure it exists? loadChest logic handles creation if not found.
-        console.log(`[FACTION] Calling Inventory:OpenChest for Permanent ID: ${permId}`);
-        player.call('Faction:Client:OpenChest', [
-            permId,
-            'permanent',
-            canPut,
-            canTake,
-            true
-        ]);
-    }
-});
-// --- Faction Boss Menu Handlers ---
-Chat.RegisterCommand('fmenu', async (player)=>{
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData) return;
-    // Find faction
-    const factions = await Faction.findAll();
-    let playerFaction = null;
-    let memberData = null;
-    for (const fac of factions){
-        const members = fac.members || [];
-        const found = members.find((m)=>m.id === playerData.id);
-        if (found) {
-            playerFaction = fac;
-            memberData = found;
-            break;
-        }
-    }
-    if (!playerFaction) {
-        Chat.SendMessageToPlayer(player, "You are not in a faction.", 'error');
-        return;
-    }
-    // Determine access
-    const isBoss = memberData.rank && memberData.rank.isBoss === true;
-    // Prepare Data
-    const data = {
-        id: playerFaction.id,
-        name: playerFaction.name,
-        money: playerFaction.money || 0,
-        members: playerFaction.members || [],
-        ranks: playerFaction.ranks || [],
-        vehicles: playerFaction.vehicles || [],
-        isBoss: isBoss,
-        myRank: memberData.rank,
-        factionType: playerFaction.factionType,
-        logs: playerFaction.logs || []
-    };
-    console.log(`[FACTION] Opening Menu for ${player.name}. IsBoss: ${isBoss}`);
-    player.call('Faction:Client:OpenMenu', [
-        JSON.stringify(data)
-    ]);
-}, 0);
-mp.events.addProc('Faction:UpdateVehicleRank', async (player, factionId, vehicleId, minRank)=>{
-    // Note: vehicleId here refers to the index in the vehicles array or a unique ID if present?
-    // Usually vehicles in JSONB might not have IDs. Using index is risky if array changes.
-    // Assuming user UI sends current index or we have an ID.
-    // Let's assume vehicles have an 'id' or we use index.
-    // If user says "certain vehicles", implies identification.
-    // Let's rely on an ID field in the vehicle object, or iterate to find match by plate/etc?
-    // Factions.ts says vehicles is JSONB default [].
-    // Let's look at `index.ts` to see how vehicles are managed?
-    // Usually via `garagemanager`? Step 874 line 103 calls `GarageAdmin:OpenMenu`.
-    // I will assume we try to match by a unique property if possible, or index if passed.
-    // Let's accept 'vehicleIdx' for now as simple solution, assuming array consistency.
-    // UI should pass index.
-    const playerData = Players.get(parseInt(player.rgscId));
-    const faction = await Faction.findByPk(factionId);
-    if (!faction || !playerData) return false;
-    const members = faction.members || [];
-    const me = members.find((m)=>m.id === playerData.id);
-    if (!me || !me.rank?.isBoss) return false;
-    const vehicles = faction.vehicles || [];
-    if (vehicleId < 0 || vehicleId >= vehicles.length) return false;
-    // Update
-    vehicles[vehicleId].minRank = minRank;
-    // Save
-    await faction.update({
-        vehicles
-    });
-    FactionManager.addLog(factionId, `Leader ${playerData.name} updated vehicle ${vehicles[vehicleId].model} (index ${vehicleId}) minimum rank to ${minRank}.`);
-    return true;
-});
-mp.events.addProc('Faction:WithdrawMoney', async (player, factionId, amount)=>{
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData) return false;
-    const faction = await Faction.findByPk(factionId);
-    if (!faction) return false;
-    // Check membership & rank
-    const members = faction.members || [];
-    const member = members.find((m)=>m.id === playerData.id);
-    if (!member || !member.rank?.isBoss) return false; // Only boss can withdraw
-    const currentMoney = faction.money || 0;
-    if (currentMoney < amount) return false;
-    // Update Faction
-    await faction.update({
-        money: currentMoney - amount
-    });
-    // Give money to player
-    if (player.data) {
-        player.data.money += amount;
-        player.call('updateMoney', [
-            player.data.money
-        ]);
-    }
-    return true;
-});
-mp.events.addProc('Faction:DepositMoney', async (player, factionId, amount)=>{
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData) return false;
-    // Check player money
-    if (player.data.money < amount) return false;
-    const faction = await Faction.findByPk(factionId);
-    if (!faction) return false;
-    // Check membership
-    const members = faction.members || [];
-    const member = members.find((m)=>m.id === playerData.id);
-    if (!member) return false;
-    // Take money
-    player.data.money -= amount;
-    player.call('updateMoney', [
-        player.data.money
-    ]);
-    // Update Faction
-    const currentMoney = faction.money || 0;
-    await faction.update({
-        money: currentMoney + amount
-    });
-    return true;
-});
-mp.events.addProc('Faction:Leader:KickMember', async (player, factionId, targetId)=>{
-    console.log(`[FACTION] KickMember: Player=${player.name}, Fac=${factionId}, Target=${targetId}`);
-    const playerData = Players.get(parseInt(player.rgscId));
-    const faction = await Faction.findByPk(factionId);
-    if (!faction || !playerData) return false;
-    const members = faction.members || [];
-    const me = members.find((m)=>m.id === playerData.id);
-    // Only Boss can kick
-    if (!me || !me.rank?.isBoss) return false;
-    // Cannot kick self (optional check, but safer)
-    if (targetId === playerData.id) return false;
-    const result = await FactionManager.removeMember(factionId, targetId);
-    if (result) {
-        // Find member name for log?
-        // We have 'members' array before removal.
-        const kickedMember = members.find((m)=>m.id === targetId);
-        if (kickedMember) FactionManager.addLog(factionId, `Leader ${playerData.name} kicked ${kickedMember.name}.`);
-    }
-    // Notify target if online?
-    // Optional: Find target player and notify them
-    return result;
-});
-mp.events.addProc('Faction:Leader:SetRank', async (player, factionId, targetId, rankId)=>{
-    console.log(`[FACTION] SetRank: Player=${player.name}, Fac=${factionId}, Target=${targetId}, RankId=${rankId}`);
-    const playerData = Players.get(parseInt(player.rgscId));
-    const faction = await Faction.findByPk(factionId);
-    if (!faction || !playerData) return false;
-    const members = faction.members || [];
-    const me = members.find((m)=>m.id === playerData.id);
-    if (!me || !me.rank?.isBoss) return false;
-    // Find rank object to validate it exists
-    const ranks = faction.ranks || [];
-    const newRank = ranks.find((r)=>r.id === rankId);
-    if (!newRank) return false;
-    // Pass only the numeric ID, not the full object
-    const result = await FactionManager.updateMemberRank(factionId, targetId, rankId);
-    if (result) {
-        const targetMember = members.find((m)=>m.id === targetId);
-        if (targetMember) FactionManager.addLog(factionId, `Leader ${playerData.name} set rank of ${targetMember.name} to ${newRank.name}.`);
-    }
-    return result;
-});
-mp.events.addProc('Faction:Leader:Invite', async (player, factionId, targetSource)=>{
-    // 1. Validate Boss
-    const leaderData = Players.get(parseInt(player.rgscId));
-    const faction = await Faction.findByPk(factionId);
-    if (!faction || !leaderData) return false;
-    const members = faction.members || [];
-    const me = members.find((m)=>m.id === leaderData.id);
-    if (!me || !me.rank?.isBoss) return false;
-    // 2. Find Target
-    const targetPlayer = mp.players.at(targetSource);
-    if (!targetPlayer || !mp.players.exists(targetPlayer)) return "Player not found";
-    const targetData = Players.get(parseInt(targetPlayer.rgscId));
-    if (!targetData) return "Player data not found";
-    // 3. Add Member (Rank 0) - pass only the numeric ID
-    // Reuse FactionManager.addMember logic - pass only ID
-    const success = await FactionManager.addMember(factionId, targetData.id, targetData.name, 0);
-    if (success) {
-        targetPlayer.outputChatBox(`!{green}You have been invited to ${faction.name}!`);
-        FactionManager.addLog(factionId, `Leader ${leaderData.name} invited ${targetData.name}.`);
-        return true;
-    }
-    return "Failed to add member (already in faction?)";
-});
-mp.events.add('faction:enterGarage', async (player, factionId, garageIndex)=>{
-    try {
-        const faction = await Faction.findByPk(factionId);
-        if (!faction) return;
-        const playerData = Players.get(parseInt(player.rgscId));
-        if (!playerData) return;
-        const members = faction.members || [];
-        const member = members.find((m)=>m.id === playerData.id);
-        if (!member) {
-            player.outputChatBox("!{red}You are not a member of this faction.");
-            return;
-        }
-        const garages = faction.garages || [];
-        const garage = garages[garageIndex];
-        const garageType = garage?.type || 'land';
-        const playerRankId = member.rank ? typeof member.rank === 'object' ? member.rank.id : member.rank : 0;
-        const factionVehicles = faction.vehicles || [];
-        const factionRanks = faction.ranks || [];
-        const myRankData = factionRanks.find((r)=>r.id === playerRankId);
-        const isBoss = myRankData?.isBoss || myRankData?.isLeader || false;
-        console.log(`[FACTION] Garage Enter: Faction=${factionId}, Vehicles Count=${factionVehicles.length}, GarageType=${garageType}, PlayerRank=${playerRankId}, IsBoss=${isBoss}`);
-        // Map to UI format
-        const uiVehicles = factionVehicles.map((v, index)=>{
-            const uiV = {
-                id: `FAC_${factionId}_${index}`,
-                model: v.model,
-                name: v.name || v.model,
-                type: v.type || 'car',
-                plate: v.plate,
-                parked: true,
-                spawned: isVehicleSpawned$1(v.plate, player.rgscId),
-                requiredRank: v.requiredrank || v.requiredRank || v.minRank || 0
-            };
-            return uiV;
-        }).filter((v)=>{
-            // Filter by Garage Type
-            const garageTypeNorm = garageType === 'land' || !garageType ? 'car' : garageType;
-            const vehTypeNorm = v.type === 'land' || !v.type ? 'car' : v.type;
-            const matchedType = vehTypeNorm === garageTypeNorm;
-            // Filter by Rank
-            const matchedRank = isBoss || playerRankId >= v.requiredRank;
-            console.log(`[FACTION] Vehicle Filter: Model=${v.model}, VehType=${v.type}, GarageType=${garageType}, MatchType=${matchedType}, ReqRank=${v.requiredRank}, PlayerRank=${playerRankId}, MatchRank=${matchedRank}`);
-            return matchedType && matchedRank;
-        });
-        player.call('Garage:Open', [
-            JSON.stringify(uiVehicles)
-        ]);
-    } catch (e) {
-        console.error('[FACTION] Error entering garage:', e);
-    }
+InventoryManager.registerUsableItem('saccarbuni', async (player, item)=>{
+    let randomAmount = Math.floor(Math.random() * 5) + 1; // Random between 1-5
+    await InventoryManager.removeItem(player, item.id, 1);
+    await InventoryManager.addItem(player, 'charcoal', randomAmount, {});
+    Chat.SendMessageToPlayer(player, `Ai spart sacul si ai obtinut ${randomAmount}x carbuni!`, 'success');
 });
 
 // Logic to convert predefined items list to actual inventory items
@@ -6895,14 +8664,52 @@ mp.events.add('playerJoin', async (player)=>{
         });
         let isNewAccount = false;
         if (!account) {
-            account = await Account.create({
-                name: player.name,
-                rgscid: player.rgscId,
-                serial: player.serial,
-                ip: player.ip
+            // Fallback: if serial is already known, reuse that account to avoid unique serial crashes.
+            const bySerial = await Account.findOne({
+                where: {
+                    serial: player.serial
+                }
             });
-            isNewAccount = true;
-            // Check player still exists after async account creation
+            if (bySerial) {
+                account = bySerial;
+                const existingRgsc = String(bySerial.getDataValue('rgscid') || '');
+                if (existingRgsc !== String(player.rgscId)) {
+                    try {
+                        await bySerial.update({
+                            rgscid: player.rgscId,
+                            ip: player.ip,
+                            name: player.name
+                        });
+                    } catch (updateError) {
+                        console.warn(`[SERVER] Could not update rgscid for serial-bound account ${player.name}:`, updateError?.message || updateError);
+                    }
+                }
+            } else {
+                try {
+                    account = await Account.create({
+                        name: player.name,
+                        rgscid: player.rgscId,
+                        serial: player.serial,
+                        ip: player.ip
+                    });
+                    isNewAccount = true;
+                } catch (createError) {
+                    const isUnique = createError?.name === 'SequelizeUniqueConstraintError';
+                    if (!isUnique) throw createError;
+                    // Race-safe retry: another event may have created it between find and create.
+                    account = await Account.findOne({
+                        where: {
+                            rgscid: player.rgscId
+                        }
+                    }) || await Account.findOne({
+                        where: {
+                            serial: player.serial
+                        }
+                    });
+                    if (!account) throw createError;
+                }
+            }
+            // Check player still exists after async account resolution
             if (!mp.players.exists(player)) {
                 console.log(`[SERVER] Player disconnected during account creation`);
                 return;
@@ -6913,17 +8720,10 @@ mp.events.add('playerJoin', async (player)=>{
         });
         Players.set(parseInt(player.rgscId), data);
         if (data.id) dbIdToPlayer.set(data.id, player);
-        // OPTIMIZATION: Broadcast basic info to everyone for nametags ONCE on join
-        // instead of every time data updates.
-        let dataToBroadcast = {
-            id: player.id,
-            dbid: data.id,
-            name: player.name,
-            admin: data.admin
-        };
-        mp.players.call('Core:SendToAllData', [
-            JSON.stringify(dataToBroadcast)
-        ]);
+        // OPTIMIZATION: Use setVariable for shared data instead of O(N^2) global broadcasts.
+        player.setVariable('dbid', data.id);
+        player.setVariable('name', player.name);
+        player.setVariable('admin', data.admin);
         // Sync RGSC ID for client usage (e.g. ownership checks)
         player.setVariable('rgscId', parseInt(player.rgscId));
         // Discord Verification Disabled
@@ -7000,6 +8800,27 @@ mp.events.add('playerQuit', async (player, exitType, reason)=>{
         // We capture this before any await to avoid "Expired multiplayer object" errors
         const rgscId = player.rgscId;
         const playerData = await Core.GetPlayerData(player);
+        // Clean up any vehicles left implicitly out in the world
+        try {
+            mp.vehicles.forEach((v)=>{
+                if (v && v.getVariable && v.getVariable('spawnedByRgscId') === rgscId) {
+                    try {
+                        v.destroy();
+                    } catch (e) {}
+                }
+            });
+            Promise.resolve().then(function () { return OwnedVehicles; }).then((m)=>{
+                m.OwnedVehicle.update({
+                    parked: true
+                }, {
+                    where: {
+                        ownerRgscId: parseInt(rgscId)
+                    }
+                }).catch(()=>{});
+            });
+        } catch (e) {
+            console.error(`[SERVER] Error despawning vehicles for ${playerName}:`, e);
+        }
         await Core.SavePlayerToDatabase(player, rgscId);
         Players.delete(parseInt(playerRgscId));
         console.log(`[SERVER] Jucatorul ${playerName} a iesit de pe server.`);
@@ -7017,19 +8838,78 @@ var join = /*#__PURE__*/Object.freeze({
 	initializePlayer: initializePlayer
 });
 
-// Periodic save - save all online players to database every 1 minute
+const sleep = (ms)=>new Promise((resolve)=>setTimeout(resolve, ms));
+// Capture online player positions in real time (100ms) into an in-memory table.
 setInterval(()=>{
-    const players = mp.players.toArray();
-    if (players.length === 0) return;
-    console.log(`[SERVER] Initiating staggered save for ${players.length} players over 1 minute...`);
-    const delayInterval = 60000 / players.length;
-    players.forEach((player, index)=>{
-        setTimeout(async ()=>{
+    mp.players.forEach((player)=>{
+        if (!mp.players.exists(player)) return;
+        if (!player.getVariable('loggedIn')) return;
+        const rgscId = Number(player.rgscId);
+        if (!Number.isFinite(rgscId)) return;
+        LivePositions.set(rgscId, {
+            x: player.position.x,
+            y: player.position.y,
+            z: player.position.z,
+            heading: player.heading,
+            updatedAt: Date.now()
+        });
+    });
+}, 100);
+// Flush position to DB after player is no longer in Players map.
+setInterval(async ()=>{
+    if (LivePositions.size === 0) return;
+    for (const [rgscId, position] of LivePositions.entries()){
+        if (Players.has(rgscId)) continue;
+        try {
+            await Account.update({
+                position: {
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    heading: position.heading
+                }
+            }, {
+                where: {
+                    rgscid: rgscId
+                }
+            });
+        } catch (err) {
+            console.error(`[SERVER] Failed to flush live position for rgscId ${rgscId}:`, err);
+        } finally{
+            LivePositions.delete(rgscId);
+        }
+    }
+}, 1000);
+// Periodic save - save all online players to database every 1 minute
+let periodicSaveRunning = false;
+setInterval(async ()=>{
+    if (periodicSaveRunning) return;
+    periodicSaveRunning = true;
+    try {
+        const players = mp.players.toArray();
+        if (players.length === 0) return;
+        const m = await Promise.resolve().then(function () { return livecache; });
+        const dirtyCount = m.dirtyPlayers.size;
+        if (dirtyCount === 0) return;
+        console.log(`[SERVER] Initiating staggered save for ${dirtyCount} dirty players...`);
+        const delayInterval = 60000 / players.length;
+        for (const player of players){
             let playerName = 'Unknown';
             try {
-                if (!mp.players.exists(player)) return;
-                if (!player.getVariable('loggedIn')) return;
+                if (!mp.players.exists(player)) {
+                    await sleep(delayInterval);
+                    continue;
+                }
+                if (!player.getVariable('loggedIn')) {
+                    await sleep(delayInterval);
+                    continue;
+                }
                 const rgscId = player.rgscId;
+                const numId = parseInt(rgscId);
+                if (!m.dirtyPlayers.has(numId)) {
+                    await sleep(delayInterval);
+                    continue;
+                }
                 playerName = player.name;
                 const playerData = await Core.GetPlayerData(player);
                 if (playerData && mp.players.exists(player)) {
@@ -7046,40 +8926,46 @@ setInterval(()=>{
             } catch (err) {
                 console.error(`[SERVER] Error saving player ${playerName}:`, err);
             }
-        }, index * delayInterval);
-    });
+            await sleep(delayInterval);
+        }
+    } finally{
+        periodicSaveRunning = false;
+    }
 }, 1 * 60 * 1000); // 1 minute
 // Monitor armor and remove vest when it reaches 0 (Staggered over 5 seconds)
 setInterval(()=>{
     const players = mp.players.toArray();
     if (players.length === 0) return;
-    const delayInterval = 5000 / players.length;
-    players.forEach((player, index)=>{
-        setTimeout(()=>{
-            if (!mp.players.exists(player) || !player.getVariable('loggedIn')) return;
-            try {
-                if (player.armour === 0) {
-                    // Only set if not already 0 to avoid redundant sync
-                    // Note: setClothes doesn't have a getter on server easily, but 
-                    // we can rely on the fact that this is low cost if staggered.
-                    player.setClothes(9, 0, 0, 0);
-                }
-            } catch (err) {
-            // Silent fail
+    for (const player of players){
+        if (!mp.players.exists(player) || !player.getVariable('loggedIn')) continue;
+        try {
+            if (player.armour === 0) {
+                player.setClothes(9, 0, 0, 0);
             }
-        }, index * delayInterval);
-    });
+        } catch (err) {
+        // Silent fail
+        }
+    }
 }, 5000);
 // Every 10 minutes, save player hours + payday on hour boundary
-setInterval(()=>{
-    const players = mp.players.toArray();
-    if (players.length === 0) return;
-    console.log(`[SERVER] Staggering played hours updates for ${players.length} players over 10 minutes...`);
-    const delayInterval = 10 * 60 * 1000 / players.length;
-    players.forEach((player, index)=>{
-        setTimeout(async ()=>{
-            if (!mp.players.exists(player)) return;
-            if (!player.getVariable('loggedIn')) return;
+let periodicHoursRunning = false;
+setInterval(async ()=>{
+    if (periodicHoursRunning) return;
+    periodicHoursRunning = true;
+    try {
+        const players = mp.players.toArray();
+        if (players.length === 0) return;
+        console.log(`[SERVER] Staggering played hours updates for ${players.length} players over 10 minutes...`);
+        const delayInterval = 10 * 60 * 1000 / players.length;
+        for (const player of players){
+            if (!mp.players.exists(player)) {
+                await sleep(delayInterval);
+                continue;
+            }
+            if (!player.getVariable('loggedIn')) {
+                await sleep(delayInterval);
+                continue;
+            }
             try {
                 const data = await Core.GetPlayerData(player);
                 if (data) {
@@ -7133,8 +9019,11 @@ setInterval(()=>{
             } catch (err) {
                 console.error(`[SERVER] Error updating hours for ${player.name}:`, err);
             }
-        }, index * delayInterval);
-    });
+            await sleep(delayInterval);
+        }
+    } finally{
+        periodicHoursRunning = false;
+    }
 }, 10 * 60 * 1000); // 10 minutes
 /**
  * Full Payday: salary + VIP bonus - vehicle taxes
@@ -7152,6 +9041,8 @@ setInterval(()=>{
             const data = await Core.GetPlayerData(p);
             if (data) {
                 await processPayday(p, data);
+                await Core.SavePlayer(p, data);
+                await Core.SavePlayerToDatabase(p);
             }
         }, index * delayInterval);
     });
@@ -7387,38 +9278,36 @@ async function syncHudVariables(player) {
     // Silent fail - player might have disconnected or not fully initialized yet
     }
 }
-// Update HUD variables for all players (only syncs over network when changed)
-// OPTIMIZATION: Stagger updates to prevent CPU spikes and reduce redundant global calls
-setInterval(()=>{
+// Update HUD in round-robin mode to avoid creating many timeout callbacks every cycle.
+let hudCursor = 0;
+setInterval(async ()=>{
     const players = mp.players.toArray();
-    if (players.length === 0) return;
     const onlineCount = players.length;
-    const delayInterval = 2000 / onlineCount;
-    players.forEach((player, index)=>{
-        setTimeout(async ()=>{
-            try {
-                if (!player || !mp.players.exists(player)) return;
-                const playerData = await Core.GetPlayerData(player);
-                if (!playerData) return;
-                const hunger = playerData.hunger ?? 100;
-                const thirst = playerData.thirst ?? 100;
-                const bank = playerData.money?.bank || 0;
-                const cash = playerData.money?.cash || 0;
-                // Sync variables only if they actually changed (RAGE:MP handles this, but we double check to be safe)
-                if (player.getVariable('hunger') !== hunger) player.setVariable('hunger', Math.round(hunger));
-                if (player.getVariable('thirst') !== thirst) player.setVariable('thirst', Math.round(thirst));
-                if (player.getVariable('bank') !== bank) player.setVariable('bank', bank);
-                if (player.getVariable('cash') !== cash) player.setVariable('cash', cash);
-                // Only update online players if it actually changed
-                if (player.getVariable('onlinePlayers') !== onlineCount) {
-                    player.setVariable('onlinePlayers', onlineCount);
-                }
-            } catch  {
-            // Silent fail
-            }
-        }, index * delayInterval);
-    });
-}, 2000);
+    if (onlineCount === 0) {
+        hudCursor = 0;
+        return;
+    }
+    if (hudCursor >= onlineCount) {
+        hudCursor = 0;
+    }
+    const player = players[hudCursor++];
+    if (!player || !mp.players.exists(player)) return;
+    try {
+        const playerData = await Core.GetPlayerData(player);
+        if (!playerData) return;
+        const hunger = playerData.hunger ?? 100;
+        const thirst = playerData.thirst ?? 100;
+        const bank = playerData.money?.bank || 0;
+        const cash = playerData.money?.cash || 0;
+        if (player.getVariable('hunger') !== hunger) player.setVariable('hunger', Math.round(hunger));
+        if (player.getVariable('thirst') !== thirst) player.setVariable('thirst', Math.round(thirst));
+        if (player.getVariable('bank') !== bank) player.setVariable('bank', bank);
+        if (player.getVariable('cash') !== cash) player.setVariable('cash', cash);
+        if (player.getVariable('onlinePlayers') !== onlineCount) player.setVariable('onlinePlayers', onlineCount);
+    } catch  {
+    // Silent fail
+    }
+}, 100);
 mp.events.add('playerJoin', (player)=>{
     setTimeout(()=>{
         syncHudVariables(player);
@@ -7765,25 +9654,63 @@ function getPlayerAppearance(player) {
         18,
         19
     ];
+    const blend = player.getHeadBlend();
     let headBlend = [
-        player.getHeadBlend().shapes[0],
-        player.getHeadBlend().shapes[1],
-        player.getHeadBlend().shapes[2],
-        player.getHeadBlend().skins[0],
-        player.getHeadBlend().skins[1],
-        player.getHeadBlend().skins[2],
-        player.getHeadBlend().shapeMix,
-        player.getHeadBlend().skinMix,
-        player.getHeadBlend().thirdMix
+        blend.shapes[0],
+        blend.shapes[1],
+        blend.shapes[2],
+        blend.skins[0],
+        blend.skins[1],
+        blend.skins[2],
+        blend.shapeMix,
+        blend.skinMix,
+        blend.thirdMix
     ];
     let faceFeatures = face_features.map((featureIndex)=>{
         return player.getFaceFeature(featureIndex);
     });
-    //0-12
+    //0-12 - store overlays in a stable tuple format [style, opacity, color, secondColor]
+    const normalizeOverlay = (overlay)=>{
+        const toInt = (v, fallback)=>{
+            const n = parseInt(v);
+            return isNaN(n) ? fallback : n;
+        };
+        const toFloat = (v, fallback)=>{
+            const n = parseFloat(v);
+            return isNaN(n) ? fallback : n;
+        };
+        if (Array.isArray(overlay)) {
+            return [
+                toInt(overlay[0], 255),
+                toFloat(overlay[1], 0),
+                toInt(overlay[2], 0),
+                toInt(overlay[3], 0)
+            ];
+        }
+        if (overlay && typeof overlay === 'object') {
+            const value = overlay.value ?? overlay.style ?? overlay.id ?? overlay.overlayValue;
+            const opacity = overlay.opacity ?? overlay.alpha;
+            const color = overlay.color ?? overlay.colour ?? overlay.colorType;
+            const secondColor = overlay.secondColor ?? overlay.secondColour ?? color;
+            return [
+                toInt(value, 255),
+                toFloat(opacity, 0),
+                toInt(color, 0),
+                toInt(secondColor, 0)
+            ];
+        }
+        return [
+            255,
+            0,
+            0,
+            0
+        ];
+    };
     let headOverlays = Array.from({
         length: 13
     }, (_, i)=>i).map((overlayId)=>{
-        return player.getHeadOverlay(overlayId);
+        const raw = player.getHeadOverlay(overlayId);
+        return normalizeOverlay(raw);
     });
     let hairColor = player.hairColor;
     let hairHighlightColor = player.hairHighlightColor;
@@ -7866,9 +9793,36 @@ function setPlayerAppearance(player, appearance) {
     }
     if (appearance.headOverlays) {
         appearance.headOverlays.forEach((overlay, index)=>{
-            if (overlay) {
-                player.setHeadOverlay(index, overlay);
+            if (!overlay) return;
+            const toInt = (v, fallback)=>{
+                const n = parseInt(v);
+                return isNaN(n) ? fallback : n;
+            };
+            const toFloat = (v, fallback)=>{
+                const n = parseFloat(v);
+                return isNaN(n) ? fallback : n;
+            };
+            let style = 255;
+            let opacity = 0;
+            let color = 0;
+            let secondColor = 0;
+            if (Array.isArray(overlay)) {
+                style = toInt(overlay[0], 255);
+                opacity = toFloat(overlay[1], 0);
+                color = toInt(overlay[2], 0);
+                secondColor = toInt(overlay[3], color);
+            } else if (typeof overlay === 'object') {
+                style = toInt(overlay.value ?? overlay.style ?? overlay.id ?? overlay.overlayValue, 255);
+                opacity = toFloat(overlay.opacity ?? overlay.alpha, 0);
+                color = toInt(overlay.color ?? overlay.colour ?? overlay.colorType, 0);
+                secondColor = toInt(overlay.secondColor ?? overlay.secondColour, color);
             }
+            player.setHeadOverlay(index, [
+                style,
+                opacity,
+                color,
+                secondColor
+            ]);
         });
     }
     if (appearance.hairColor !== undefined && appearance.hairHighlightColor !== undefined) {
@@ -7878,6 +9832,40 @@ function setPlayerAppearance(player, appearance) {
         player.eyeColor = parseInt(appearance.eyeColor) || 0;
     }
 }
+const MALE_FREEMODE = 'mp_m_freemode_01';
+const FEMALE_FREEMODE = 'mp_f_freemode_01';
+const normalizeGender = (raw)=>{
+    const value = String(raw || '').trim().toLowerCase();
+    if (!value) return null;
+    if (value === 'male' || value === 'm' || value === 'man' || value === 'masculin' || value === 'masculină') {
+        return 'male';
+    }
+    if (value === 'female' || value === 'f' || value === 'woman' || value === 'feminin' || value === 'feminină') {
+        return 'female';
+    }
+    return null;
+};
+const isFreemodeModelString = (model)=>{
+    const normalized = String(model || '').trim().toLowerCase();
+    return normalized === MALE_FREEMODE || normalized === FEMALE_FREEMODE;
+};
+const getCurrentFreemodeModelString = (player)=>{
+    const currentHash = Number(player.model);
+    if (currentHash === mp.joaat(MALE_FREEMODE)) return MALE_FREEMODE;
+    if (currentHash === mp.joaat(FEMALE_FREEMODE)) return FEMALE_FREEMODE;
+    return null;
+};
+const resolveCharacterModel = (player, character)=>{
+    const normalizedGender = normalizeGender(character?.gender);
+    if (normalizedGender === 'male') return MALE_FREEMODE;
+    if (normalizedGender === 'female') return FEMALE_FREEMODE;
+    const savedModel = String(character?.model || '').trim().toLowerCase();
+    if (isFreemodeModelString(savedModel)) {
+        return savedModel;
+    }
+    // Last fallback: keep current freemode model if already valid.
+    return getCurrentFreemodeModelString(player);
+};
 mp.events.add("sv:updateComponent", (player, componentId, drawable, texture, palette)=>{
     componentId = parseInt(componentId);
     drawable = parseInt(drawable);
@@ -7893,41 +9881,161 @@ mp.events.add("sv:updateComponent", (player, componentId, drawable, texture, pal
 mp.events.add("sv:updateProp", (player, propId, drawable, texture)=>{
     player.setProp(parseInt(propId), parseInt(drawable), parseInt(texture));
 });
-mp.events.add('sv:createCharacter', async (player, model, nume, prenume, varsta, inaltime, nationality, gender)=>{
+mp.events.add('sv:createCharacter', async (player, model, nume, prenume, varsta, inaltime, nationality, gender, characterJson = "{}")=>{
     let playerData = await Core.GetPlayerData(player);
+    let charData = null;
+    try {
+        charData = JSON.parse(characterJson || '{}');
+    } catch (e) {
+        console.error(`[CREATION] Could not parse characterJson on creation for ${player.name}:`, e);
+        charData = null;
+    }
+    // Preserve what the player edited in creator before any model switch resets runtime face data.
+    const preModelAppearance = getPlayerAppearance(player);
+    const preModelHair = player.getClothes(2);
+    const normalizedGender = normalizeGender(gender);
+    const canonicalModel = normalizedGender === 'female' ? FEMALE_FREEMODE : normalizedGender === 'male' ? MALE_FREEMODE : isFreemodeModelString(model) ? String(model).trim().toLowerCase() : getCurrentFreemodeModelString(player);
     playerData.character.name = nume;
     playerData.character.surname = prenume;
     playerData.character.age = varsta;
     playerData.character.height = inaltime;
     playerData.character.nationality = nationality;
     playerData.character.gender = gender;
-    playerData.character.model = model;
+    playerData.character.model = canonicalModel || MALE_FREEMODE;
+    if (canonicalModel) {
+        const modelHash = mp.joaat(canonicalModel);
+        if (player.model !== modelHash) {
+            player.model = modelHash;
+            setPlayerAppearance(player, preModelAppearance);
+        }
+    }
+    const starterClothes = {
+        components: DEFAULT_STARTER_CLOTHES.components.map((comp)=>({
+                ...comp
+            })),
+        props: DEFAULT_STARTER_CLOTHES.props.map((prop)=>({
+                ...prop
+            }))
+    };
+    const starterHair = starterClothes.components.find((comp)=>comp.componentId === 2);
+    if (starterHair) {
+        const toInt = (v, fallback)=>{
+            const n = parseInt(v);
+            return isNaN(n) ? fallback : n;
+        };
+        const requestedHairStyle = toInt(charData?.hairStyle, -1);
+        const preHairDrawable = toInt(preModelHair?.drawable, -1);
+        const preHairTexture = toInt(preModelHair?.texture, 0);
+        const preHairPalette = toInt(preModelHair?.palette, 0);
+        starterHair.drawable = requestedHairStyle >= 0 ? requestedHairStyle : preHairDrawable >= 0 ? preHairDrawable : starterHair.drawable;
+        starterHair.texture = preHairTexture >= 0 ? preHairTexture : starterHair.texture;
+        starterHair.palette = preHairPalette >= 0 ? preHairPalette : starterHair.palette;
+    }
     // Apply default starter clothes
-    DEFAULT_STARTER_CLOTHES.components.forEach((comp)=>{
+    starterClothes.components.forEach((comp)=>{
         player.setClothes(comp.componentId, comp.drawable, comp.texture, comp.palette);
     });
-    DEFAULT_STARTER_CLOTHES.props.forEach((prop)=>{
+    starterClothes.props.forEach((prop)=>{
         player.setProp(prop.propId, prop.drawable, prop.texture);
     });
     // Get current appearance and save default starter clothes
     const currentAppearance = getPlayerAppearance(player);
+    // OVERRIDE appearance with exact values from frontend payload when available.
+    if (charData) {
+        const toInt = (v, fallback)=>{
+            const n = parseInt(v);
+            return isNaN(n) ? fallback : n;
+        };
+        const toFloat = (v, fallback)=>{
+            const n = parseFloat(v);
+            return isNaN(n) ? fallback : n;
+        };
+        const clamp = (v, min, max)=>Math.max(min, Math.min(max, v));
+        const father = toInt(charData.fatherId, 0);
+        const mother = toInt(charData.motherId, 21);
+        const similarityRaw = toFloat(charData.similarity, 25);
+        const similarityNormalized = clamp(1 - similarityRaw / 50, 0, 1);
+        currentAppearance.headBlend = [
+            father,
+            mother,
+            0,
+            father,
+            mother,
+            0,
+            similarityNormalized,
+            0,
+            0
+        ];
+        if (Array.isArray(charData.features) && charData.features.length >= 20) {
+            currentAppearance.faceFeatures = charData.features.slice(0, 20).map((val)=>{
+                const n = toFloat(val, 25);
+                return clamp((n - 25) / 25, -1, 1);
+            });
+            if (charData.eyebrows) {
+                if (charData.eyebrows.height !== undefined) currentAppearance.faceFeatures[6] = clamp((toFloat(charData.eyebrows.height, 25) - 25) / 25, -1, 1);
+                if (charData.eyebrows.forward !== undefined) currentAppearance.faceFeatures[7] = clamp((toFloat(charData.eyebrows.forward, 25) - 25) / 25, -1, 1);
+            }
+        }
+        if (charData.eyes && charData.eyes.colorId !== undefined) {
+            currentAppearance.eyeColor = toInt(charData.eyes.colorId, currentAppearance.eyeColor ?? 0);
+        }
+        if (charData.hair) {
+            if (charData.hair.primaryColorId !== undefined) {
+                currentAppearance.hairColor = toInt(charData.hair.primaryColorId, currentAppearance.hairColor ?? 0);
+            }
+            if (charData.hair.secondaryColorId !== undefined) {
+                currentAppearance.hairHighlightColor = toInt(charData.hair.secondaryColorId, currentAppearance.hairHighlightColor ?? 0);
+            }
+            const ensureOverlay = (idx)=>{
+                if (!Array.isArray(currentAppearance.headOverlays)) currentAppearance.headOverlays = Array.from({
+                    length: 13
+                }, ()=>[
+                        255,
+                        0,
+                        0,
+                        0
+                    ]);
+                if (!Array.isArray(currentAppearance.headOverlays[idx])) currentAppearance.headOverlays[idx] = [
+                    255,
+                    0,
+                    0,
+                    0
+                ];
+            };
+            // Beard overlay (1)
+            ensureOverlay(1);
+            const beardStyle = toInt(charData.beardStyle, currentAppearance.headOverlays[1][0] ?? 255);
+            const beardColor = toInt(charData.hair.facialColorId, currentAppearance.headOverlays[1][2] ?? 0);
+            currentAppearance.headOverlays[1] = [
+                beardStyle,
+                1.0,
+                beardColor,
+                beardColor
+            ];
+            // Eyebrow overlay (2)
+            ensureOverlay(2);
+            const eyebrowStyle = toInt(charData.eyebrowStyle, currentAppearance.headOverlays[2][0] ?? 0);
+            const eyebrowColor = toInt(charData.hair.secondaryColorId, currentAppearance.headOverlays[2][2] ?? 0);
+            currentAppearance.headOverlays[2] = [
+                eyebrowStyle,
+                1.0,
+                eyebrowColor,
+                eyebrowColor
+            ];
+        }
+    }
+    setPlayerAppearance(player, currentAppearance);
     playerData.character.appearance = currentAppearance;
-    playerData.character.clothes = DEFAULT_STARTER_CLOTHES;
+    playerData.character.clothes = starterClothes;
     // Log saved components for debugging
     console.log(`[CREATION] Saving character ${nume} ${prenume}:`);
-    console.log(`[CREATION] Clothes components: ${JSON.stringify(DEFAULT_STARTER_CLOTHES.components.slice(0, 3))}`);
-    // Set initial spawn position
-    playerData.position = {
-        x: Config.InitialSpawn.x,
-        y: Config.InitialSpawn.y,
-        z: Config.InitialSpawn.z,
-        heading: Config.InitialSpawn.heading
-    };
+    console.log(`[CREATION] Clothes components: ${JSON.stringify(starterClothes.components.slice(0, 3))}`);
     await Core.SavePlayer(player, playerData);
     await Core.SavePlayerToDatabase(player);
-    // Teleport
+    // After creating character, place player at configured initial spawn.
+    player.dimension = 0;
     player.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
-    player.heading = Config.InitialSpawn.heading;
+    player.setHeading(Config.InitialSpawn.heading);
     console.log(`[CREATION] Character and clothes saved for ${player.name}`);
     setTimeout(async ()=>{
         await InventoryManager.addItem(player, 'id_card', 1);
@@ -7940,40 +10048,88 @@ mp.events.add('creation:saveClothes', async (player)=>{
     try {
         let playerData = await Core.GetPlayerData(player);
         playerData.character.clothes = getPlayerClothes(player);
-        playerData.character.appearance = getPlayerAppearance(player);
-        // Set initial position
-        playerData.position = {
-            x: Config.InitialSpawn.x,
-            y: Config.InitialSpawn.y,
-            z: Config.InitialSpawn.z,
-            heading: Config.InitialSpawn.heading
-        };
         await Core.SavePlayer(player, playerData);
         await Core.SavePlayerToDatabase(player);
         // Reset dimension to 0
         player.dimension = 0;
-        // Teleport player
-        player.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
-        player.heading = Config.InitialSpawn.heading;
-        console.log(`[CREATION] Clothes saved, dimension reset, and player teleported.`);
+        console.log(`[CREATION] Clothes saved and dimension reset.`);
     } catch (error) {
         console.error(`[CREATION] Error saving clothes:`, error);
     }
 });
+// === Mask Shop Feature Sync Overrides ===
+mp.events.addProc('sv:getFaceFeatures', async (player)=>{
+    try {
+        const playerData = await Core.GetPlayerData(player);
+        if (playerData?.character?.appearance?.faceFeatures) {
+            return playerData.character.appearance.faceFeatures;
+        }
+        return Array(20).fill(0.0);
+    } catch (e) {
+        return Array(20).fill(0.0);
+    }
+});
+mp.events.add('sv:saveMaskFeatures', async (player, featuresJson)=>{
+    try {
+        const charData = JSON.parse(featuresJson);
+        const floatFeatures = charData.map((val)=>(val - 25) / 25);
+        const playerData = await Core.GetPlayerData(player);
+        if (playerData && playerData.character) {
+            if (!playerData.character.appearance) playerData.character.appearance = {};
+            playerData.character.appearance.faceFeatures = floatFeatures;
+            await Core.SavePlayer(player, playerData);
+            await Core.SavePlayerToDatabase(player);
+        }
+    } catch (e) {
+        console.error(`[MASKS] Failed to serialize mask UI face features for ${player.name}`);
+    }
+});
+// ===================================
+mp.events.add('creation:loadClothes', async (player)=>{
+    let playerData = await Core.GetPlayerData(player);
+    // Apply appearance and clothes from saved data
+    if (playerData.character && playerData.character.appearance) {
+        setPlayerAppearance(player, playerData.character.appearance);
+    }
+    if (playerData.character && playerData.character.clothes) {
+        setPlayerClothes(player, playerData.character.clothes);
+    }
+    // Resolve model safely: never default unknown gender/model to female.
+    if (playerData.character) {
+        const resolvedModel = resolveCharacterModel(player, playerData.character);
+        if (resolvedModel) {
+            const modelHash = mp.joaat(resolvedModel);
+            if (player.model !== modelHash) {
+                player.model = modelHash;
+                // Need to re-apply if model changes as features are lost
+                if (playerData.character.appearance) setPlayerAppearance(player, playerData.character.appearance);
+                if (playerData.character.clothes) setPlayerClothes(player, playerData.character.clothes);
+            }
+            // Self-heal stored model to a canonical value for future loads.
+            if (String(playerData.character.model || '').trim().toLowerCase() !== resolvedModel) {
+                playerData.character.model = resolvedModel;
+                await Core.SavePlayer(player, playerData);
+            }
+        }
+    }
+    // Apply tattoos again just in case
+    setPlayerTattoos(player);
+});
 mp.events.add('Core:SetClothes', async (player)=>{
     let playerData = await Core.GetPlayerData(player);
-    // Set the player model based on saved character data
-    if (playerData.character && playerData.character.model) {
-        const targetModel = mp.joaat(playerData.character.model);
-        if (player.model !== targetModel) {
-            player.model = targetModel;
-        }
-    } else if (playerData.character && playerData.character.gender) {
-        // Fallback to gender if model is not set
-        const model = playerData.character.gender === 'male' ? 'mp_m_freemode_01' : 'mp_f_freemode_01';
-        const modelHash = mp.joaat(model);
-        if (player.model !== modelHash) {
-            player.model = modelHash;
+    // Set model only from validated/normalized data.
+    if (playerData.character) {
+        const resolvedModel = resolveCharacterModel(player, playerData.character);
+        if (resolvedModel) {
+            const modelHash = mp.joaat(resolvedModel);
+            if (player.model !== modelHash) {
+                player.model = modelHash;
+            }
+            // Self-heal stored model to avoid future ambiguity.
+            if (String(playerData.character.model || '').trim().toLowerCase() !== resolvedModel) {
+                playerData.character.model = resolvedModel;
+                await Core.SavePlayer(player, playerData);
+            }
         }
     }
     // Apply appearance and clothes
@@ -8123,7 +10279,8 @@ mp.events.add('server:playSyncedScenario', (player, targetId, scenarioName)=>{
         // broadcast the scenario anim, then attach the prop via client:attachScenarioObject.
         // This avoids client-local prop creation which causes physics crash on deletion.
         const boxHash = mp.joaat('prop_cs_cardbox_01');
-        const obj = mp.objects.new(boxHash, targetPlayer.position, {
+        const spawnPos = new mp.Vector3(targetPlayer.position.x, targetPlayer.position.y, targetPlayer.position.z + 2.0);
+        const obj = mp.objects.new(boxHash, spawnPos, {
             dimension: targetPlayer.dimension
         });
         activeScenarioObjects.set(targetPlayer.id, obj);
@@ -8357,6 +10514,92 @@ mp.events.add('playerQuit', (player)=>{
     cleanupCarryForPlayer(player.id);
     // Cleanup Lift if needed (simple var clear usually enough for quit, but good to check)
     if (player.getVariable('liftTarget')) mp.events.call('player:dropLift', player);
+});
+mp.events.add('player:giveCash', async (player, targetRemoteId, amountRaw)=>{
+    const amount = Math.floor(Number(amountRaw));
+    if (!Number.isFinite(amount) || amount <= 0) {
+        player.call('Notifications:Show', [
+            'error',
+            'Ofera bani',
+            'Suma invalida.'
+        ]);
+        return;
+    }
+    const target = mp.players.at(Number(targetRemoteId));
+    if (!target || !mp.players.exists(target)) {
+        player.call('Notifications:Show', [
+            'error',
+            'Ofera bani',
+            'Jucatorul nu a fost gasit.'
+        ]);
+        return;
+    }
+    if (target === player) {
+        player.call('Notifications:Show', [
+            'error',
+            'Ofera bani',
+            'Nu poti sa iti oferi bani tie.'
+        ]);
+        return;
+    }
+    if (player.dimension !== target.dimension || player.dist(target.position) > 3.0) {
+        player.call('Notifications:Show', [
+            'error',
+            'Ofera bani',
+            'Jucatorul este prea departe.'
+        ]);
+        return;
+    }
+    const playerData = await Core.GetPlayerData(player);
+    const targetData = await Core.GetPlayerData(target);
+    if (!playerData || !targetData) {
+        player.call('Notifications:Show', [
+            'error',
+            'Ofera bani',
+            'Eroare la procesarea datelor.'
+        ]);
+        return;
+    }
+    if (!playerData.money) playerData.money = {
+        cash: 0,
+        bank: 0
+    };
+    if (!targetData.money) targetData.money = {
+        cash: 0,
+        bank: 0
+    };
+    if (Number(playerData.money.cash || 0) < amount) {
+        player.call('Notifications:Show', [
+            'error',
+            'Ofera bani',
+            'Nu ai suficient cash.'
+        ]);
+        return;
+    }
+    playerData.money.cash = Number(playerData.money.cash || 0) - amount;
+    targetData.money.cash = Number(targetData.money.cash || 0) + amount;
+    await Core.SavePlayer(player, playerData);
+    await Core.SavePlayerToDatabase(player);
+    await Core.SavePlayer(target, targetData);
+    await Core.SavePlayerToDatabase(target);
+    player.call('client:banking:update', [
+        playerData.money.bank,
+        playerData.money.cash
+    ]);
+    target.call('client:banking:update', [
+        targetData.money.bank,
+        targetData.money.cash
+    ]);
+    player.call('Notifications:Show', [
+        'success',
+        'Ofera bani',
+        `Ai oferit $${Core.FormatMoney(amount)} lui ${targetData.name || target.name || 'jucator'}.`
+    ]);
+    target.call('Notifications:Show', [
+        'success',
+        'Ofera bani',
+        `Ai primit $${Core.FormatMoney(amount)} de la ${playerData.name || player.name || 'cineva'}.`
+    ]);
 });
 // --- VEHICLE INTERACTION (Put Player In) ---
 mp.events.add('player:putInVehicle', (carrier, vehicleRemoteId)=>{
@@ -8762,6 +11005,11 @@ const PhoneSettings = sequelize.define('PhoneSettings', {
         allowNull: false,
         defaultValue: 50
     },
+    scale: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 100
+    },
     isSilent: {
         type: sequelize$1.DataTypes.BOOLEAN,
         allowNull: false,
@@ -9080,6 +11328,70 @@ mp.events.addProc('Referral:GetStatus', async (player)=>{
     }
 });
 // ============================
+// Get players that used my referral code
+// ============================
+mp.events.addProc('Referral:GetMyUsers', async (player)=>{
+    try {
+        const playerData = await Core.GetPlayerData(player);
+        const myAccountId = Number(playerData?.id || 0);
+        if (!myAccountId) {
+            return {
+                success: false,
+                users: [],
+                total: 0,
+                message: 'Date jucator indisponibile.'
+            };
+        }
+        const rows = await Account.findAll({
+            where: {
+                referredBy: myAccountId
+            },
+            attributes: [
+                'id',
+                'name',
+                'created_at',
+                'updated_at',
+                'tempJobBoostExpire'
+            ],
+            order: [
+                [
+                    'updated_at',
+                    'DESC'
+                ]
+            ],
+            limit: 200
+        });
+        const now = Date.now();
+        const users = rows.map((row)=>{
+            const data = row.get({
+                plain: true
+            });
+            const boostExpire = Number(data.tempJobBoostExpire || 0);
+            return {
+                id: Number(data.id || 0),
+                name: String(data.name || 'Unknown'),
+                usedAt: data.updated_at || data.updatedAt || null,
+                createdAt: data.created_at || data.createdAt || null,
+                boostActive: boostExpire > now
+            };
+        });
+        return {
+            success: true,
+            users,
+            total: users.length,
+            myCode: myAccountId
+        };
+    } catch (e) {
+        console.error('[REFERRAL] Referral:GetMyUsers error:', e);
+        return {
+            success: false,
+            users: [],
+            total: 0,
+            message: 'Eroare la incarcarea referral users.'
+        };
+    }
+});
+// ============================
 // Periodic: delete expired vehicles
 // ============================
 setInterval(async ()=>{
@@ -9325,12 +11637,293 @@ async function applyPrize(player, data, prize) {
             success: true,
             message: `Ai castigat un ${prize.name}!`
         };
+    } else if (prize.type === 'item') {
+        const success = await InventoryManager.addItem(player, prize.itemName, 1);
+        if (!success) return {
+            success: false,
+            message: 'Nu ai loc in inventar!'
+        };
+        return {
+            success: true,
+            message: `Ai castigat ${prize.label}!`
+        };
+    } else if (prize.type === 'vip') {
+        const vipHierarchy = {
+            bronze: 1,
+            silver: 2,
+            gold: 3,
+            diamond: 4
+        };
+        const durationMs = prize.days * 24 * 60 * 60 * 1000;
+        const currentVip = data.vip || {
+            vipType: null,
+            vipDuration: 0
+        };
+        let newExpiration;
+        if (currentVip.vipType && currentVip.vipDuration > Date.now()) {
+            const currentWeight = vipHierarchy[currentVip.vipType] || 0;
+            const newWeight = vipHierarchy[prize.vipType] || 0;
+            if (newWeight < currentWeight) {
+                return {
+                    success: true,
+                    message: `Ai castigat VIP ${prize.vipType.toUpperCase()} dar ai deja un grad superior activ.`
+                };
+            }
+            if (currentVip.vipType === prize.vipType) {
+                newExpiration = currentVip.vipDuration + durationMs;
+            } else {
+                // Changing to a higher or same-weighted tier, reset duration from now
+                newExpiration = Date.now() + durationMs;
+            }
+        } else {
+            newExpiration = Date.now() + durationMs;
+        }
+        data.vip = {
+            vipType: prize.vipType,
+            vipDuration: newExpiration
+        };
+        const expiresDate = new Date(newExpiration).toLocaleDateString('ro-RO');
+        if (player.call) {
+            player.call('Notifications:Show', [
+                'success',
+                'VIP',
+                `Ai activat VIP ${prize.vipType.toUpperCase()} pana la ${expiresDate}!`
+            ]);
+        }
+        return {
+            success: true,
+            message: `Ai castigat VIP ${prize.vipType.toUpperCase()} pentru ${prize.days} zile!`
+        };
     }
     return {
         success: false,
         message: 'Premiu necunoscut.'
     };
 }
+
+const BLANE_LOOT_ITEM = 'scanduri';
+const TARGET_COOLDOWN_MS$1 = 30 * 60 * 1000;
+const cooldownsByPlayer$1 = new Map();
+function getPlayerCooldowns$1(player) {
+    let map = cooldownsByPlayer$1.get(player.id);
+    if (!map) {
+        map = new Map();
+        cooldownsByPlayer$1.set(player.id, map);
+    }
+    return map;
+}
+mp.events.add('Eye:Blane:TryLoot', async (player, targetIdRaw)=>{
+    const targetId = Number(targetIdRaw);
+    if (!Number.isFinite(targetId) || targetId <= 0) return;
+    const now = Date.now();
+    const playerCooldowns = getPlayerCooldowns$1(player);
+    const currentCooldownUntil = playerCooldowns.get(targetId) || 0;
+    if (currentCooldownUntil > now) {
+        player.call('Eye:Blane:LootResult', [
+            false,
+            targetId,
+            currentCooldownUntil,
+            0
+        ]);
+        player.call('Notifications:Show', [
+            'info',
+            'Loot',
+            'Nu mai ai nimic de luat de aici momentan..'
+        ]);
+        return;
+    }
+    const quantity = Math.floor(Math.random() * 5) + 1;
+    const added = await InventoryManager.addItem(player, BLANE_LOOT_ITEM, quantity, {});
+    if (!added) {
+        player.call('Eye:Blane:LootResult', [
+            false,
+            targetId,
+            0,
+            0
+        ]);
+        player.call('Notifications:Show', [
+            'error',
+            'Loot',
+            'Nu ai suficient loc in inventar pentru scanduri.'
+        ]);
+        return;
+    }
+    const cooldownUntil = now + TARGET_COOLDOWN_MS$1;
+    playerCooldowns.set(targetId, cooldownUntil);
+    player.call('Eye:Blane:LootResult', [
+        true,
+        targetId,
+        cooldownUntil,
+        quantity
+    ]);
+    player.call('Notifications:Show', [
+        'success',
+        'Loot',
+        `Ai primit ${quantity}x scanduri.`
+    ]);
+});
+mp.events.add('playerQuit', (player)=>{
+    cooldownsByPlayer$1.delete(player.id);
+});
+
+const TARGET_COOLDOWN_MS = 30 * 60 * 1000;
+function dumpsterServerDebug(message, data) {
+    return;
+}
+const DUMPSTER_DROPS = [
+    {
+        item: 'metalscrap',
+        min: 1,
+        max: 3,
+        chance: 28,
+        label: 'Fier vechi'
+    },
+    {
+        item: 'bullet_casings',
+        min: 1,
+        max: 3,
+        chance: 22,
+        label: 'Tuburi cartus'
+    },
+    {
+        item: 'charcoal',
+        min: 1,
+        max: 2,
+        chance: 20,
+        label: 'Carbune'
+    },
+    {
+        item: 'copper_wires',
+        min: 1,
+        max: 2,
+        chance: 17,
+        label: 'Fire cupru'
+    },
+    {
+        item: 'rubber_parts',
+        min: 1,
+        max: 2,
+        chance: 9,
+        label: 'Componente cauciuc'
+    },
+    {
+        item: 'heavy_wire',
+        min: 1,
+        max: 2,
+        chance: 4,
+        label: 'Cablu gros'
+    }
+];
+const cooldownsByPlayer = new Map();
+function getPlayerCooldowns(player) {
+    let map = cooldownsByPlayer.get(player.id);
+    if (!map) {
+        map = new Map();
+        cooldownsByPlayer.set(player.id, map);
+    }
+    return map;
+}
+function pickDumpsterDrop() {
+    const totalChance = DUMPSTER_DROPS.reduce((sum, drop)=>sum + drop.chance, 0);
+    let randomRoll = Math.random() * totalChance;
+    for (const drop of DUMPSTER_DROPS){
+        if (randomRoll < drop.chance) {
+            return drop;
+        }
+        randomRoll -= drop.chance;
+    }
+    return DUMPSTER_DROPS[0];
+}
+mp.events.add('Eye:Dumpster:TryLoot', async (player, dumpsterKeyRaw)=>{
+    const dumpsterKey = String(dumpsterKeyRaw || '').trim();
+    if (!dumpsterKey) {
+        dumpsterServerDebug('TryLoot ignored (empty dumpsterKey)', {
+            playerId: player.id,
+            playerName: player.name
+        });
+        return;
+    }
+    dumpsterServerDebug('TryLoot received', {
+        playerId: player.id,
+        playerName: player.name,
+        dumpsterKey
+    });
+    const now = Date.now();
+    const playerCooldowns = getPlayerCooldowns(player);
+    const currentCooldownUntil = playerCooldowns.get(dumpsterKey) || 0;
+    if (currentCooldownUntil > now) {
+        dumpsterServerDebug('TryLoot rejected by cooldown', {
+            playerId: player.id,
+            dumpsterKey,
+            cooldownUntil: currentCooldownUntil,
+            remainingSeconds: Math.max(0, Math.floor((currentCooldownUntil - now) / 1000))
+        });
+        player.call('Eye:Dumpster:LootResult', [
+            false,
+            dumpsterKey,
+            currentCooldownUntil,
+            ''
+        ]);
+        player.call('Notifications:Show', [
+            'info',
+            'Gunoi',
+            'Nu mai ai nimic de luat de aici momentan..'
+        ]);
+        return;
+    }
+    const selectedDrop = pickDumpsterDrop();
+    const quantity = Math.floor(Math.random() * (selectedDrop.max - selectedDrop.min + 1)) + selectedDrop.min;
+    dumpsterServerDebug('TryLoot selected drop', {
+        playerId: player.id,
+        dumpsterKey,
+        item: selectedDrop.item,
+        quantity
+    });
+    const added = await InventoryManager.addItem(player, selectedDrop.item, quantity, {});
+    if (!added) {
+        dumpsterServerDebug('TryLoot failed to add item', {
+            playerId: player.id,
+            dumpsterKey,
+            item: selectedDrop.item,
+            quantity
+        });
+        player.call('Eye:Dumpster:LootResult', [
+            false,
+            dumpsterKey,
+            0,
+            selectedDrop.item
+        ]);
+        player.call('Notifications:Show', [
+            'error',
+            'Gunoi',
+            'Nu ai suficient loc in inventar pentru loot.'
+        ]);
+        return;
+    }
+    const cooldownUntil = now + TARGET_COOLDOWN_MS;
+    playerCooldowns.set(dumpsterKey, cooldownUntil);
+    dumpsterServerDebug('TryLoot success, cooldown applied', {
+        playerId: player.id,
+        dumpsterKey,
+        item: selectedDrop.item,
+        quantity,
+        cooldownUntil
+    });
+    player.call('Eye:Dumpster:LootResult', [
+        true,
+        dumpsterKey,
+        cooldownUntil,
+        selectedDrop.item
+    ]);
+    player.call('Notifications:Show', [
+        'success',
+        'Gunoi',
+        `Ai gasit ${quantity}x ${selectedDrop.label}.`
+    ]);
+});
+mp.events.add('playerQuit', (player)=>{
+    cooldownsByPlayer.delete(player.id);
+});
 
 Chat.RegisterCommand('clear', async (player)=>{
     Chat.Clear();
@@ -9395,6 +11988,40 @@ Chat.RegisterCommand('blackjack', async (player)=>{
 Chat.RegisterCommand('slots', async (player)=>{
     player.call('slots:requestOpen');
 }, 0);
+Chat.RegisterCommand('limit', (player, args)=>{
+    if (!player.vehicle) return player.call('Notifications:Show', [
+        'error',
+        'Eroare',
+        'Trebuie să fii într-un vehicul!'
+    ]);
+    if (player.seat !== 0) return player.call('Notifications:Show', [
+        'error',
+        'Eroare',
+        'Doar șoferul poate seta limita de viteză!'
+    ]);
+    if (args.length === 0) {
+        player.vehicle.setVariable('speedLimit', null);
+        return player.call('Notifications:Show', [
+            'info',
+            'Limitator',
+            'Limitatorul de viteză a fost dezactivat.'
+        ]);
+    }
+    const speed = parseInt(args[0]);
+    if (isNaN(speed) || speed < 1) {
+        return player.call('Notifications:Show', [
+            'error',
+            'Eroare',
+            'Viteză invalidă! Utilizare: /limit [viteza kmh]'
+        ]);
+    }
+    player.vehicle.setVariable('speedLimit', speed);
+    player.call('Notifications:Show', [
+        'success',
+        'Limitator',
+        `Limitatorul de viteză a fost setat la ${speed} km/h.`
+    ]);
+}, 0);
 
 Chat.RegisterCommand('me', (player, args)=>{
     if (!args || args.length === 0) {
@@ -9432,6 +12059,246 @@ mp.events.add('3dme:send', (player, text)=>{
             ]);
         }
     });
+});
+
+const Outfit = sequelize.define('Outfit', {
+    id: {
+        type: sequelize$1.DataTypes.INTEGER,
+        primaryKey: true,
+        autoIncrement: true
+    },
+    accountId: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false
+    },
+    name: {
+        type: sequelize$1.DataTypes.STRING,
+        allowNull: false
+    },
+    clothingData: {
+        type: sequelize$1.DataTypes.JSON,
+        allowNull: false,
+        defaultValue: {
+            components: [],
+            props: []
+        }
+    }
+}, {
+    tableName: 'Outfits',
+    timestamps: true
+});
+
+var Outfits$1 = /*#__PURE__*/Object.freeze({
+	__proto__: null,
+	Outfit: Outfit
+});
+
+class Outfits {
+    static clearCachedOriginal(playerId) {
+        this.originalClothesCache.delete(playerId);
+    }
+    /**
+     * Save current player outfit to database
+     * If outfit with same name exists, it will be updated
+     */ static async save(player, name) {
+        try {
+            const playerData = await Core.GetPlayerData(player);
+            if (!playerData) return false;
+            const clothingData = getPlayerClothes(player);
+            // Check if outfit already exists
+            const existingOutfit = await Outfit.findOne({
+                where: {
+                    accountId: playerData.id,
+                    name: name
+                }
+            });
+            if (existingOutfit) {
+                // Update existing outfit
+                await existingOutfit.update({
+                    clothingData
+                });
+                Chat.SendMessageToPlayer(player, `Outfit "${name}" has been updated!`, 'success');
+            } else {
+                // Create new outfit
+                await Outfit.create({
+                    accountId: playerData.id,
+                    name: name,
+                    clothingData: clothingData
+                });
+                Chat.SendMessageToPlayer(player, `Outfit "${name}" has been saved!`, 'success');
+            }
+            return true;
+        } catch (error) {
+            console.error('[OUTFITS] Error saving outfit:', error);
+            Chat.SendMessageToPlayer(player, 'Error saving outfit!', 'error');
+            return false;
+        }
+    }
+    /**
+     * Load saved outfit and apply to player
+     * Stores original clothes before applying
+     */ static async load(player, name) {
+        try {
+            const playerData = await Core.GetPlayerData(player);
+            if (!playerData) return false;
+            let outfit = await Outfit.findOne({
+                where: {
+                    accountId: playerData.id,
+                    name: name
+                }
+            });
+            if (!outfit) {
+                // Fallback to global search (for admin outfits)
+                outfit = await Outfit.findOne({
+                    where: {
+                        name: name
+                    }
+                });
+            }
+            if (!outfit) {
+                Chat.SendMessageToPlayer(player, `Outfit "${name}" not found!`, 'error');
+                return false;
+            }
+            // Store original clothes once per session so unload can reliably restore job/jail outfits.
+            if (!this.originalClothesCache.has(player.id)) {
+                const originalClothes = getPlayerClothes(player);
+                this.originalClothesCache.set(player.id, originalClothes);
+                // Keep legacy variable for compatibility with any existing flows.
+                player.setVariable('originalClothes', originalClothes);
+            }
+            // Apply outfit
+            const clothingData = outfit.get('clothingData');
+            this.applyClothing(player, clothingData);
+            Chat.SendMessageToPlayer(player, `Outfit "${name}" loaded!`, 'success');
+            return true;
+        } catch (error) {
+            console.error('[OUTFITS] Error loading outfit:', error);
+            Chat.SendMessageToPlayer(player, 'Error loading outfit!', 'error');
+            return false;
+        }
+    }
+    /**
+     * Delete saved outfit from database
+     */ static async delete(player, name) {
+        try {
+            const playerData = await Core.GetPlayerData(player);
+            if (!playerData) return false;
+            const result = await Outfit.destroy({
+                where: {
+                    accountId: playerData.id,
+                    name: name
+                }
+            });
+            if (result === 0) {
+                Chat.SendMessageToPlayer(player, `Outfit "${name}" not found!`, 'error');
+                return false;
+            }
+            Chat.SendMessageToPlayer(player, `Outfit "${name}" has been deleted!`, 'success');
+            return true;
+        } catch (error) {
+            console.error('[OUTFITS] Error deleting outfit:', error);
+            Chat.SendMessageToPlayer(player, 'Error deleting outfit!', 'error');
+            return false;
+        }
+    }
+    /**
+     * Get all outfits for a player
+     */ static async getAll(player) {
+        try {
+            const playerData = await Core.GetPlayerData(player);
+            if (!playerData) return [];
+            const outfits = await Outfit.findAll({
+                where: {
+                    accountId: playerData.id
+                }
+            });
+            return outfits.map((o)=>o.get({
+                    plain: true
+                }));
+        } catch (error) {
+            console.error('[OUTFITS] Error getting all outfits:', error);
+            return [];
+        }
+    }
+    /**
+     * Unload current outfit and restore original clothes
+     */ static async unload(player) {
+        try {
+            const cachedOriginal = this.originalClothesCache.get(player.id);
+            const variableOriginal = player.getVariable('originalClothes');
+            const originalClothes = cachedOriginal || variableOriginal;
+            if (!originalClothes) {
+                Chat.SendMessageToPlayer(player, 'No outfit is currently loaded!', 'error');
+                return false;
+            }
+            // Restore original clothes
+            this.applyClothing(player, originalClothes);
+            // Clear stored original clothes
+            this.originalClothesCache.delete(player.id);
+            player.setVariable('originalClothes', null);
+            Chat.SendMessageToPlayer(player, 'Original outfit restored!', 'success');
+            return true;
+        } catch (error) {
+            console.error('[OUTFITS] Error unloading outfit:', error);
+            Chat.SendMessageToPlayer(player, 'Error unloading outfit!', 'error');
+            return false;
+        }
+    }
+    /**
+     * Helper function to apply clothing data to player
+     */ static applyClothing(player, clothingData) {
+        // Apply all 12 components (0-11)
+        if (clothingData.components && Array.isArray(clothingData.components)) {
+            // Create a map for quick lookup
+            const componentMap = new Map();
+            clothingData.components.forEach((component)=>{
+                if (component && component.componentId !== undefined) {
+                    componentMap.set(component.componentId, component);
+                }
+            });
+            // Apply all 12 components
+            for(let i = 0; i < 12; i++){
+                const component = componentMap.get(i);
+                if (component) {
+                    player.setClothes(i, component.drawable || 0, component.texture || 0, component.palette || 0);
+                }
+            }
+        }
+        // Apply all 10 props (0-9)
+        if (clothingData.props && Array.isArray(clothingData.props)) {
+            // Create a map for quick lookup
+            const propMap = new Map();
+            clothingData.props.forEach((prop)=>{
+                if (prop && prop.propId !== undefined) {
+                    propMap.set(prop.propId, prop);
+                }
+            });
+            // Apply all 10 props
+            for(let i = 0; i < 10; i++){
+                const prop = propMap.get(i);
+                if (prop) {
+                    player.setProp(i, prop.drawable || 0, prop.texture || 0);
+                } else {
+                    // Clear prop if not in outfit
+                    player.setProp(i, -1, 0);
+                }
+            }
+        }
+    }
+}
+Outfits.originalClothesCache = new Map();
+mp.events.add('playerQuit', (player)=>{
+    Outfits.clearCachedOriginal(player.id);
+});
+// RPC Events
+mp.events.addProc('outfits:fetch', async (player)=>{
+    return await Outfits.getAll(player);
+});
+mp.events.addProc('outfits:save', async (player, name)=>{
+    return await Outfits.save(player, name);
+});
+mp.events.addProc('outfits:delete', async (player, name)=>{
+    return await Outfits.delete(player, name);
 });
 
 // ===== /a - Staff/Admin Chat =====
@@ -9530,13 +12397,60 @@ Chat.RegisterCommand('anno', async (player, args)=>{
     const playerName = playerData?.character?.name ? `${playerData.character.name} ${playerData.character.surname}` : player.name;
     Chat.SendMessageToAll(`[ANUNȚ ADMIN] ${playerName}: ${message}`, 'system');
 }, 1);
+// ===== /aduty - Admin Duty =====
+Chat.RegisterCommand('aduty', async (player, args)=>{
+    const playerData = await Core.GetPlayerData(player);
+    if (!playerData || playerData.admin < 1) {
+        return Chat.SendMessageToPlayer(player, 'Nu ai acces la această comandă.', 'error');
+    }
+    const currentDuty = player.getVariable('aduty') || false;
+    const newDuty = !currentDuty;
+    player.setVariable('aduty', newDuty);
+    if (newDuty) {
+        // Turning ON duty
+        const adminLevel = playerData.admin;
+        let outfitName = `admin${adminLevel}`;
+        if (adminLevel > 6) {
+            outfitName = 'outfitowner';
+        }
+        const loaded = await Outfits.load(player, outfitName);
+        if (!loaded) {
+            Chat.SendMessageToPlayer(player, `Nu ai setat outfitul ${outfitName} pentru nivelul tău de admin. Duty activat fară outfit.`, 'error');
+        }
+        Chat.SendMessageToPlayer(player, 'Ai intrat la datorie.', 'success');
+    } else {
+        // Turning OFF duty
+        await Outfits.unload(player);
+        Chat.SendMessageToPlayer(player, 'Ai ieșit de la datorie.', 'error');
+    }
+}, 1);
 
+const DEFAULT_VOICE_STATE = {
+    mode: 'proximity',
+    range: 8
+};
+const ensureVoiceState = (player)=>{
+    const current = player.getVariable('voiceState');
+    if (!current || !current.mode) {
+        player.setVariable('voiceState', DEFAULT_VOICE_STATE);
+        return DEFAULT_VOICE_STATE;
+    }
+    return current;
+};
 mp.events.add('playerJoin', (player)=>{
-    const defaultState = {
-        mode: 'proximity',
-        range: 8
-    };
-    player.setVariable('voiceState', defaultState);
+    ensureVoiceState(player);
+});
+mp.events.add('Core:PlayerReady', (player)=>{
+    ensureVoiceState(player);
+});
+mp.events.add('playerSpawn', (player)=>{
+    ensureVoiceState(player);
+});
+mp.events.add('voice.ensureState', (player)=>{
+    ensureVoiceState(player);
+});
+mp.events.addProc('voice.getState', (player)=>{
+    return JSON.stringify(ensureVoiceState(player));
 });
 mp.events.add('voice.requestSetState', (player, stateRaw)=>{
     if (!player || !stateRaw) return;
@@ -9668,13 +12582,74 @@ RadioPresets.init({
 });
 
 const DEFAULT_PRESETS = [
-    '32.00',
-    '50.00',
-    '75.00',
-    '100.00',
-    '150.00'
+    '32',
+    '50',
+    '75',
+    '100',
+    '150'
 ];
 const activeRadios = new Map();
+const normalizeFrequency = (raw)=>{
+    const parsed = Number.parseFloat(String(raw || '').replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 999) return '';
+    const rounded = Math.round(parsed * 100) / 100;
+    const fixed = rounded.toFixed(2);
+    // Strip trailing zeros and trailing decimal point (e.g. 32.00 -> 32)
+    return fixed.replace(/\.00$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+};
+const canUseFrequency = async (player, frequency)=>{
+    const normalized = normalizeFrequency(frequency);
+    if (!normalized) {
+        return {
+            ok: false,
+            reason: 'Frecventa invalida.',
+            normalized: ''
+        };
+    }
+    const channelNumber = Number.parseInt(normalized, 10);
+    const officerData = await Core.GetPlayerData(player);
+    const playerId = Number(officerData?.id ?? player.getVariable('dbid') ?? 0);
+    if (channelNumber === 2) {
+        let allowed = false;
+        if (playerId > 0) {
+            for (const factionName of [
+                'Politia Romana',
+                'Politia Română'
+            ]){
+                const result = await isMemberOfFaction(factionName, playerId);
+                if (result?.isMember) {
+                    allowed = true;
+                    break;
+                }
+            }
+        }
+        if (!allowed) {
+            return {
+                ok: false,
+                reason: 'Frecventa 2 este rezervata pentru Politia Romana.',
+                normalized
+            };
+        }
+    }
+    if (channelNumber === 3) {
+        let allowed = false;
+        if (playerId > 0) {
+            const result = await isMemberOfFaction('Spital', playerId);
+            allowed = !!result?.isMember;
+        }
+        if (!allowed) {
+            return {
+                ok: false,
+                reason: 'Frecventa 3 este rezervata pentru Spital.',
+                normalized
+            };
+        }
+    }
+    return {
+        ok: true,
+        normalized
+    };
+};
 /**
  * Broadcast player list to everyone on a frequency
  */ function broadcastPlayerListToFrequency(frequency) {
@@ -9731,22 +12706,29 @@ const activeRadios = new Map();
 /**
  * Client requests to load saved presets
  */ mp.events.add('radio:loadPresets', async (player)=>{
-    const presets = await loadPlayerPresets(player);
+    const presets = (await loadPlayerPresets(player)).map((freq)=>normalizeFrequency(freq)).filter((freq)=>!!freq);
     player.call('client:radio:setPresets', [
-        JSON.stringify(presets)
+        JSON.stringify(presets.length > 0 ? presets : [
+            ...DEFAULT_PRESETS
+        ])
     ]);
+});
+mp.events.addProc('radio:canUseFrequency', async (player, frequency)=>{
+    const check = await canUseFrequency(player, frequency);
+    return JSON.stringify(check);
 });
 /**
  * Client changed frequency
- */ mp.events.add('radio:setFrequency', (player, frequency)=>{
+ */ mp.events.add('radio:setFrequency', async (player, frequency)=>{
     if (!player || !frequency) return;
-    // Validate frequency format (XXX.XX)
-    if (!/^\d{1,3}(\.\d{1,2})?$/.test(frequency)) {
-        player.outputChatBox('~r~Invalid radio frequency format.');
+    const permission = await canUseFrequency(player, frequency);
+    if (!permission.ok) {
+        player.outputChatBox(`~r~${permission.reason || 'Nu ai acces la aceasta frecventa.'}`);
         return;
     }
+    const normalizedFrequency = permission.normalized;
     const oldFrequency = activeRadios.get(player.id);
-    if (oldFrequency && oldFrequency !== frequency) {
+    if (oldFrequency && oldFrequency !== normalizedFrequency) {
         // Notify players on the old frequency that someone left
         mp.players.forEach((otherPlayer)=>{
             if (otherPlayer !== player && activeRadios.get(otherPlayer.id) === oldFrequency) {
@@ -9758,17 +12740,17 @@ const activeRadios = new Map();
         broadcastPlayerListToFrequency(oldFrequency);
     }
     // Store active radio frequency
-    activeRadios.set(player.id, frequency);
+    activeRadios.set(player.id, normalizedFrequency);
     // Join voice group with frequency as group name
-    playerToGroup(player, `radio_${frequency}`);
+    playerToGroup(player, `radio_${normalizedFrequency}`);
     // Notify other players on the same frequency that someone connected
     mp.players.forEach((otherPlayer)=>{
-        if (otherPlayer !== player && activeRadios.get(otherPlayer.id) === frequency) {
+        if (otherPlayer !== player && activeRadios.get(otherPlayer.id) === normalizedFrequency) {
             otherPlayer.call('radio:playerConnected');
         }
     });
-    broadcastPlayerListToFrequency(frequency);
-    player.outputChatBox(`~g~Radio frequency set to ${frequency} MHz`);
+    broadcastPlayerListToFrequency(normalizedFrequency);
+    player.outputChatBox(`~g~Radio frequency set to ${normalizedFrequency} MHz`);
 });
 /**
  * Client changed volume
@@ -9787,7 +12769,10 @@ const activeRadios = new Map();
         if (!Array.isArray(presets) || presets.length === 0) {
             return;
         }
-        await savePlayerPresets(player, presets);
+        const normalizedPresets = presets.map((freq)=>normalizeFrequency(freq)).filter((freq)=>!!freq);
+        await savePlayerPresets(player, normalizedPresets.length > 0 ? normalizedPresets : [
+            ...DEFAULT_PRESETS
+        ]);
     } catch (e) {
         console.error('[Radio] Failed to save presets:', e);
     }
@@ -11826,227 +14811,6 @@ scheduleWeatherRefresh();
 refreshWeatherFromApi();
 console.log('[WEATHER] Weather and time sync initialized (real-time + API + 10-20s sync)');
 
-const Outfit = sequelize.define('Outfit', {
-    id: {
-        type: sequelize$1.DataTypes.INTEGER,
-        primaryKey: true,
-        autoIncrement: true
-    },
-    accountId: {
-        type: sequelize$1.DataTypes.INTEGER,
-        allowNull: false
-    },
-    name: {
-        type: sequelize$1.DataTypes.STRING,
-        allowNull: false
-    },
-    clothingData: {
-        type: sequelize$1.DataTypes.JSON,
-        allowNull: false,
-        defaultValue: {
-            components: [],
-            props: []
-        }
-    }
-}, {
-    tableName: 'Outfits',
-    timestamps: true
-});
-
-var Outfits$1 = /*#__PURE__*/Object.freeze({
-	__proto__: null,
-	Outfit: Outfit
-});
-
-class Outfits {
-    /**
-     * Save current player outfit to database
-     * If outfit with same name exists, it will be updated
-     */ static async save(player, name) {
-        try {
-            const playerData = await Core.GetPlayerData(player);
-            if (!playerData) return false;
-            const clothingData = getPlayerClothes(player);
-            // Check if outfit already exists
-            const existingOutfit = await Outfit.findOne({
-                where: {
-                    accountId: playerData.id,
-                    name: name
-                }
-            });
-            if (existingOutfit) {
-                // Update existing outfit
-                await existingOutfit.update({
-                    clothingData
-                });
-                Chat.SendMessageToPlayer(player, `Outfit "${name}" has been updated!`, 'success');
-            } else {
-                // Create new outfit
-                await Outfit.create({
-                    accountId: playerData.id,
-                    name: name,
-                    clothingData: clothingData
-                });
-                Chat.SendMessageToPlayer(player, `Outfit "${name}" has been saved!`, 'success');
-            }
-            return true;
-        } catch (error) {
-            console.error('[OUTFITS] Error saving outfit:', error);
-            Chat.SendMessageToPlayer(player, 'Error saving outfit!', 'error');
-            return false;
-        }
-    }
-    /**
-     * Load saved outfit and apply to player
-     * Stores original clothes before applying
-     */ static async load(player, name) {
-        try {
-            const playerData = await Core.GetPlayerData(player);
-            if (!playerData) return false;
-            const outfit = await Outfit.findOne({
-                where: {
-                    accountId: playerData.id,
-                    name: name
-                }
-            });
-            if (!outfit) {
-                Chat.SendMessageToPlayer(player, `Outfit "${name}" not found!`, 'error');
-                return false;
-            }
-            // Store original clothes if not already stored
-            const hasOriginal = player.getVariable('originalClothes');
-            if (!hasOriginal) {
-                const originalClothes = getPlayerClothes(player);
-                player.setVariable('originalClothes', originalClothes);
-            }
-            // Apply outfit
-            const clothingData = outfit.get('clothingData');
-            this.applyClothing(player, clothingData);
-            Chat.SendMessageToPlayer(player, `Outfit "${name}" loaded!`, 'success');
-            return true;
-        } catch (error) {
-            console.error('[OUTFITS] Error loading outfit:', error);
-            Chat.SendMessageToPlayer(player, 'Error loading outfit!', 'error');
-            return false;
-        }
-    }
-    /**
-     * Delete saved outfit from database
-     */ static async delete(player, name) {
-        try {
-            const playerData = await Core.GetPlayerData(player);
-            if (!playerData) return false;
-            const result = await Outfit.destroy({
-                where: {
-                    accountId: playerData.id,
-                    name: name
-                }
-            });
-            if (result === 0) {
-                Chat.SendMessageToPlayer(player, `Outfit "${name}" not found!`, 'error');
-                return false;
-            }
-            Chat.SendMessageToPlayer(player, `Outfit "${name}" has been deleted!`, 'success');
-            return true;
-        } catch (error) {
-            console.error('[OUTFITS] Error deleting outfit:', error);
-            Chat.SendMessageToPlayer(player, 'Error deleting outfit!', 'error');
-            return false;
-        }
-    }
-    /**
-     * Get all outfits for a player
-     */ static async getAll(player) {
-        try {
-            const playerData = await Core.GetPlayerData(player);
-            if (!playerData) return [];
-            const outfits = await Outfit.findAll({
-                where: {
-                    accountId: playerData.id
-                }
-            });
-            return outfits.map((o)=>o.get({
-                    plain: true
-                }));
-        } catch (error) {
-            console.error('[OUTFITS] Error getting all outfits:', error);
-            return [];
-        }
-    }
-    /**
-     * Unload current outfit and restore original clothes
-     */ static async unload(player) {
-        try {
-            const originalClothes = player.getVariable('originalClothes');
-            if (!originalClothes) {
-                Chat.SendMessageToPlayer(player, 'No outfit is currently loaded!', 'error');
-                return false;
-            }
-            // Restore original clothes
-            this.applyClothing(player, originalClothes);
-            // Clear stored original clothes
-            player.setVariable('originalClothes', undefined);
-            Chat.SendMessageToPlayer(player, 'Original outfit restored!', 'success');
-            return true;
-        } catch (error) {
-            console.error('[OUTFITS] Error unloading outfit:', error);
-            Chat.SendMessageToPlayer(player, 'Error unloading outfit!', 'error');
-            return false;
-        }
-    }
-    /**
-     * Helper function to apply clothing data to player
-     */ static applyClothing(player, clothingData) {
-        // Apply all 12 components (0-11)
-        if (clothingData.components && Array.isArray(clothingData.components)) {
-            // Create a map for quick lookup
-            const componentMap = new Map();
-            clothingData.components.forEach((component)=>{
-                if (component && component.componentId !== undefined) {
-                    componentMap.set(component.componentId, component);
-                }
-            });
-            // Apply all 12 components
-            for(let i = 0; i < 12; i++){
-                const component = componentMap.get(i);
-                if (component) {
-                    player.setClothes(i, component.drawable || 0, component.texture || 0, component.palette || 0);
-                }
-            }
-        }
-        // Apply all 10 props (0-9)
-        if (clothingData.props && Array.isArray(clothingData.props)) {
-            // Create a map for quick lookup
-            const propMap = new Map();
-            clothingData.props.forEach((prop)=>{
-                if (prop && prop.propId !== undefined) {
-                    propMap.set(prop.propId, prop);
-                }
-            });
-            // Apply all 10 props
-            for(let i = 0; i < 10; i++){
-                const prop = propMap.get(i);
-                if (prop) {
-                    player.setProp(i, prop.drawable || 0, prop.texture || 0);
-                } else {
-                    // Clear prop if not in outfit
-                    player.setProp(i, -1, 0);
-                }
-            }
-        }
-    }
-}
-// RPC Events
-mp.events.addProc('outfits:fetch', async (player)=>{
-    return await Outfits.getAll(player);
-});
-mp.events.addProc('outfits:save', async (player, name)=>{
-    return await Outfits.save(player, name);
-});
-mp.events.addProc('outfits:delete', async (player, name)=>{
-    return await Outfits.delete(player, name);
-});
-
 Chat.RegisterCommand('v', async (player, args)=>{
     let [model] = args;
     if (!model) return;
@@ -12833,6 +15597,26 @@ class VehicleShopManager {
         }
         return playerData.admin || 0;
     }
+    validateShopOpen(shopId) {
+        const shop = this.shops.find((entry)=>entry.id === Number(shopId));
+        if (!shop) {
+            return JSON.stringify({
+                valid: false,
+                message: 'Showroom invalid: shop not found.'
+            });
+        }
+        const preview = shop.vehicle_position;
+        const hasValidPreview = preview && Number.isFinite(Number(preview.x)) && Number.isFinite(Number(preview.y)) && Number.isFinite(Number(preview.z));
+        if (!hasValidPreview) {
+            return JSON.stringify({
+                valid: false,
+                message: 'Acest showroom nu are pozitia de preview setata.'
+            });
+        }
+        return JSON.stringify({
+            valid: true
+        });
+    }
     async startTestDrive(player, shopId, model) {
         const shop = this.shops.find((s)=>s.id === shopId);
         if (!shop) return;
@@ -12930,6 +15714,7 @@ class VehicleShopManager {
         mp.events.addProc('VehicleShop:GetShops', ()=>this.getShops());
         mp.events.addProc('VehicleShop:GetPlayerMoney', (player)=>this.getPlayerMoney(player));
         mp.events.addProc('VehicleShop:GetPlayerAdminLevel', (player)=>this.getPlayerAdminLevel(player));
+        mp.events.addProc('VehicleShop:ValidateShopOpen', (_player, shopId)=>this.validateShopOpen(shopId));
         mp.events.add('VehicleShop:StartTestDrive', (player, shopId, model)=>this.startTestDrive(player, shopId, model));
         mp.events.add('VehicleShop:EndTestDrive', (player)=>this.endTestDrive(player));
         mp.events.add('playerQuit', (player)=>this.cleanupTestDrive(player));
@@ -12955,6 +15740,15 @@ mp.events.add('VehicleShop:BuyVehicle', async (player, vehicle, paymentMethod, s
         }
         let v = JSON.parse(vehicle);
         v.type = normalizeVehicleType$3(v.type);
+        const safeShopName = String(shopName || '').trim();
+        if (!safeShopName.length) {
+            player.call('Notifications:Show', [
+                'error',
+                'Eroare',
+                'Shop invalid: lipseste identificatorul showroom-ului.'
+            ]);
+            return;
+        }
         // Check garage slot limit
         const ownedCount = await OwnedVehicle.count({
             where: {
@@ -12988,7 +15782,7 @@ mp.events.add('VehicleShop:BuyVehicle', async (player, vehicle, paymentMethod, s
         // --- MANAGE STOCK ---
         const shop = await VehicleShop.findOne({
             where: {
-                name: shopName
+                name: safeShopName
             }
         });
         let vehicles = [];
@@ -13008,6 +15802,11 @@ mp.events.add('VehicleShop:BuyVehicle', async (player, vehicle, paymentMethod, s
                 return;
             }
         } else {
+            player.call('Notifications:Show', [
+                'error',
+                'Eroare',
+                'Showroom invalid: shop-ul nu a fost gasit.'
+            ]);
             return;
         }
         if (currentStock <= 0) {
@@ -13071,7 +15870,7 @@ mp.events.add('VehicleShop:BuyVehicle', async (player, vehicle, paymentMethod, s
             `Ai cumparat un ${v.name} pentru $${Core.FormatMoney(v.price)}!`
         ]);
         // Log to Discord
-        DiscordLogger.logVehiclePurchase(pData.name, pData.id, v.name || v.model, v.price, shopName || "Unknown Shop");
+        DiscordLogger.logVehiclePurchase(pData.name, pData.id, v.name || v.model, v.price, safeShopName || "Unknown Shop");
         // Update money display in shop UI
         player.call('VehicleCatalog:SetMoney', [
             pData.money.cash,
@@ -13495,6 +16294,26 @@ class VipVehicleShopManager {
         if (!pData) return false;
         return !!getActiveVipType(pData);
     }
+    validateShopOpen(shopId) {
+        const shop = this.shops.find((entry)=>entry.id === Number(shopId));
+        if (!shop) {
+            return JSON.stringify({
+                valid: false,
+                message: 'Showroom VIP invalid: shop not found.'
+            });
+        }
+        const preview = shop.vehicle_position;
+        const hasValidPreview = preview && Number.isFinite(Number(preview.x)) && Number.isFinite(Number(preview.y)) && Number.isFinite(Number(preview.z));
+        if (!hasValidPreview) {
+            return JSON.stringify({
+                valid: false,
+                message: 'Acest showroom VIP nu are pozitia de preview setata.'
+            });
+        }
+        return JSON.stringify({
+            valid: true
+        });
+    }
     async startTestDrive(player, shopId, model) {
         const shop = this.shops.find((s)=>s.id === shopId);
         if (!shop) return;
@@ -13593,6 +16412,7 @@ class VipVehicleShopManager {
         mp.events.addProc('VipVehicleShop:GetPlayerMoney', (player)=>this.getPlayerMoney(player));
         mp.events.addProc('VipVehicleShop:GetPlayerAdminLevel', (player)=>this.getPlayerAdminLevel(player));
         mp.events.addProc('VipVehicleShop:CheckVip', (player)=>this.checkVip(player));
+        mp.events.addProc('VipVehicleShop:ValidateShopOpen', (_player, shopId)=>this.validateShopOpen(shopId));
         mp.events.add('VipVehicleShop:StartTestDrive', (player, shopId, model)=>this.startTestDrive(player, shopId, model));
         mp.events.add('VipVehicleShop:EndTestDrive', (player)=>this.endTestDrive(player));
         mp.events.add('playerQuit', (player)=>this.cleanupTestDrive(player));
@@ -13618,6 +16438,15 @@ mp.events.add('VipVehicleShop:BuyVehicle', async (player, vehicle, paymentMethod
         }
         let v = JSON.parse(vehicle);
         v.type = normalizeVehicleType$1(v.type);
+        const safeShopName = String(shopName || '').trim();
+        if (!safeShopName.length) {
+            player.call('Notifications:Show', [
+                'error',
+                'Eroare',
+                'Shop VIP invalid: lipseste identificatorul showroom-ului.'
+            ]);
+            return;
+        }
         // Verify VIP status
         if (!getActiveVipType(pData)) {
             player.call('Notifications:Show', [
@@ -13660,7 +16489,7 @@ mp.events.add('VipVehicleShop:BuyVehicle', async (player, vehicle, paymentMethod
         // --- MANAGE STOCK ---
         const shop = await VipVehicleShop.findOne({
             where: {
-                name: shopName
+                name: safeShopName
             }
         });
         let vehicles = [];
@@ -13680,6 +16509,11 @@ mp.events.add('VipVehicleShop:BuyVehicle', async (player, vehicle, paymentMethod
                 return;
             }
         } else {
+            player.call('Notifications:Show', [
+                'error',
+                'Eroare',
+                'Showroom VIP invalid: shop-ul nu a fost gasit.'
+            ]);
             return;
         }
         if (currentStock <= 0) {
@@ -13744,7 +16578,7 @@ mp.events.add('VipVehicleShop:BuyVehicle', async (player, vehicle, paymentMethod
             `Ai cumparat un ${v.name} pentru $${Core.FormatMoney(v.price)}!`
         ]);
         // Log to Discord
-        DiscordLogger.logVehiclePurchase(pData.name, pData.id, v.name || v.model, v.price, shopName || "Unknown Shop");
+        DiscordLogger.logVehiclePurchase(pData.name, pData.id, v.name || v.model, v.price, safeShopName || "Unknown Shop");
         // Update money display in shop UI
         player.call('VipVehicleCatalog:SetMoney', [
             pData.money.cash,
@@ -14191,7 +17025,7 @@ const PUMP_MATCH_DISTANCE = 3.0;
 const LINK_DISTANCE_TO_PLAYER = 6.0;
 let cachedStations = [];
 let cachedPumps = [];
-function clamp(value, min, max) {
+function clamp$1(value, min, max) {
     return Math.min(max, Math.max(min, value));
 }
 function distance$2(a, b) {
@@ -14346,7 +17180,7 @@ function getFuelAvailabilityForPumpContext(context) {
     return {
         stationId: station.id,
         maxLiters: Math.max(0, station.storageLiters),
-        pricePerLiter: clamp(station.pricePerLiter, GAS_STATION_PRICE_MIN, GAS_STATION_PRICE_MAX),
+        pricePerLiter: clamp$1(station.pricePerLiter, GAS_STATION_PRICE_MIN, GAS_STATION_PRICE_MAX),
         isLinked: true
     };
 }
@@ -14493,7 +17327,7 @@ mp.events.addProc('gasstation:adminCreateStation', async (player, name, salePric
         error: 'No permission.'
     });
     const stationName = String(name || '').trim();
-    const salePrice = round3(clamp(Number(salePriceInput) || GAS_STATION_DEFAULT_SALE_PRICE, GAS_STATION_SALE_PRICE_MIN, GAS_STATION_SALE_PRICE_MAX));
+    const salePrice = round3(clamp$1(Number(salePriceInput) || GAS_STATION_DEFAULT_SALE_PRICE, GAS_STATION_SALE_PRICE_MIN, GAS_STATION_SALE_PRICE_MAX));
     const pos = normalizePos$1(player.position);
     const createdStation = await GasStation.create({
         name: stationName || 'Gas Station',
@@ -14707,7 +17541,7 @@ mp.events.addProc('gasstation:buyStation', async (player, stationId)=>{
             error: 'Date jucator indisponibile.'
         });
     }
-    const buyPrice = roundMoney(clamp(Number(station.salePrice || GAS_STATION_DEFAULT_SALE_PRICE), GAS_STATION_SALE_PRICE_MIN, GAS_STATION_SALE_PRICE_MAX));
+    const buyPrice = roundMoney(clamp$1(Number(station.salePrice || GAS_STATION_DEFAULT_SALE_PRICE), GAS_STATION_SALE_PRICE_MIN, GAS_STATION_SALE_PRICE_MAX));
     if ((data.money.bank || 0) >= buyPrice) {
         data.money.bank = roundMoney(Number(data.money.bank || 0) - buyPrice);
     } else if ((data.money.cash || 0) >= buyPrice) {
@@ -14757,7 +17591,7 @@ mp.events.addProc('gasstation:ownerSetPrice', async (player, stationId, pricePer
             error: 'You are not the owner.'
         });
     }
-    const cleanPrice = round3(clamp(Number(pricePerLiter) || GAS_STATION_DEFAULT_PRICE, GAS_STATION_PRICE_MIN, GAS_STATION_PRICE_MAX));
+    const cleanPrice = round3(clamp$1(Number(pricePerLiter) || GAS_STATION_DEFAULT_PRICE, GAS_STATION_PRICE_MIN, GAS_STATION_PRICE_MAX));
     station.pricePerLiter = cleanPrice;
     await station.save();
     await GasStationTransaction.create({
@@ -14789,7 +17623,7 @@ mp.events.addProc('gasstation:ownerBuyStorage', async (player, stationId, liters
     const currentStorage = Number(station.storageLiters || 0);
     const capacity = Number(station.storageCapacityLiters || GAS_STATION_STORAGE_CAPACITY);
     const freeSpace = Math.max(0, capacity - currentStorage);
-    const liters = round3(clamp(Number(litersRequested) || 0, 0, freeSpace));
+    const liters = round3(clamp$1(Number(litersRequested) || 0, 0, freeSpace));
     if (liters <= 0) {
         return JSON.stringify({
             ok: false,
@@ -14918,7 +17752,7 @@ mp.events.addProc('gasstation:ownerGetSaleHistory', async (player, stationId, li
             error: 'You are not the owner.'
         });
     }
-    const limit = clamp(Math.floor(Number(limitInput) || 40), 10, 120);
+    const limit = clamp$1(Math.floor(Number(limitInput) || 40), 10, 120);
     const rows = await GasStationTransaction.findAll({
         where: {
             gasStationId: Number(stationId),
@@ -15219,8 +18053,16 @@ mp.events.add("fuel:updateLevel", (player, vehicle, fuelLevel)=>{
     if (!vehicle || !mp.vehicles.exists(vehicle)) return;
     // Only the driver can update fuel
     if (player.vehicle === vehicle && player.seat === 0) {
-        const safeFuel = Math.max(0, Number(fuelLevel) || 0);
+        const safeFuel = Math.max(0, Math.min(100, Number(fuelLevel) || 0));
         vehicle.setVariable('fuelLevel', safeFuel);
+        if (safeFuel <= 0) {
+            vehicle.setVariable('engine', false);
+            vehicle.setVariable('engineState', false);
+            mp.players.callInRange(vehicle.position, 100, 'client:vehicle:setEngine', [
+                vehicle.id,
+                false
+            ]);
+        }
     // OPTIMIZATION: Removed immediate DB update every 5 seconds.
     // Fuel is saved on vehicle park and via periodic staggered save.
     }
@@ -15843,8 +18685,8 @@ refreshCache().then(()=>{
 // ------------------------------------------------------------------
 /** Minimum hours played to unlock each job. 0 = available from the start. */ const JOB_HOURS_REQUIRED = {
     // Early (beginner tier)
-    'Pompier': 20,
-    'Servicii de curatenie': 80,
+    'Pompier': 0,
+    'Servicii de curatenie': 0,
     // Mid game
     'Electrician': 35,
     'Taxi Cab Co': 55,
@@ -17848,6 +20690,16 @@ mp.events.addProc("tuning:processPurchase", async (player, cartJson, paymentMeth
     try {
         const cart = JSON.parse(cartJson);
         const usedTickets = JSON.parse(usedTicketsJson);
+        if (!Array.isArray(cart) || cart.length === 0) {
+            return {
+                success: false,
+                message: "Cosul este gol"
+            };
+        }
+        // Never trust the raw client total; normalize and derive from cart for runtime consistency.
+        const clientTotal = Number(total);
+        const cartTotal = cart.reduce((sum, item)=>sum + Number(item?.price || 0), 0);
+        const finalTotal = Number.isFinite(clientTotal) && clientTotal > 0 ? Math.max(clientTotal, cartTotal) : cartTotal;
         // Ticket Validation & Removal
         const ticketMap = {
             "Ticket Chameleon": "chameleon_ticket",
@@ -17879,25 +20731,30 @@ mp.events.addProc("tuning:processPurchase", async (player, cartJson, paymentMeth
             }
         }
         // Money Check & Deduction
-        if (total > 0) {
+        if (finalTotal > 0) {
             if (!playerData.money) playerData.money = {
                 cash: 0,
                 bank: 0
             };
             if (paymentMethod === 'cash') {
-                if (playerData.money.cash < total) return {
+                if ((playerData.money.cash || 0) < finalTotal) return {
                     success: false,
-                    message: "Insufficient cash"
+                    message: "Nu ai suficienti bani cash."
                 };
-                playerData.money.cash -= total;
+                playerData.money.cash = Number(playerData.money.cash || 0) - finalTotal;
             } else {
-                if (playerData.money.bank < total) return {
+                if ((playerData.money.bank || 0) < finalTotal) return {
                     success: false,
-                    message: "Insufficient bank funds"
+                    message: "Nu ai suficienti bani in banca."
                 };
-                playerData.money.bank -= total;
+                playerData.money.bank = Number(playerData.money.bank || 0) - finalTotal;
             }
             await Core.SavePlayer(player, playerData);
+            await Core.SavePlayerToDatabase(player);
+            player.call('client:banking:update', [
+                playerData.money.bank,
+                playerData.money.cash
+            ]);
         }
         // Remove Tickets
         for (const item of cart){
@@ -17971,6 +20828,10 @@ function mergeTuning(current, cartItems) {
     if (!next.paint) next.paint = {};
     if (!next.neon) next.neon = {};
     for (const item of cartItems){
+        if (item.modId === 'pearlescentColor') {
+            next.paint.pearlescentColor = item.modVal;
+            continue;
+        }
         // Handle standard Mods (Body, Performance, Wheels, etc)
         // This includes wheel mods (23, 24) which are numeric modIds
         if (typeof item.modId === 'number' && item.modId >= 0 && item.modId < 50) {
@@ -19061,6 +21922,162 @@ mp.events.addProc('hairstyle:purchase', async (player, cost)=>{
     }
 });
 
+const BLACKMARKET_DEFAULT_ITEMS = [
+    {
+        name: 'mechanical_components',
+        label: 'Componente Mecanice',
+        description: 'Componente mecanice de precizie pentru arme.',
+        price: 220,
+        image: '/assets/items/mechanical_components.png'
+    },
+    {
+        name: 'rubber_parts',
+        label: 'Componente Cauciuc',
+        description: 'Set de piese de cauciuc pentru asamblare.',
+        price: 180,
+        image: '/assets/items/rubber_parts.webp'
+    },
+    {
+        name: 'bullet_casings',
+        label: 'Tuburi Cartus',
+        description: 'Tuburi goale pentru productie de munitie.',
+        price: 210,
+        image: '/assets/items/bullet_casings.webp'
+    },
+    {
+        name: 'heavy_wire',
+        label: 'Cablu Gros',
+        description: 'Cablu industrial pentru mecanisme avansate.',
+        price: 240,
+        image: '/assets/items/heavy_wire.webp'
+    },
+    {
+        name: 'industrial_rope',
+        label: 'Franghie Industriala',
+        description: 'Franghie ranforsata pentru utilizari tactice.',
+        price: 190,
+        image: '/assets/items/industrial_rope.webp'
+    },
+    {
+        name: 'kevlar_fibre',
+        label: 'Fibra Kevlar',
+        description: 'Material premium pentru protectie balistica.',
+        price: 360,
+        image: '/assets/items/kevlar_fibre.webp'
+    },
+    {
+        name: 'copper_wires',
+        label: 'Fire Cupru',
+        description: 'Fire fine de cupru pentru aplicatii de nisa.',
+        price: 280,
+        image: '/assets/items/copper_wires.webp'
+    }
+];
+const BLACKMARKET_TOBBACO_ITEMS = [
+    {
+        name: 'tobbaco_seeds',
+        label: 'Tobbaco Seeds',
+        description: 'Seminte de tutun pentru plantare si productie.',
+        price: 100,
+        image: '/assets/items/tobbaco_seeds.webp'
+    }
+];
+const BLACKMARKET_BALLAS_WEAPONS = [
+    {
+        name: 'weapon_navyrevolver',
+        label: 'Navy Pistol',
+        description: 'Pistol de calibru mic, compact si usor de ascuns.',
+        price: 80000,
+        image: '/assets/items/WEAPON_NAVYREVOLVER.webp'
+    },
+    {
+        name: 'weapon_heavyrifle',
+        label: 'Heavy Rifle',
+        description: 'Pusca de asalt cu putere mare de foc.',
+        price: 90000,
+        image: '/assets/items/WEAPON_HEAVYRIFLE.webp'
+    },
+    {
+        name: 'weapon_sawnoffshotgun',
+        label: 'Sawed-Off Shotgun',
+        description: 'Shotgun scurt, devastator la distanta mica.',
+        price: 70000,
+        image: '/assets/items/WEAPON_SAWNOFFSHOTGUN.webp'
+    },
+    //
+    {
+        name: 'pistol_ammo',
+        label: 'Munitie Pistol',
+        description: 'Munitie pentru pistol',
+        price: 20,
+        image: '/assets/items/pistol_ammo.webp'
+    },
+    {
+        name: 'rifle_ammo',
+        label: 'Rifle Ammo',
+        description: 'Rifle Ammo',
+        price: 20,
+        image: '/assets/items/rifle_ammo.webp'
+    },
+    {
+        name: 'shotgun_ammo',
+        label: 'Shotgun Ammo',
+        description: 'Munitie pentru shotgun',
+        price: 20,
+        image: '/assets/items/shotgun_ammo.webp'
+    }
+];
+const BLACKMARKET_SHOPS = [
+    {
+        id: 'blackmarket_main',
+        label: 'Black Market',
+        position: {
+            x: 1554.2314453125,
+            y: 3600.158203125,
+            z: 38.77516555786133,
+            h: -111.02734375
+        },
+        items: BLACKMARKET_DEFAULT_ITEMS
+    },
+    {
+        id: 'blackmarket_tobbaco',
+        label: 'Tobbaco Dealer',
+        position: {
+            x: 4925.708984375,
+            y: -5239.65283203125,
+            z: 2.523646831512451,
+            h: 171.54397583007812
+        },
+        items: BLACKMARKET_TOBBACO_ITEMS
+    },
+    {
+        id: 'blackmarket_ballas_weapons',
+        label: 'Ballas Weapons Dealer',
+        position: {
+            x: 1396.1641845703125,
+            y: 1134.5826416015625,
+            z: 114.3718032836914,
+            h: -98.57123565673828
+        },
+        items: BLACKMARKET_BALLAS_WEAPONS,
+        allowedFactionName: 'Mafia Ballas'
+    }
+];
+const BLACKMARKET_POSITIONS = BLACKMARKET_SHOPS.map((shop)=>shop.position);
+BLACKMARKET_POSITIONS[0];
+const BLACKMARKET_INTERACT_RANGE = 2.0;
+const BLACKMARKET_ITEMS = Array.from(new Map(BLACKMARKET_SHOPS.flatMap((shop)=>shop.items).map((item)=>[
+        item.name,
+        item
+    ])).values());
+function getBlackMarketShopById(shopId) {
+    const normalized = String(shopId || '').trim().toLowerCase();
+    return BLACKMARKET_SHOPS.find((shop)=>shop.id.toLowerCase() === normalized) || BLACKMARKET_SHOPS[0];
+}
+function getBlackMarketItemsForShop(shopId) {
+    return getBlackMarketShopById(shopId).items;
+}
+
 // ── Shared item lists ──────────────────────────────────────
 const foodItems = [
     {
@@ -19358,12 +22375,32 @@ const medicalItems = [
         price: 300
     }
 ];
+const gratarItems = [
+    {
+        name: 'saccarbuni',
+        label: 'Sac de Carbuni',
+        description: 'Sac de carbuni pentru grătar',
+        price: 300
+    }
+];
 const mecanicItems = [
     {
         name: 'toolbox',
         label: 'Kit de Reparații',
         description: 'Kit de reparații pentru vehicule',
         price: 4000
+    },
+    {
+        name: 'kevlar_fibre',
+        label: 'Fibra Kevlar',
+        description: 'Fibra rezistenta pentru echipamente de protectie.',
+        price: 120
+    },
+    {
+        name: 'industrial_rope',
+        label: 'Franghie Industriala',
+        description: 'Franghie industriala pentru asamblare si crafting.',
+        price: 70
     }
 ];
 const funItems = [
@@ -19405,6 +22442,12 @@ function makeCategories() {
             items: [
                 ...funItems
             ]
+        },
+        {
+            name: "Gratar",
+            items: [
+                ...gratarItems
+            ]
         }
     ];
 }
@@ -19415,6 +22458,34 @@ function makeDigitalDenCategories() {
             items: [
                 ...electronicsItems
             ]
+        }
+    ];
+}
+function makeMiningMarketCategories() {
+    return [
+        {
+            name: "Unelte",
+            items: [
+                {
+                    name: 'pickaxe',
+                    label: 'Tarnacop',
+                    description: 'Unealta necesara pentru minerit.',
+                    price: 500
+                }
+            ]
+        }
+    ];
+}
+function makeBlackMarketCategories() {
+    return [
+        {
+            name: 'Black Market',
+            items: BLACKMARKET_ITEMS.map((item)=>({
+                    name: item.name,
+                    label: item.label,
+                    description: item.description,
+                    price: item.price
+                }))
         }
     ];
 }
@@ -19915,6 +22986,44 @@ const MarketsConfig = [
             a: 100
         },
         categories: makeDigitalDenCategories()
+    },
+    {
+        id: 27,
+        name: "Magazin Miner",
+        position: {
+            x: 2938.21044921875,
+            y: 2786.6005859375,
+            z: 39.82878112792969
+        },
+        blipSprite: 52,
+        blipColor: 5,
+        blipScale: 0.8,
+        markerColor: {
+            r: 255,
+            g: 165,
+            b: 0,
+            a: 100
+        },
+        categories: makeMiningMarketCategories()
+    },
+    {
+        id: 28,
+        name: "Mafia Black Market",
+        position: {
+            x: 1554.2314453125,
+            y: 3600.158203125,
+            z: 38.77516555786133
+        },
+        blipSprite: 0,
+        blipColor: 0,
+        blipScale: 0.8,
+        markerColor: {
+            r: 170,
+            g: 20,
+            b: 20,
+            a: 110
+        },
+        categories: makeBlackMarketCategories()
     }
 ];
 
@@ -20010,6 +23119,7 @@ let MarketManager = class MarketManager {
     }
     findItem(name) {
         for (const market of MarketsConfig){
+            if (market.id === 28) continue;
             for (const cat of market.categories){
                 const item = cat.items.find((i)=>i.name === name);
                 if (item) return item;
@@ -20022,6 +23132,464 @@ let MarketManager = class MarketManager {
     }
 };
 new MarketManager();
+
+const normalize$1 = (value)=>String(value || '').trim().toLowerCase();
+function parseBuyPayload(raw) {
+    try {
+        const parsed = JSON.parse(raw);
+        const itemName = String(parsed?.itemName || parsed?.name || '').toLowerCase();
+        const quantity = Math.max(1, Math.min(100, Number(parsed?.quantity || 1)));
+        const shopId = String(parsed?.shopId || '').trim();
+        if (!itemName) return null;
+        return {
+            itemName,
+            quantity,
+            shopId
+        };
+    } catch  {
+        return null;
+    }
+}
+function isPlayerNearShop(player, shopId) {
+    const shop = getBlackMarketShopById(shopId);
+    const pos = player.position;
+    const dx = Number(pos.x) - Number(shop.position.x);
+    const dy = Number(pos.y) - Number(shop.position.y);
+    const dz = Number(pos.z) - Number(shop.position.z);
+    const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    return distance <= BLACKMARKET_INTERACT_RANGE + 0.75;
+}
+async function getPlayerFactionName(player) {
+    const pData = await Core.GetPlayerData(player);
+    if (!pData) return '';
+    const isNumericId = (value)=>{
+        if (typeof value === 'number') return Number.isFinite(value);
+        if (typeof value !== 'string') return false;
+        return /^\d+$/.test(value.trim());
+    };
+    let factionName = '';
+    // Direct name field fallback if player state already contains it.
+    if (typeof pData.factionName === 'string' && pData.factionName.trim().length > 0) {
+        factionName = pData.factionName;
+    }
+    if (!factionName && pData.faction) {
+        if (isNumericId(pData.faction)) {
+            const faction = await Faction.findByPk(Number(pData.faction));
+            if (faction) {
+                factionName = String(faction.name || '');
+            }
+        } else if (typeof pData.faction === 'string') {
+            factionName = pData.faction;
+        }
+    }
+    // Last resort: derive faction by membership list.
+    if (!factionName && pData.id) {
+        const factions = await Faction.findAll();
+        for (const faction of factions){
+            const members = faction.members || [];
+            const isMember = members.some((member)=>Number(member?.id) === Number(pData.id));
+            if (isMember) {
+                factionName = String(faction.name || '');
+                break;
+            }
+        }
+    }
+    return factionName;
+}
+async function hasShopAccess(player, shopId) {
+    const shop = getBlackMarketShopById(shopId);
+    const playerFaction = await getPlayerFactionName(player);
+    const normalizedFaction = normalize$1(playerFaction);
+    if (shop.allowedFactionName) {
+        return normalizedFaction === normalize$1(shop.allowedFactionName);
+    }
+    return normalizedFaction.startsWith('mafia');
+}
+mp.events.add('blackmarket:open', async (player, shopIdRaw)=>{
+    const shop = getBlackMarketShopById(shopIdRaw);
+    const isAllowed = await hasShopAccess(player, shop.id);
+    if (!isAllowed) {
+        const deniedMessage = shop.allowedFactionName ? `Acces permis doar factiunii ${shop.allowedFactionName}.` : 'Acces permis doar membrilor Mafia.';
+        player.call('Notifications:Show', [
+            'error',
+            'Black Market',
+            deniedMessage
+        ]);
+        return;
+    }
+    if (!isPlayerNearShop(player, shop.id)) {
+        player.call('blackmarket:result', [
+            JSON.stringify({
+                ok: false,
+                message: 'Nu esti langa acest dealer.'
+            })
+        ]);
+        return;
+    }
+    player.call('blackmarket:open', [
+        JSON.stringify({
+            shopId: shop.id,
+            shopLabel: shop.label,
+            items: shop.items,
+            currency: 'cash'
+        })
+    ]);
+});
+mp.events.add('blackmarket:buy', async (player, payloadRaw)=>{
+    try {
+        const payload = parseBuyPayload(payloadRaw);
+        if (!payload) {
+            player.call('blackmarket:result', [
+                JSON.stringify({
+                    ok: false,
+                    message: 'Date de cumparare invalide.'
+                })
+            ]);
+            return;
+        }
+        const shop = getBlackMarketShopById(payload.shopId);
+        const isAllowed = await hasShopAccess(player, payload.shopId);
+        if (!isAllowed) {
+            const deniedMessage = shop.allowedFactionName ? `Acces permis doar factiunii ${shop.allowedFactionName}.` : 'Acces permis doar membrilor Mafia.';
+            player.call('blackmarket:result', [
+                JSON.stringify({
+                    ok: false,
+                    message: deniedMessage
+                })
+            ]);
+            return;
+        }
+        if (!isPlayerNearShop(player, shop.id)) {
+            player.call('blackmarket:result', [
+                JSON.stringify({
+                    ok: false,
+                    message: 'Nu esti langa acest dealer.'
+                })
+            ]);
+            return;
+        }
+        const marketItems = getBlackMarketItemsForShop(shop.id);
+        const marketItem = marketItems.find((item)=>item.name === payload.itemName);
+        if (!marketItem) {
+            player.call('blackmarket:result', [
+                JSON.stringify({
+                    ok: false,
+                    message: 'Item indisponibil.'
+                })
+            ]);
+            return;
+        }
+        const pData = await Core.GetPlayerData(player);
+        if (!pData) {
+            player.call('blackmarket:result', [
+                JSON.stringify({
+                    ok: false,
+                    message: 'Datele jucatorului nu sunt disponibile.'
+                })
+            ]);
+            return;
+        }
+        const totalPrice = Number(marketItem.price || 0) * payload.quantity;
+        if (Number(pData.money?.cash || 0) < totalPrice) {
+            player.call('blackmarket:result', [
+                JSON.stringify({
+                    ok: false,
+                    message: 'Nu ai suficienti bani cash.'
+                })
+            ]);
+            return;
+        }
+        pData.money.cash -= totalPrice;
+        await Core.SavePlayer(player, pData);
+        const added = await InventoryManager.addItem(player, marketItem.name, payload.quantity, {});
+        if (!added) {
+            pData.money.cash += totalPrice;
+            await Core.SavePlayer(player, pData);
+            player.call('blackmarket:result', [
+                JSON.stringify({
+                    ok: false,
+                    message: 'Inventar plin. Tranzactia a fost anulata.'
+                })
+            ]);
+            return;
+        }
+        player.call('blackmarket:result', [
+            JSON.stringify({
+                ok: true,
+                message: `Ai cumparat ${payload.quantity}x ${marketItem.label} pentru $${totalPrice}.`
+            })
+        ]);
+    } catch (error) {
+        console.error('[blackmarket] buy error:', error);
+        player.call('blackmarket:result', [
+            JSON.stringify({
+                ok: false,
+                message: 'A aparut o eroare la cumparare.'
+            })
+        ]);
+    }
+});
+
+const SMELTING_DEFAULT_DURATION_MS = 15000;
+const SMELTING_RECIPES = [
+    {
+        oreItem: 'ironore',
+        outputItem: 'ironingot',
+        oreImage: '/assets/items/ironore.webp',
+        outputImage: '/assets/items/ironingot.webp',
+        durationMs: SMELTING_DEFAULT_DURATION_MS
+    },
+    {
+        oreItem: 'copperore',
+        outputItem: 'copper_wires',
+        oreImage: '/assets/items/copperore.webp',
+        outputImage: '/assets/items/copper_wires.webp',
+        durationMs: SMELTING_DEFAULT_DURATION_MS
+    },
+    {
+        oreItem: 'goldore',
+        outputItem: 'goldingot',
+        oreImage: '/assets/items/goldore.webp',
+        outputImage: '/assets/items/goldingot.webp',
+        durationMs: SMELTING_DEFAULT_DURATION_MS
+    },
+    {
+        oreItem: 'silverore',
+        outputItem: 'steel_ingot',
+        oreImage: '/assets/items/silverore.webp',
+        outputImage: '/assets/items/steel_ingot.webp',
+        durationMs: SMELTING_DEFAULT_DURATION_MS
+    }
+];
+
+const activeSmelts = new Map();
+function getInventoryItemCount(player, itemName) {
+    const inventory = InventoryManager.getPlayerInventory(player);
+    if (!inventory || !Array.isArray(inventory.items)) return 0;
+    return inventory.items.reduce((sum, item)=>{
+        if (!item || item.name !== itemName) return sum;
+        return sum + Number(item.quantity || 0);
+    }, 0);
+}
+async function isMafiaMember(player) {
+    const pData = await Core.GetPlayerData(player);
+    if (!pData) return false;
+    const normalize = (value)=>String(value || '').trim().toLowerCase();
+    const isNumericId = (value)=>{
+        if (typeof value === 'number') return Number.isFinite(value);
+        if (typeof value !== 'string') return false;
+        return /^\d+$/.test(value.trim());
+    };
+    let factionName = '';
+    if (typeof pData.factionName === 'string' && pData.factionName.trim().length > 0) {
+        factionName = pData.factionName;
+    }
+    if (!factionName && pData.faction) {
+        if (isNumericId(pData.faction)) {
+            const faction = await Faction.findByPk(Number(pData.faction));
+            if (faction) {
+                factionName = String(faction.name || '');
+            }
+        } else if (typeof pData.faction === 'string') {
+            factionName = pData.faction;
+        }
+    }
+    if (!factionName && pData.id) {
+        const factions = await Faction.findAll();
+        for (const faction of factions){
+            const members = faction.members || [];
+            const isMember = members.some((member)=>Number(member?.id) === Number(pData.id));
+            if (isMember) {
+                factionName = String(faction.name || '');
+                break;
+            }
+        }
+    }
+    return normalize(factionName).startsWith('mafia');
+}
+async function canReceiveItem(player, itemName, quantity) {
+    const inventory = InventoryManager.getPlayerInventory(player);
+    if (!inventory || !Array.isArray(inventory.items)) return false;
+    const itemDef = await getItemDefinition(itemName);
+    if (!itemDef) return false;
+    const totalWeight = await InventoryManager.calculateTotalWeight(inventory.items);
+    const newWeight = Number(itemDef.weight || 0) * quantity;
+    if (totalWeight + newWeight > Number(inventory.maxWeight || 0)) {
+        return false;
+    }
+    if (!itemDef.stackable) {
+        let emptySlots = 0;
+        for(let i = 0; i < 42; i++){
+            if (!inventory.items[i]) emptySlots += 1;
+        }
+        return emptySlots >= quantity;
+    }
+    const sameStack = inventory.items.find((item)=>item && item.name === itemName);
+    if (sameStack) {
+        const maxStack = Number(itemDef.maxStack || 999999);
+        return Number(sameStack.quantity || 0) + quantity <= maxStack;
+    }
+    for(let i = 0; i < 42; i++){
+        if (!inventory.items[i]) return true;
+    }
+    return false;
+}
+async function buildSmeltingPayload(player) {
+    const recipes = await Promise.all(SMELTING_RECIPES.map(async (recipe)=>{
+        const oreDef = await getItemDefinition(recipe.oreItem);
+        const outputDef = await getItemDefinition(recipe.outputItem);
+        return {
+            ...recipe,
+            oreCount: getInventoryItemCount(player, recipe.oreItem),
+            oreLabel: oreDef?.label || recipe.oreItem,
+            outputLabel: outputDef?.label || recipe.outputItem
+        };
+    }));
+    return {
+        defaultDurationMs: SMELTING_DEFAULT_DURATION_MS,
+        recipes
+    };
+}
+async function emitSmeltingUpdate(player) {
+    const payload = await buildSmeltingPayload(player);
+    player.call('smelting:update', [
+        JSON.stringify(payload)
+    ]);
+}
+function cleanupSmelt(playerId) {
+    const active = activeSmelts.get(playerId);
+    if (!active) return;
+    clearTimeout(active.timeout);
+    activeSmelts.delete(playerId);
+}
+mp.events.add('smelting:open', async (player)=>{
+    if (!await isMafiaMember(player)) {
+        player.call('Notifications:Show', [
+            'error',
+            'Rafinator',
+            'Doar membrii unei factiuni Mafia pot folosi rafinatorul.'
+        ]);
+        return;
+    }
+    const payload = await buildSmeltingPayload(player);
+    player.call('smelting:open', [
+        JSON.stringify(payload)
+    ]);
+});
+mp.events.add('smelting:start', async (player, oreItemRaw)=>{
+    if (!await isMafiaMember(player)) {
+        player.call('smelting:result', [
+            JSON.stringify({
+                ok: false,
+                message: 'Acces interzis.'
+            })
+        ]);
+        return;
+    }
+    if (activeSmelts.has(player.id)) {
+        player.call('smelting:result', [
+            JSON.stringify({
+                ok: false,
+                message: 'Ai deja un proces activ.'
+            })
+        ]);
+        return;
+    }
+    const oreItem = String(oreItemRaw || '').toLowerCase();
+    const recipe = SMELTING_RECIPES.find((entry)=>entry.oreItem === oreItem);
+    if (!recipe) {
+        player.call('smelting:result', [
+            JSON.stringify({
+                ok: false,
+                message: 'Reteta invalida.'
+            })
+        ]);
+        return;
+    }
+    if (!InventoryManager.hasItem(player, recipe.oreItem, 1)) {
+        player.call('smelting:result', [
+            JSON.stringify({
+                ok: false,
+                message: 'Nu ai minereu suficient.'
+            })
+        ]);
+        return;
+    }
+    const canReceive = await canReceiveItem(player, recipe.outputItem, 1);
+    if (!canReceive) {
+        player.call('smelting:result', [
+            JSON.stringify({
+                ok: false,
+                message: 'Inventar plin pentru produsul final.'
+            })
+        ]);
+        return;
+    }
+    const removed = await InventoryManager.removeItem(player, recipe.oreItem, 1);
+    if (!removed) {
+        player.call('smelting:result', [
+            JSON.stringify({
+                ok: false,
+                message: 'Nu s-a putut consuma minereul.'
+            })
+        ]);
+        return;
+    }
+    const durationMs = Number(recipe.durationMs || SMELTING_DEFAULT_DURATION_MS);
+    player.call('smelting:started', [
+        JSON.stringify({
+            oreItem: recipe.oreItem,
+            outputItem: recipe.outputItem,
+            durationMs
+        })
+    ]);
+    await emitSmeltingUpdate(player);
+    const timeout = setTimeout(async ()=>{
+        activeSmelts.delete(player.id);
+        const added = await InventoryManager.addItem(player, recipe.outputItem, 1, {});
+        if (!added) {
+            await InventoryManager.addItem(player, recipe.oreItem, 1, {});
+            player.call('smelting:result', [
+                JSON.stringify({
+                    ok: false,
+                    message: 'Inventar plin. Minereul a fost returnat.'
+                })
+            ]);
+            await emitSmeltingUpdate(player);
+            return;
+        }
+        player.call('smelting:result', [
+            JSON.stringify({
+                ok: true,
+                message: 'Smelting finalizat cu succes.',
+                outputItem: recipe.outputItem,
+                amount: 1
+            })
+        ]);
+        await emitSmeltingUpdate(player);
+    }, durationMs);
+    activeSmelts.set(player.id, {
+        timeout,
+        recipe
+    });
+});
+mp.events.add('smelting:close', async (player)=>{
+    const active = activeSmelts.get(player.id);
+    if (!active) return;
+    cleanupSmelt(player.id);
+    await InventoryManager.addItem(player, active.recipe.oreItem, 1, {});
+    player.call('smelting:result', [
+        JSON.stringify({
+            ok: false,
+            cancelled: true,
+            message: 'Proces anulat. Minereul a fost returnat.'
+        })
+    ]);
+    await emitSmeltingUpdate(player);
+});
+mp.events.add('playerQuit', (player)=>{
+    cleanupSmelt(player.id);
+});
 
 const BankingTransaction = sequelize.define('BankingTransaction', {
     id: {
@@ -20394,17 +23962,56 @@ mp.events.add("server:death:respawn", async (player)=>{
     player.position = new mp.Vector3(DeathConfig.DeathRespawnPos.x, DeathConfig.DeathRespawnPos.y, DeathConfig.DeathRespawnPos.z);
     player.heading = 0;
 });
-// Call SMURD logic (Could just notify medics online)
+// Call SMURD logic — notify all online Smurd faction members
 mp.events.add("server:death:callSmurd", async (player)=>{
     const data = await Core.GetPlayerData(player);
     if (!data) return;
-    // Check time? User said after 1/2 time button is available.
-    // Logic is typically handled on client for button availability, but good to verify.
-    // Notify medics (Future implementation)
+    const callerPos = player.position;
+    const callerName = data.name || player.name;
+    // Find the Smurd faction
+    const smurdFaction = await Faction.findOne({
+        where: {
+            name: 'Spital'
+        }
+    });
+    if (!smurdFaction) {
+        player.call("Notifications:Show", [
+            "info",
+            "SMURD",
+            "Ai alertat serviciile de urgenta.",
+            5000
+        ]);
+        return;
+    }
+    const members = smurdFaction.members || [];
+    const memberIds = members.map((m)=>m.id);
+    let notifiedCount = 0;
+    // Find online players who are Smurd members
+    mp.players.forEach((onlinePlayer)=>{
+        if (!mp.players.exists(onlinePlayer)) return;
+        const pData = Players.get(parseInt(onlinePlayer.rgscId));
+        if (pData && memberIds.includes(pData.id)) {
+            // Send notification
+            onlinePlayer.call("Notifications:Show", [
+                "warning",
+                "Apel nou Smurd",
+                `${callerName} are nevoie de ajutor medical!`,
+                10000
+            ]);
+            // Set waypoint on their map to the caller's position
+            onlinePlayer.call("death:smurd:setWaypoint", [
+                callerPos.x,
+                callerPos.y
+            ]);
+            notifiedCount++;
+        }
+    });
+    // Confirm to the caller
     player.call("Notifications:Show", [
         "success",
         "SMURD",
-        "Ai alertat serviciile de urgenta."
+        notifiedCount > 0 ? `Ai alertat ${notifiedCount} medic${notifiedCount > 1 ? 'i' : ''}.` : "Niciun medic nu este online momentan.",
+        5000
     ]);
 });
 
@@ -20659,11 +24266,17 @@ const pendingPlateActions = new Map();
     return true;
 }
 /**
- * Play animation for all players in range
- */ function playAnimInRange(player, dict, name, flag, range = 400) {
+ * Sync push animation to nearby clients, but target only the pushing player ped.
+ */ function syncPushAnim(player, dict, name, flag, range = 400) {
+    player.call('pushvehicle:playAnimSelf', [
+        dict,
+        name,
+        flag
+    ]);
     mp.players.forEachInRange(player.position, range, (p)=>{
-        if (mp.players.exists(p)) {
-            p.call('client:playAnimation', [
+        if (mp.players.exists(p) && p !== player) {
+            p.call('pushvehicle:playAnimRemote', [
+                player.id,
                 dict,
                 name,
                 flag
@@ -20672,11 +24285,16 @@ const pendingPlateActions = new Map();
     });
 }
 /**
- * Stop animation for all players in range
- */ function stopAnimInRange(player, dict, name, range = 400) {
+ * Sync push animation stop to nearby clients, but target only the pushing player ped.
+ */ function syncPushAnimStop(player, dict, name, range = 400) {
+    player.call('pushvehicle:stopAnimSelf', [
+        dict,
+        name
+    ]);
     mp.players.forEachInRange(player.position, range, (p)=>{
-        if (mp.players.exists(p)) {
-            p.call('client:stopAnimation', [
+        if (mp.players.exists(p) && p !== player) {
+            p.call('pushvehicle:stopAnimRemote', [
+                player.id,
                 dict,
                 name
             ]);
@@ -20827,12 +24445,12 @@ const pendingPlateActions = new Map();
 /**
  * Handle push vehicle animation request
  */ mp.events.add('pushvehicle:playAnim', (player, dict, name, flag)=>{
-    playAnimInRange(player, dict, name, flag, 400);
+    syncPushAnim(player, dict, name, flag, 400);
 });
 /**
  * Handle push vehicle stop animation request
  */ mp.events.add('pushvehicle:stopAnim', (player, dict, name)=>{
-    stopAnimInRange(player, dict, name, 400);
+    syncPushAnimStop(player, dict, name, 400);
 });
 /**
  * Handle push vehicle start - sync to nearby players
@@ -20873,47 +24491,6 @@ mp.events.add('playerQuit', (player)=>{
     pendingPlateActions.delete(player.id);
 });
 console.log('[VEHICLES] Vehicle management system loaded');
-
-mp.events.add('SpeedCam:Fine', async (player, fineAmount)=>{
-    let pData = await Core.GetPlayerData(player);
-    if (!pData) return;
-    let politia = await isMemberOfFaction('Politia Romana', pData.id);
-    let spital = await isMemberOfFaction('Spital', pData.id);
-    if (politia.isMember || spital.isMember) return;
-    // Add implementation for handling speed camera fines here
-    console.log(`[SPEEDCAM] Player ${player.name} fined ${fineAmount}`);
-    let hasCash = pData.money.cash >= fineAmount;
-    let hasBank = pData.money.bank >= fineAmount;
-    if (hasCash) {
-        pData.money.cash -= fineAmount;
-        await Core.SavePlayerToDatabase(player, pData);
-        player.call('Notifications:Show', [
-            'error',
-            'Amenda',
-            `Ai primit o amenda de $${Core.FormatMoney(fineAmount)}.`,
-            5000
-        ]);
-    } else if (hasBank) {
-        pData.money.bank -= fineAmount;
-        await Core.SavePlayerToDatabase(player, pData);
-        player.call('Notifications:Show', [
-            'error',
-            'Amenda',
-            `Ai primit o amenda de $${Core.FormatMoney(fineAmount)}.`,
-            5000
-        ]);
-    } else {
-        //remove from bank, even leave him on negative
-        pData.money.bank -= fineAmount;
-        await Core.SavePlayerToDatabase(player, pData);
-        player.call('Notifications:Show', [
-            'error',
-            'Amenda',
-            `Ai primit o amenda de $${Core.FormatMoney(fineAmount)}.`,
-            5000
-        ]);
-    }
-});
 
 Chat.RegisterCommand('givecar', async (player, args)=>{
     const dbId = parseInt(args[0]);
@@ -21019,6 +24596,123 @@ Chat.RegisterCommand('givecar', async (player, args)=>{
         Chat.SendMessageToPlayer(player, 'Eroare la inserarea vehiculului in baza de date!', 'error');
     }
 }, 4); // Admin level 4 required
+
+const DEFAULT_STOCK = 20;
+const normalize = (value)=>String(value || "").trim().toLowerCase();
+const isPositiveInteger = (value)=>/^\d+$/.test(value) && Number(value) > 0;
+const parseCurrentStock = (value)=>{
+    const parsed = parseInt(String(value), 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_STOCK;
+};
+const getUsage = ()=>{
+    return "Folosire: /restock all [amount] | /restock category <nume> [amount] | /restock vehicle <model|name> [amount]";
+};
+const parseArgs = (args)=>{
+    if (!args.length) return null;
+    const mode = normalize(args[0]);
+    if (![
+        "all",
+        "category",
+        "vehicle"
+    ].includes(mode)) return null;
+    if (mode === "all") {
+        if (args.length === 1) {
+            return {
+                mode,
+                selector: "",
+                amount: 1
+            };
+        }
+        if (args.length === 2 && isPositiveInteger(args[1])) {
+            return {
+                mode,
+                selector: "",
+                amount: parseInt(args[1], 10)
+            };
+        }
+        return null;
+    }
+    if (args.length < 2) return null;
+    let amount = 1;
+    let selectorTokens = args.slice(1);
+    if (selectorTokens.length > 1) {
+        const lastToken = selectorTokens[selectorTokens.length - 1];
+        if (isPositiveInteger(lastToken)) {
+            amount = parseInt(lastToken, 10);
+            selectorTokens = selectorTokens.slice(0, -1);
+        }
+    }
+    const selector = selectorTokens.join(" ").trim();
+    if (!selector.length) return null;
+    return {
+        mode,
+        selector: normalize(selector),
+        amount
+    };
+};
+const matchesVehicle = (vehicle, mode, selector)=>{
+    if (mode === "all") return true;
+    if (!vehicle || typeof vehicle !== "object") return false;
+    if (mode === "category") {
+        return normalize(vehicle.category) === selector;
+    }
+    const model = normalize(vehicle.model);
+    const name = normalize(vehicle.name);
+    return model === selector || name === selector;
+};
+const restockModelShops = async (shops, mode, selector, amount)=>{
+    const counters = {
+        shopsChanged: 0,
+        vehiclesUpdated: 0
+    };
+    for (const shop of shops){
+        const vehicles = Array.isArray(shop.get("vehicles")) ? [
+            ...shop.get("vehicles")
+        ] : Array.isArray(shop.vehicles) ? [
+            ...shop.vehicles
+        ] : [];
+        if (!vehicles.length) continue;
+        let shopChanged = false;
+        for(let i = 0; i < vehicles.length; i++){
+            const veh = vehicles[i];
+            if (!matchesVehicle(veh, mode, selector)) continue;
+            const currentStock = parseCurrentStock(veh?.stock);
+            const nextStock = currentStock + amount;
+            vehicles[i] = {
+                ...veh,
+                stock: nextStock
+            };
+            counters.vehiclesUpdated += 1;
+            shopChanged = true;
+        }
+        if (!shopChanged) continue;
+        shop.set("vehicles", vehicles);
+        shop.changed("vehicles", true);
+        await shop.save();
+        counters.shopsChanged += 1;
+    }
+    return counters;
+};
+Chat.RegisterCommand("restock", async (player, args)=>{
+    const parsed = parseArgs(args);
+    if (!parsed) {
+        Chat.SendMessageToPlayer(player, getUsage(), "error");
+        return;
+    }
+    const normalShops = await VehicleShop.findAll();
+    const vipShops = await VipVehicleShop.findAll();
+    const normalCounters = await restockModelShops(normalShops, parsed.mode, parsed.selector, parsed.amount);
+    const vipCounters = await restockModelShops(vipShops, parsed.mode, parsed.selector, parsed.amount);
+    const totalUpdated = normalCounters.vehiclesUpdated + vipCounters.vehiclesUpdated;
+    if (totalUpdated === 0) {
+        Chat.SendMessageToPlayer(player, "Nu au fost gasite vehicule pentru criteriul selectat.", "warning");
+        return;
+    }
+    mp.events.call("VehicleShop:ServerRefresh");
+    mp.events.call("VipVehicleShop:ServerRefresh");
+    const selectorLabel = parsed.mode === "all" ? "all" : parsed.selector;
+    Chat.SendMessageToPlayer(player, `Restock aplicat: mode=${parsed.mode}, selector=${selectorLabel}, amount=+${parsed.amount}, updated=${totalUpdated}, normalShops=${normalCounters.shopsChanged}, vipShops=${vipCounters.shopsChanged}`, "success");
+}, 5);
 
 // Tracks the last activity timestamp for each unattached trailer UID
 const trailerActivity = new Map();
@@ -21925,7 +25619,7 @@ const RecordsManager = {
     // Search records by name + also search Account table for citizens
     searchRecords: async (query)=>{
         try {
-            const { Op, literal } = require('sequelize');
+            const { Op } = require('sequelize');
             // 1. Search PoliceRecord
             const records = await PoliceRecord.findAll({
                 where: {
@@ -22284,16 +25978,22 @@ mp.events.addProc('mdt:checkAccess', async (player)=>{
             message: 'Not a police officer'
         });
     }
-    // Get rank name from faction directly
+    // Resolve rank name robustly (rank can be id/object/string depending on source).
     let rankName = 'Unknown';
     let status = 'OFF_DUTY';
     if (factionResult.faction && factionResult.memberData) {
         const ranks = factionResult.faction.ranks || [];
-        const memberRank = factionResult.memberData.rank;
-        const rank = ranks.find((r)=>r.id === memberRank);
-        // Ensure we extract only the string, not the object
-        if (rank) {
-            rankName = String(rank.label || rank.name || 'Unknown');
+        const memberRankRaw = factionResult.memberData.rank;
+        const memberRankId = Number(typeof memberRankRaw === 'object' && memberRankRaw !== null ? memberRankRaw.id : memberRankRaw);
+        const rank = Number.isFinite(memberRankId) ? ranks.find((r)=>Number(r?.id) === memberRankId) : null;
+        if (rank?.label || rank?.name) {
+            rankName = String(rank.label || rank.name);
+        } else if (typeof memberRankRaw === 'object' && memberRankRaw !== null) {
+            rankName = String(memberRankRaw.label || memberRankRaw.name || rankName);
+        } else if (typeof factionResult.memberData.rankName === 'string' && factionResult.memberData.rankName.trim()) {
+            rankName = factionResult.memberData.rankName.trim();
+        } else if (typeof playerData.factionRankName === 'string' && playerData.factionRankName.trim()) {
+            rankName = playerData.factionRankName.trim();
         }
         status = factionResult.memberData.status || 'OFF_DUTY';
         console.log('[MDT SERVER] Found rank from faction:', rankName, 'status:', status);
@@ -24629,6 +28329,80 @@ mp.events.add('mdt:backup:request', async (player, dataJson)=>{
         console.error('[BACKUP] Error processing backup request:', e);
     }
 });
+// Help codes mapping
+const BK_CODES = {
+    '0': {
+        code: 'BK-0',
+        description: 'AJUTOR / GRAD ZERO',
+        priority: 'URGENT'
+    },
+    '1': {
+        code: 'BK-1',
+        description: 'SOLICIT MEDIC',
+        priority: 'HIGH'
+    },
+    '2': {
+        code: 'BK-2',
+        description: 'BACKUP SOLICITAT',
+        priority: 'MEDIUM'
+    },
+    '3': {
+        code: 'BK-3',
+        description: 'BACKUP NON-URGENT',
+        priority: 'LOW'
+    }
+};
+Chat.RegisterCommand('bk', async (player, args)=>{
+    const code = args[0];
+    if (!await isPolice(player)) {
+        return player.call('client:notification', [
+            'Eroare',
+            'Nu ai acces la această comandă.',
+            'error'
+        ]);
+    }
+    if (!code || !BK_CODES[code]) {
+        return player.call('client:notification', [
+            'Eroare',
+            'Cod invalid. Folosește /bk [0-3]',
+            'error'
+        ]);
+    }
+    const { code: bkCode, description, priority } = BK_CODES[code];
+    const { x, y, z } = player.position;
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return;
+    // Get all online police officers
+    const allOfficers = await getMembers('Politia Romana');
+    const onlineOfficers = mp.players.toArray().filter((p)=>{
+        const pData = Players.get(parseInt(p.rgscId));
+        if (!pData) return false;
+        return allOfficers.some((officer)=>officer.id === pData.id);
+    });
+    const broadcastData = {
+        title: bkCode,
+        message: description,
+        officer: playerData.name,
+        priority: priority,
+        hasLocation: true,
+        location: {
+            x,
+            y,
+            z
+        },
+        time: Date.now()
+    };
+    onlineOfficers.forEach((officer)=>{
+        officer.call('mdt:backup:receive', [
+            JSON.stringify(broadcastData)
+        ]);
+    });
+    player.call('client:notification', [
+        'Backup trimis',
+        `Cod ${bkCode} trimis către ${onlineOfficers.length - 1} ofițeri.`,
+        'success'
+    ]);
+}, 0);
 console.log('✅ MDT Backup system loaded');
 
 const UPDATE_INTERVAL_MS$1 = 2000; // 2 seconds
@@ -24871,7 +28645,58 @@ mp.events.add('server:jailPlayer', async (officer, targetId, months, reason)=>{
     if (!officer || !mp.players.exists(officer)) return;
     // Validate Officer is Police
     const officerData = await Core.GetPlayerData(officer);
-    if (!officerData) return;
+    if (!officerData) {
+        officer.call('Notifications:Show', [
+            'error',
+            'Arest',
+            'Datele tale nu au putut fi citite.',
+            5000
+        ]);
+        return;
+    }
+    const officerId = Number(officerData?.id ?? officer.getVariable('dbid') ?? 0);
+    let isPoliceOfficer = false;
+    if (officerId > 0) {
+        for (const factionName of [
+            'Politia Romana',
+            'Politia Română'
+        ]){
+            const policeResult = await isMemberOfFaction(factionName, officerId);
+            if (policeResult?.isMember) {
+                isPoliceOfficer = true;
+                break;
+            }
+        }
+    }
+    if (!isPoliceOfficer) {
+        officer.call('Notifications:Show', [
+            'error',
+            'Arest',
+            'Nu ești în Poliția Română.',
+            5000
+        ]);
+        return;
+    }
+    const jailMonths = Math.floor(Number(months));
+    const jailReason = String(reason || '').trim();
+    if (!Number.isFinite(jailMonths) || jailMonths <= 0 || jailMonths > 120) {
+        officer.call('Notifications:Show', [
+            'error',
+            'Arest',
+            'Durata arestului este invalidă.',
+            5000
+        ]);
+        return;
+    }
+    if (!jailReason || jailReason.length < 3) {
+        officer.call('Notifications:Show', [
+            'error',
+            'Arest',
+            'Trebuie să specifici un motiv valid.',
+            5000
+        ]);
+        return;
+    }
     // Remote ID from client mapped directly to player ID
     const target = mp.players.at(targetId);
     if (!target || !mp.players.exists(target)) {
@@ -24882,8 +28707,53 @@ mp.events.add('server:jailPlayer', async (officer, targetId, months, reason)=>{
             5000
         ]);
     }
+    if (target === officer) {
+        officer.call('Notifications:Show', [
+            'error',
+            'Arest',
+            'Nu poți să te arestezi singur.',
+            5000
+        ]);
+        return;
+    }
     const targetData = await Core.GetPlayerData(target);
-    if (!targetData) return;
+    if (!targetData) {
+        officer.call('Notifications:Show', [
+            'error',
+            'Arest',
+            'Datele jucătorului țintă nu au putut fi citite.',
+            5000
+        ]);
+        return;
+    }
+    const targetIsCuffed = !!(target.getVariable('cuffed') || target.getVariable('handcuffed'));
+    if (!targetIsCuffed) {
+        officer.call('Notifications:Show', [
+            'error',
+            'Arest',
+            'Jucătorul trebuie să fie încătușat pentru arest.',
+            5000
+        ]);
+        return;
+    }
+    if (targetData.policejail && Number(targetData.policejail.time) > 0) {
+        officer.call('Notifications:Show', [
+            'warning',
+            'Arest',
+            'Jucătorul este deja încarcerat.',
+            5000
+        ]);
+        return;
+    }
+    if (officer.dist(target.position) > 10) {
+        officer.call('Notifications:Show', [
+            'error',
+            'Arest',
+            'Ești prea departe de jucător.',
+            5000
+        ]);
+        return;
+    }
     // Remove Handcuffs
     target.setVariable('cuffed', false);
     target.setVariable('handcuffed', false);
@@ -24898,8 +28768,8 @@ mp.events.add('server:jailPlayer', async (officer, targetId, months, reason)=>{
     }, 500);
     // Save state
     const jailObj = {
-        time: months,
-        reason: reason
+        time: jailMonths,
+        reason: jailReason
     };
     targetData.policejail = jailObj;
     await Account.update({
@@ -24917,13 +28787,13 @@ mp.events.add('server:jailPlayer', async (officer, targetId, months, reason)=>{
     target.call('Notifications:Show', [
         'error',
         'Arestat',
-        `Ai fost arestat pentru ${months} luni. Motiv: ${reason}`,
+        `Ai fost arestat pentru ${jailMonths} luni. Motiv: ${jailReason}`,
         10000
     ]);
     officer.call('Notifications:Show', [
         'success',
         'Arest',
-        `L-ai arestat pe ${target.name} pentru ${months} luni.`,
+        `L-ai arestat pe ${target.name} pentru ${jailMonths} luni.`,
         5000
     ]);
 });
@@ -25513,6 +29383,7 @@ const PhoneSettingsServer = {
                     brightness: 80,
                     volume: 50,
                     isSilent: false,
+                    scale: 100,
                     background: "https://i.imgur.com/MGKPSnK.png",
                     installedApps: []
                 });
@@ -28772,14 +32643,46 @@ mp.events.addProc('phone:fotogram:updateProfile', async (player, payloadJson)=>{
     const payload = JSON.parse(payloadJson || '{}');
     const profile = account.profile;
     const avatar = payload.avatar;
+    const requestedDisplayName = typeof payload.displayName === 'string' ? payload.displayName.trim() : profile.displayName;
     const bio = typeof payload.bio === 'string' ? payload.bio : profile.bio;
     const muteDms = typeof payload.muteDms === 'boolean' ? payload.muteDms : profile.muteDms;
+    const requestedUsername = typeof payload.username === 'string' ? normalizeUsername(String(payload.username).replace(/^@+/, '')) : profile.username;
+    if (!isValidDisplayName(requestedDisplayName)) {
+        return JSON.stringify({
+            success: false,
+            message: 'Nickname must be 2-24 characters'
+        });
+    }
+    if (!isValidUsername(requestedUsername)) {
+        return JSON.stringify({
+            success: false,
+            message: 'Username must be 3-16 characters (a-z, 0-9, . or _)'
+        });
+    }
+    if (requestedUsername !== profile.username) {
+        const taken = await FotoProfile.findOne({
+            where: {
+                username: requestedUsername,
+                ownerId: {
+                    [sequelize$1.Op.ne]: ownerId
+                }
+            }
+        });
+        if (taken) {
+            return JSON.stringify({
+                success: false,
+                message: 'Username already taken'
+            });
+        }
+    }
     if (avatar && avatar.mediaId && avatar.mediaUrl) {
         if (avatar.mediaUrl.startsWith('/phonephotos/')) {
             profile.avatarMediaId = avatar.mediaId;
             profile.avatarUrl = avatar.mediaUrl;
         }
     }
+    profile.displayName = requestedDisplayName;
+    profile.username = requestedUsername;
     profile.bio = bio;
     profile.muteDms = muteDms;
     await profile.save();
@@ -29397,6 +33300,30 @@ mp.events.addProc('phone:banking:transfer', async (player, phoneNumber, amount)=
 });
 
 const VALET_FEE = 500;
+const valetPedBySocialClub = new Map();
+const cleanupValetPed = (socialClub)=>{
+    const pedId = valetPedBySocialClub.get(socialClub);
+    if (!pedId) return;
+    let ped = null;
+    try {
+        ped = mp.peds.atRemoteId ? mp.peds.atRemoteId(pedId) : null;
+    } catch (e) {
+    // ignore
+    }
+    if (!ped) {
+        try {
+            ped = mp.peds.at(pedId);
+        } catch (e) {
+        // ignore
+        }
+    }
+    try {
+        if (ped && mp.peds.exists(ped)) ped.destroy();
+    } catch (e) {
+    // ignore
+    }
+    valetPedBySocialClub.delete(socialClub);
+};
 const isVehicleSpawned = (plate)=>{
     const sanitizedPlate = plate.replace(/\s/g, '');
     const vehicles = mp.vehicles.toArray();
@@ -29523,6 +33450,7 @@ mp.events.addProc('phone:garage:spawnVehicle', async (player, vehicleId, spawnPo
 });
 mp.events.addProc('phone:garage:valet', async (player, vehicleId, spawnPosJson)=>{
     try {
+        cleanupValetPed(player.socialClub);
         const data = await Core.GetPlayerData(player);
         if (!data) return JSON.stringify({
             success: false,
@@ -29556,6 +33484,12 @@ mp.events.addProc('phone:garage:valet', async (player, vehicleId, spawnPosJson)=
             dynamic: true,
             invincible: true
         });
+        valetPedBySocialClub.set(player.socialClub, ped.id);
+        setTimeout(()=>{
+            if (valetPedBySocialClub.get(player.socialClub) === ped.id) {
+                cleanupValetPed(player.socialClub);
+            }
+        }, 180000);
         player.call('phone:valet:drive', [
             result.vehicle.id,
             ped.id,
@@ -29579,11 +33513,34 @@ mp.events.addProc('phone:garage:valet', async (player, vehicleId, spawnPosJson)=
 });
 mp.events.add('phone:valet:cleanup', (_player, pedId)=>{
     try {
-        const ped = mp.peds.at(pedId);
-        if (ped) ped.destroy();
+        const player = _player;
+        if (player && player.socialClub) {
+            const trackedId = valetPedBySocialClub.get(player.socialClub);
+            if (trackedId && Number(trackedId) === Number(pedId)) {
+                cleanupValetPed(player.socialClub);
+                return;
+            }
+        }
+        let ped = null;
+        try {
+            ped = mp.peds.atRemoteId ? mp.peds.atRemoteId(pedId) : null;
+        } catch (e) {
+        // ignore
+        }
+        if (!ped) {
+            try {
+                ped = mp.peds.at(pedId);
+            } catch (e) {
+            // ignore
+            }
+        }
+        if (ped && mp.peds.exists(ped)) ped.destroy();
     } catch (e) {
     // ignore
     }
+});
+mp.events.add('playerQuit', (player)=>{
+    cleanupValetPed(player.socialClub);
 });
 
 const VehicleAuction = sequelize.define('VehicleAuction', {
@@ -30325,6 +34282,69 @@ mp.events.addProc('phone:appstore:uninstall', async (player, appIdInput)=>{
     }
 });
 
+const ALLOWED_SERVICES = [
+    'Politia Romana',
+    'Spital'
+];
+const sanitizeNote = (note)=>{
+    if (typeof note !== 'string') return '';
+    return note.trim().slice(0, 140);
+};
+const isAllowedService = (service)=>{
+    return ALLOWED_SERVICES.includes(service);
+};
+mp.events.addProc('phone:emergency:request', async (player, serviceRaw, noteRaw, xRaw, yRaw, zRaw)=>{
+    if (!player || !mp.players.exists(player)) {
+        return JSON.stringify({
+            success: false,
+            message: 'Player not found'
+        });
+    }
+    if (!isAllowedService(serviceRaw)) {
+        return JSON.stringify({
+            success: false,
+            message: 'Invalid emergency service'
+        });
+    }
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) {
+        return JSON.stringify({
+            success: false,
+            message: 'Player data unavailable'
+        });
+    }
+    const callerName = playerData.character?.name || playerData.name || player.name;
+    const x = Number(xRaw);
+    const y = Number(yRaw);
+    const z = Number(zRaw);
+    const safeX = Number.isFinite(x) ? x : player.position.x;
+    const safeY = Number.isFinite(y) ? y : player.position.y;
+    const safeZ = Number.isFinite(z) ? z : player.position.z;
+    const note = sanitizeNote(noteRaw);
+    const members = await getMembers(serviceRaw);
+    let dispatchedCount = 0;
+    for (const member of members){
+        if (!member || !member.isOnline) continue;
+        if (member.id === playerData.id) continue;
+        const targetPlayer = dbIdToPlayer.get(member.id);
+        if (!targetPlayer || !mp.players.exists(targetPlayer)) continue;
+        targetPlayer.call('phone:emergency:incoming', [
+            serviceRaw,
+            callerName,
+            safeX,
+            safeY,
+            safeZ,
+            note
+        ]);
+        dispatchedCount++;
+    }
+    return JSON.stringify({
+        success: true,
+        dispatchedCount,
+        message: dispatchedCount > 0 ? 'Emergency alert dispatched' : 'No online responders'
+    });
+});
+
 class AttachmentManager {
     /**
      * Creates a networked object and attaches it to the player after a short delay.
@@ -30453,6 +34473,9 @@ var PolyZones$1 = /*#__PURE__*/Object.freeze({
 	PolyZones: PolyZones
 });
 
+function sanitizeFileName(input) {
+    return String(input || 'polyzone').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'polyzone';
+}
 // Load zones and send to client when they are ready
 mp.events.add('playerReady', async (player)=>{
     try {
@@ -30556,6 +34579,73 @@ mp.events.add('PolyZone:DeleteDB', async (player, zoneId)=>{
         }
     } catch (e) {
         console.error('[PolyZone] Failed to delete zone', e);
+    }
+});
+mp.events.add('PolyZone:ExportCodeToFile', async (player, payloadStr)=>{
+    try {
+        const playerData = await Core.GetPlayerData(player);
+        if (!playerData || (playerData.admin || 0) < 5) {
+            player.call('Notifications:Show', [
+                'error',
+                'Access Denied',
+                'You need admin level 5 or higher!'
+            ]);
+            return;
+        }
+        const payload = JSON.parse(String(payloadStr || '{}'));
+        const rawName = String(payload?.name || 'polyzone');
+        // Build the code string on the server side from structured data.
+        // Previously the client sent a pre-built string, but that got silently
+        // truncated by RAGE:MP when there were many coordinate points in the payload.
+        const pts = payload?.points || [];
+        const color = payload?.color || [
+            0,
+            200,
+            255,
+            120
+        ];
+        const minZ = payload?.minZ ?? 0;
+        const maxZ = payload?.maxZ ?? 50;
+        const options = payload?.options || {};
+        if (!pts.length) {
+            player.call('Notifications:Show', [
+                'error',
+                'PolyZone Export',
+                'No points received for export.'
+            ]);
+            return;
+        }
+        const pointsStr = pts.map((p)=>`new mp.Vector3(${p.x.toFixed(2)}, ${p.y.toFixed(2)}, 0)`).join(', ');
+        const code = `new PolyZone({
+    id: "${rawName}",
+    name: "${rawName}",
+    points: [${pointsStr}],
+    color: [${color.join(', ')}] as [number, number, number, number],
+    minZ: ${minZ.toFixed(2)},
+    maxZ: ${maxZ.toFixed(2)},
+    options: ${JSON.stringify(options)}
+});`;
+        const safeName = sanitizeFileName(rawName);
+        const exportDir = path__default["default"].resolve(process.cwd(), 'saved_positions', 'polyzones_exports');
+        await fs.promises.mkdir(exportDir, {
+            recursive: true
+        });
+        const fileName = `${safeName}_${Date.now()}.ts`;
+        const filePath = path__default["default"].join(exportDir, fileName);
+        const fileContent = `// Auto-exported PolyZone\n${code}\n`;
+        await fs.promises.writeFile(filePath, fileContent, 'utf8');
+        player.call('Notifications:Show', [
+            'success',
+            'PolyZone Export',
+            `Saved to ${fileName}`
+        ]);
+    } catch (e) {
+        console.error('[PolyZone] Failed to export zone code to file', e);
+        player.call('Notifications:Show', [
+            'error',
+            'PolyZone Export',
+            'Failed to save export file.'
+        ]);
     }
 });
 
@@ -43200,9 +47290,30 @@ const CLASS_LABELS = {
     vc_pack: 'Pachete VC',
     custom_vehicle: 'Masini Custom',
     vip_grade: 'Grade VIP',
-    custom_house: 'Case Custom'
+    custom_house: 'Case Custom',
+    garage_slots: 'Sloturi Garaj'
 };
-const DEFAULT_PRODUCTS = [];
+const DEFAULT_PRODUCTS = [
+    {
+        externalId: 'garage-slot-car-1',
+        title: 'Slot Garaj (+1)',
+        description: 'Mareste permanent capacitatea garajului tau cu 1 slot.',
+        details: 'Acest produs adauga permanent 1 slot pentru categoria car. Poti cumpara cantitati multiple din Shop.',
+        class: 'garage_slots',
+        vcPrice: 150,
+        image: '',
+        colors: {
+            primary: '#ff3251',
+            secondary: '#11131a',
+            accent: '#ffffff'
+        },
+        payload: {
+            slotType: 'car',
+            slotAmount: 1
+        },
+        sortOrder: 10
+    }
+];
 function normalizeProduct(product) {
     return {
         id: Number(product.id),
@@ -43328,7 +47439,15 @@ function normalizeRedeemCode(rawCode) {
 function generateVcCodeToken() {
     return crypto.randomBytes(4).toString('hex').toUpperCase();
 }
-async function onBuyHandler(player, playerData, product) {
+function sanitizeQuantity(inputQuantity) {
+    const parsed = Number(inputQuantity || 1);
+    if (!Number.isFinite(parsed)) return 1;
+    const integer = Math.floor(parsed);
+    if (integer < 1) return 1;
+    if (integer > 100) return 100;
+    return integer;
+}
+async function onBuyHandler(player, playerData, product, quantity) {
     const normalizedClass = String(product.class || '').toLowerCase();
     const payload = product.payload || {};
     switch(normalizedClass){
@@ -43336,7 +47455,7 @@ async function onBuyHandler(player, playerData, product) {
             {
                 const vcAmount = Number(payload.vcAmount || 0);
                 if (vcAmount > 0) {
-                    playerData.vc += vcAmount;
+                    playerData.vc += vcAmount * quantity;
                 }
                 break;
             }
@@ -43352,48 +47471,59 @@ async function onBuyHandler(player, playerData, product) {
                     console.error('[SHOP] custom_vehicle purchase has no model in payload');
                     break;
                 }
-                // Generate a unique plate (VSP prefix + random 4 digits)
-                let plate = `VSP${Math.floor(1000 + Math.random() * 9000)}`;
-                while(await OwnedVehicle.findOne({
-                    where: {
-                        plate
+                for(let i = 0; i < quantity; i++){
+                    // Generate a unique plate (VSP prefix + random 4 digits)
+                    let plate = `VSP${Math.floor(1000 + Math.random() * 9000)}`;
+                    while(await OwnedVehicle.findOne({
+                        where: {
+                            plate
+                        }
+                    })){
+                        plate = `VSP${Math.floor(1000 + Math.random() * 9000)}`;
+                        await new Promise((resolve)=>setTimeout(resolve, 100));
                     }
-                })){
-                    plate = `VSP${Math.floor(1000 + Math.random() * 9000)}`;
-                    await new Promise((resolve)=>setTimeout(resolve, 100));
+                    await OwnedVehicle.create({
+                        model: vehicleModel,
+                        name: vehicleName,
+                        ownerRgscId: Number(player.rgscId),
+                        seats: vehicleSeats,
+                        trunk: vehicleTrunk,
+                        type: vehicleType,
+                        plate,
+                        owner: 0,
+                        parked: true,
+                        vehPrice: Number(payload.vehPrice || product.vcPrice || 0),
+                        canSell: Config.Tax.shopVehiclesCanSell,
+                        vehicleTag: 'SHOP'
+                    });
                 }
-                await OwnedVehicle.create({
-                    model: vehicleModel,
-                    name: vehicleName,
-                    ownerRgscId: Number(player.rgscId),
-                    seats: vehicleSeats,
-                    trunk: vehicleTrunk,
-                    type: vehicleType,
-                    plate,
-                    owner: 0,
-                    parked: true,
-                    vehPrice: Number(payload.vehPrice || product.vcPrice || 0),
-                    canSell: Config.Tax.shopVehiclesCanSell,
-                    vehicleTag: 'SHOP'
-                });
                 // Notify the player
                 if (player.call) {
-                    player.call('Notifications:Show', [
-                        'success',
-                        'Magazin VC',
-                        `Ai primit vehiculul ${vehicleName}! Verifica garajul.`
-                    ]);
+                    if (quantity === 1) {
+                        player.call('Notifications:Show', [
+                            'success',
+                            'Magazin VC',
+                            `Ai primit vehiculul ${vehicleName}! Verifica garajul.`
+                        ]);
+                    } else {
+                        player.call('Notifications:Show', [
+                            'success',
+                            'Magazin VC',
+                            `Ai primit ${quantity}x ${vehicleName}! Verifica garajul.`
+                        ]);
+                    }
                     player.call('Garage:RefreshAfterPurchase');
                 }
-                console.log(`[SHOP] Player ${player.name} (rgscId: ${player.rgscId}) purchased custom_vehicle: ${vehicleName} (${vehicleModel}), plate: ${plate}`);
+                console.log(`[SHOP] Player ${player.name} (rgscId: ${player.rgscId}) purchased custom_vehicle: ${vehicleName} (${vehicleModel}), qty: ${quantity}`);
                 break;
             }
         case 'vip_grade':
             {
                 const vipGrade = String(payload.vipGrade || '').toLowerCase().trim();
-                const days = Number(payload.days || 30);
+                const days = Number(payload.days || 30) * quantity;
                 // Validate against known VIP tiers from config
                 const validTiers = [
+                    'bronze',
                     'silver',
                     'gold',
                     'diamond'
@@ -43440,9 +47570,34 @@ async function onBuyHandler(player, playerData, product) {
                 console.log(`[SHOP] Player ${player.name} (rgscId: ${player.rgscId}) purchased VIP ${vipGrade} for ${days} days, expires: ${expiresDate}`);
                 break;
             }
+        case 'garage_slots':
+            {
+                const slotTypeRaw = String(payload.slotType || payload.type || 'car').trim().toLowerCase();
+                const slotType = slotTypeRaw === 'trailer' ? 'trailers' : slotTypeRaw;
+                const slotAmountPerUnit = Math.max(1, Math.floor(Number(payload.slotAmount || 1)));
+                const totalSlots = slotAmountPerUnit * quantity;
+                if (!playerData.shopGarageSlots || typeof playerData.shopGarageSlots !== 'object') {
+                    playerData.shopGarageSlots = {};
+                }
+                const currentSlots = Math.max(0, Math.floor(Number(playerData.shopGarageSlots[slotType] || 0)));
+                playerData.shopGarageSlots[slotType] = currentSlots + totalSlots;
+                if (player.call) {
+                    player.call('Notifications:Show', [
+                        'success',
+                        'Magazin VC',
+                        `Ai cumparat ${totalSlots} sloturi pentru garajul ${slotType}.`
+                    ]);
+                    player.call('Garage:RefreshAfterPurchase');
+                }
+                console.log(`[SHOP] Player ${player.name} (rgscId: ${player.rgscId}) purchased garage_slots: ${totalSlots} for type ${slotType}`);
+                break;
+            }
     }
     if (mp.events && typeof mp.events.call === 'function') {
-        mp.events.call('Shop:OnBuy', player, JSON.stringify(normalizeProduct(product)), JSON.stringify(payload));
+        mp.events.call('Shop:OnBuy', player, JSON.stringify(normalizeProduct(product)), JSON.stringify({
+            ...payload,
+            quantity
+        }));
     }
 }
 mp.events.addProc('Shop:GetData', async (player)=>{
@@ -43488,9 +47643,10 @@ mp.events.addProc('Shop:GetData', async (player)=>{
         };
     }
 });
-mp.events.addProc('Shop:BuyProduct', async (player, productId)=>{
+mp.events.addProc('Shop:BuyProduct', async (player, productId, rawQuantity)=>{
     try {
         const id = Number(productId || 0);
+        const quantity = sanitizeQuantity(rawQuantity);
         if (!id) {
             return {
                 success: false,
@@ -43518,15 +47674,41 @@ mp.events.addProc('Shop:BuyProduct', async (player, productId)=>{
             };
         }
         const product = normalizeProduct(productRow.toJSON());
-        if (playerData.vc < product.vcPrice) {
+        const totalPrice = product.vcPrice * quantity;
+        if (playerData.vc < totalPrice) {
             return {
                 success: false,
-                message: 'Nu ai destul VC pentru aceasta achizitie.',
+                message: `Nu ai destul VC pentru aceasta achizitie (${totalPrice} VC).`,
                 vc: playerData.vc
             };
         }
-        playerData.vc -= product.vcPrice;
-        await onBuyHandler(player, playerData, product);
+        if (String(product.class || '').toLowerCase() === 'vip_grade') {
+            const vipHierarchy = {
+                bronze: 1,
+                silver: 2,
+                gold: 3,
+                diamond: 4
+            };
+            const payload = product.payload || {};
+            const newVipGrade = String(payload.vipGrade || '').toLowerCase().trim();
+            const currentVip = playerData.vip || {
+                vipType: null,
+                vipDuration: 0
+            };
+            if (currentVip.vipType && currentVip.vipDuration > Date.now()) {
+                const currentWeight = vipHierarchy[currentVip.vipType] || 0;
+                const newWeight = vipHierarchy[newVipGrade] || 0;
+                if (newWeight < currentWeight) {
+                    return {
+                        success: false,
+                        message: `Ai deja gradul ${currentVip.vipType.toUpperCase()} activ! Nu poti cumpara un grad mai mic.`,
+                        vc: playerData.vc
+                    };
+                }
+            }
+        }
+        playerData.vc -= totalPrice;
+        await onBuyHandler(player, playerData, product, quantity);
         await Core.SavePlayer(player, playerData);
         await Core.SavePlayerToDatabase(player);
         await ShopPurchase.create({
@@ -43534,17 +47716,19 @@ mp.events.addProc('Shop:BuyProduct', async (player, productId)=>{
             buyerAccountId: Number(playerData.id || 0) || null,
             productId: product.id,
             productClass: product.class,
-            vcPrice: product.vcPrice,
+            vcPrice: totalPrice,
             status: 'completed',
             meta: {
                 externalId: product.externalId,
                 title: product.title,
+                quantity,
+                unitPrice: product.vcPrice,
                 payload: product.payload || {}
             }
         });
         // 10% Referral Kickback
         if (playerData.referredBy) {
-            const kickback = Math.floor(product.vcPrice * 0.10);
+            const kickback = Math.floor(totalPrice * 0.10);
             if (kickback > 0) {
                 try {
                     const refAcc = await Account.findOne({
@@ -43585,9 +47769,11 @@ mp.events.addProc('Shop:BuyProduct', async (player, productId)=>{
         }
         return {
             success: true,
-            message: `Ai cumparat ${product.title}.`,
+            message: `Ai cumparat ${quantity}x ${product.title}.`,
             vc: playerData.vc,
-            product
+            product,
+            quantity,
+            totalPrice
         };
     } catch (error) {
         console.error('[SHOP] Shop:BuyProduct failed:', error);
@@ -43754,11 +47940,13 @@ Chat.RegisterCommand('genvc', async (player, args)=>{
 }, 0);
 void ensureDefaultProducts();
 
+const FIRETRUK_HASH = mp.joaat('firetruk');
+const MAX_REWARD_DISTANCE_TO_TRUCK = 60.0;
 Job.Register({
     name: "Pompier",
     description: "Stinge incendiile si protejeaza cetatenii.",
     color: "text-red-500",
-    requiredHours: 20,
+    requiredHours: 0,
     features: [
         {
             name: "Salariu",
@@ -44031,30 +48219,69 @@ function spawnRandomFire(player) {
 }
 // Event handler for fire extinguished
 mp.events.add('fireman:fireExtinguished', async (player, _clientReward)=>{
-    // Override whatever the client requested
-    await Job.RewardPlayer(player, 700);
-    // Schedule next fire with random delay between 20-50 seconds
-    const randomDelay = (20 + Math.random() * 30) * 1000; // 20-50 seconds in milliseconds
-    // Clear any existing timeout
-    if (player.firemanTimeout) {
-        clearTimeout(player.firemanTimeout);
-    }
-    // Schedule next fire
-    player.firemanTimeout = setTimeout(()=>{
+    try {
+        const jobVeh = Job.GetJobVehicle(player);
+        if (!jobVeh || !mp.vehicles.exists(jobVeh)) {
+            player.call('Notifications:Show', [
+                'error',
+                'Pompier',
+                'Nu ai autospeciala activa.'
+            ]);
+            return;
+        }
+        if (jobVeh.model !== FIRETRUK_HASH) {
+            player.call('Notifications:Show', [
+                'error',
+                'Pompier',
+                'Trebuie sa folosesti autospeciala pompierilor.'
+            ]);
+            return;
+        }
+        if (jobVeh.dimension !== player.dimension) {
+            player.call('Notifications:Show', [
+                'error',
+                'Pompier',
+                'Nu esti in aceeasi dimensiune cu autospeciala.'
+            ]);
+            return;
+        }
+        const distToTruck = player.dist(jobVeh.position);
+        const canReceiveReward = distToTruck <= MAX_REWARD_DISTANCE_TO_TRUCK;
+        if (canReceiveReward) {
+            // Override whatever the client requested
+            await Job.RewardPlayer(player, 700);
+        } else {
+            player.call('Notifications:Show', [
+                'warning',
+                'Pompier',
+                'Ai stins incendiul, dar esti prea departe de autospeciala pentru recompensa.'
+            ]);
+        }
+        // Always continue the loop immediately, without cooldown.
         if (mp.players.exists(player)) {
             spawnRandomFire(player);
         }
-    }, randomDelay);
+    } catch (error) {
+        console.error(`[Fireman] Error in fireman:fireExtinguished for ${player.name}:`, error);
+        if (mp.players.exists(player)) {
+            player.call('Notifications:Show', [
+                'error',
+                'Pompier',
+                'A aparut o eroare la validarea incendiului stins.'
+            ]);
+        }
+    }
 });
 
 const jobState = new Map();
-const LOCATION_COUNT = 4; // Synchronized with client Locations array size
+const LOCATION_COUNT = 3; // Must match src/client/jobs/cleaningLocations.ts length
+const CLEANER_VEHICLE_HASH = mp.joaat('rumpo2');
+const MAX_REWARD_DISTANCE_TO_JOB_VEHICLE = 100.0;
 function startCleanerLoop(player) {
     if (!jobState.has(player.id)) {
         jobState.set(player.id, {
             lastLocation: -1,
-            queue: [],
-            timeout: null
+            queue: []
         });
     }
     const state = jobState.get(player.id);
@@ -44082,34 +48309,86 @@ function startCleanerLoop(player) {
     }
     const newLoc = state.queue.shift();
     state.lastLocation = newLoc;
-    state.timeout = null;
     player.call('job:cleaner:newLocation', [
         newLoc
     ]);
 }
 mp.events.add('server:cleaner:locationFinished', (player)=>{
-    if (!jobState.has(player.id)) return;
-    // Reward: Fixed 3000
-    const reward = 3000;
-    Job.RewardPlayer(player, reward);
-    player.call('job:cleaner:finishInfo', [
-        reward
-    ]);
-    // Wait 1-2 minutes before next location
-    const delay = Math.floor(Math.random() * (120000 - 60000 + 1)) + 60000;
-    const state = jobState.get(player.id);
-    if (state.timeout) clearTimeout(state.timeout);
-    state.timeout = setTimeout(()=>{
+    try {
+        if (!jobState.has(player.id)) {
+            jobState.set(player.id, {
+                lastLocation: -1,
+                queue: []
+            });
+        }
+        const jobVeh = Job.GetJobVehicle(player);
+        if (!jobVeh || !mp.vehicles.exists(jobVeh)) {
+            player.call('Notifications:Show', [
+                'error',
+                'Curatenie',
+                'Nu ai masina de serviciu activa.'
+            ]);
+            return;
+        }
+        if (jobVeh.model !== CLEANER_VEHICLE_HASH) {
+            player.call('Notifications:Show', [
+                'error',
+                'Curatenie',
+                'Trebuie sa folosesti masina de serviciu de la job.'
+            ]);
+            return;
+        }
+        if (jobVeh.dimension !== player.dimension) {
+            player.call('Notifications:Show', [
+                'error',
+                'Curatenie',
+                'Nu esti in aceeasi dimensiune cu masina de serviciu.'
+            ]);
+            return;
+        }
+        const distToJobVeh = player.dist(jobVeh.position);
+        if (distToJobVeh > MAX_REWARD_DISTANCE_TO_JOB_VEHICLE) {
+            player.call('Notifications:Show', [
+                'error',
+                'Curatenie',
+                'Trebuie sa fii aproape de masina de serviciu pentru a finaliza locatia.'
+            ]);
+            return;
+        }
+        if (player.vehicle && player.vehicle.id !== jobVeh.id) {
+            player.call('Notifications:Show', [
+                'error',
+                'Curatenie',
+                'Nu poti finaliza locatia din vehicul personal.'
+            ]);
+            return;
+        }
+        // Reward: Fixed 3000
+        const reward = 3000;
+        Job.RewardPlayer(player, reward);
+        player.call('job:cleaner:finishInfo', [
+            reward
+        ]);
         if (!mp.players.exists(player)) return;
-        if (!jobState.has(player.id)) return; // Job stopped during wait
+        if (!jobState.has(player.id)) return;
+        // No cooldown between locations: issue next location immediately.
         startCleanerLoop(player);
-    }, delay);
+    } catch (e) {
+        console.error('[CLEANER] Failed to finish location:', e);
+        if (mp.players.exists(player)) {
+            player.call('Notifications:Show', [
+                'error',
+                'Curatenie',
+                'A aparut o eroare la finalizarea locatiei. Incearca din nou.'
+            ]);
+        }
+    }
 });
 Job.Register({
     name: 'Servicii de curatenie',
     description: 'Treaba ta este sa te ocupi de curatenia companiilor care te cauta. Ai primit un apel, mergi sa faci curatenie',
     color: 'text-cyan-400',
-    requiredHours: 80,
+    requiredHours: 0,
     features: [
         {
             name: 'Salariu',
@@ -44183,12 +48462,13 @@ Job.Register({
         await new Promise((resolve)=>setTimeout(resolve, 300));
         player.putIntoVehicle(veh, 0);
         Job.SetJobVehicle(player, veh);
-        player.call('job:cleaner:start');
+        player.call('job:cleaner:start', [
+            veh.id
+        ]);
         // Init State
         jobState.set(player.id, {
             lastLocation: -1,
-            queue: [],
-            timeout: null
+            queue: []
         });
         // Delay first location to ensure client is ready
         setTimeout(()=>{
@@ -44198,10 +48478,6 @@ Job.Register({
         }, 500);
     },
     async onStop (player) {
-        const state = jobState.get(player.id);
-        if (state && state.timeout) {
-            clearTimeout(state.timeout);
-        }
         jobState.delete(player.id);
         Outfits.unload(player);
         player.call('job:cleaner:stop');
@@ -46603,23 +50879,31 @@ console.log('[TRUCKING] Trucking job system loaded');
 const MINING_ITEMS_POSSIBLE = [
     {
         item: 'ironore',
-        name: 'Minereu de fier',
-        chance: 40
+        name: 'Minereu Fier',
+        chance: 45,
+        minQty: 1,
+        maxQty: 2
     },
     {
-        item: 'copper',
-        name: 'Cupru',
-        chance: 15
+        item: 'copperore',
+        name: 'Minereu Cupru',
+        chance: 28,
+        minQty: 1,
+        maxQty: 2
+    },
+    {
+        item: 'silverore',
+        name: 'Minereu Argint',
+        chance: 18,
+        minQty: 1,
+        maxQty: 1
     },
     {
         item: 'goldore',
-        name: 'Minereu de aur',
-        chance: 7
-    },
-    {
-        item: 'aluminum',
-        name: 'Aluminiu',
-        chance: 3
+        name: 'Minereu Aur',
+        chance: 9,
+        minQty: 1,
+        maxQty: 1
     }
 ];
 const MINING_COOLDOWN = 5000; // 5 seconds between mining attempts
@@ -46653,18 +50937,19 @@ mp.events.add('server:mineRock', async (player)=>{
         }
         randomNum -= drop.chance;
     }
-    const success = await InventoryManager.addItem(player, selectedItem.item, 1, {});
+    const quantity = Math.floor(Math.random() * (selectedItem.maxQty - selectedItem.minQty + 1)) + selectedItem.minQty;
+    const success = await InventoryManager.addItem(player, selectedItem.item, quantity, {});
     if (success) {
         player.call('Notifications:Show', [
             'success',
             'Miner',
-            'Ai minat o bucată de ' + selectedItem.name
+            `Ai minat ${quantity}x ${selectedItem.name}.`
         ]);
     } else {
         player.call('Notifications:Show', [
             'error',
             'Miner',
-            'Nu ai suficient loc în inventar pentru a colecta piatra.'
+            'Nu ai suficient loc în inventar pentru a colecta minereul.'
         ]);
     }
 });
@@ -46674,6 +50959,7 @@ mp.events.add('playerQuit', (player)=>{
 });
 
 let jobVehs = new Map();
+let lastCurierStart = 0;
 Job.Register({
     name: 'Curierat',
     description: 'Va trebui sa incarci colete si sa le livrezi la locatiile de pe GPS.',
@@ -46700,12 +50986,19 @@ Job.Register({
         }
     ],
     async onStart (player) {
+        const now = Date.now();
+        if (now - lastCurierStart < 120000) {
+            const remaining = Math.ceil((120000 - (now - lastCurierStart)) / 1000);
+            Core.Notification(player, 'error', 'Curier', `Trebuie să aștepți ${remaining} secunde pentru a începe munca din nou.`);
+            return;
+        }
         const spawnPos = new mp.Vector3(61.8231, 125.1485, 79.1109);
         let isAreaFree = await Core.IsAreaFree(player, spawnPos, 5);
         if (!isAreaFree) {
             Core.Notification(player, 'error', 'Curier', 'Parcarea este ocupata.');
             return;
         }
+        lastCurierStart = Date.now();
         let jobveh = mp.vehicles.new(mp.joaat('nspeedo'), spawnPos, {
             heading: 159.57,
             numberPlate: "CURIER",
@@ -46996,16 +51289,17 @@ mp.events.add('Core:PlayerReady', async (player)=>{
     const data = account.get({
         plain: true
     });
-    if (data.position) {
-        player.position = new mp.Vector3(data.position.x, data.position.y, data.position.z + 0.2);
-        player.heading = data.position.heading || 0;
-    } else {
-        player.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
-        player.heading = Config.InitialSpawn.heading;
-    }
-    if (!data.character || !data.character.name || !data.character.clothes) {
+    const hasCompleteCharacter = !!(data.character && data.character.name && data.character.clothes);
+    if (!hasCompleteCharacter) {
         player.dimension = player.id + 1000;
     } else {
+        if (data.position) {
+            player.position = new mp.Vector3(data.position.x, data.position.y, data.position.z + 0.2);
+            player.heading = data.position.heading || 0;
+        } else {
+            player.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
+            player.heading = Config.InitialSpawn.heading;
+        }
         player.dimension = 0;
     }
     player.alpha = 255;
@@ -47024,8 +51318,21 @@ mp.events.add('police:giveFine', async (officer, targetRemoteId, amount, reason)
         // Validate officer is police
         const officerData = await Core.GetPlayerData(officer);
         if (!officerData) return;
-        const policeResult = await isMemberOfFaction('Politia Romana', officerData.id);
-        if (!policeResult.isMember) {
+        const officerId = Number(officerData?.id ?? officer.getVariable('dbid') ?? 0);
+        let isPoliceOfficer = false;
+        if (officerId > 0) {
+            for (const factionName of [
+                'Politia Romana',
+                'Politia Română'
+            ]){
+                const policeResult = await isMemberOfFaction(factionName, officerId);
+                if (policeResult?.isMember) {
+                    isPoliceOfficer = true;
+                    break;
+                }
+            }
+        }
+        if (!isPoliceOfficer) {
             return officer.call('Notifications:Show', [
                 'error',
                 'Amendă',
@@ -47039,6 +51346,13 @@ mp.events.add('police:giveFine', async (officer, targetRemoteId, amount, reason)
                 'error',
                 'Amendă',
                 'Jucătorul nu a fost găsit.'
+            ]);
+        }
+        if (target === officer) {
+            return officer.call('Notifications:Show', [
+                'error',
+                'Amendă',
+                'Nu poți să te amendezi singur.'
             ]);
         }
         if (officer.dist(target.position) > 10) {
@@ -47756,16 +52070,821 @@ mp.events.add('playerQuit', (player)=>{
     sessions.delete(player.id);
 });
 
-const DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1478202234540920954/HSLECnP54Q8nK2NBdmCYDDOYHe81DhqO2oBta72bf39pcvCMAhbwxCpIryMxCuy3Qjmc";
-const BAN_TIMEOUT_MS = 120000;
-const SPAM_THRESHOLD = 500; // Limită pachete mari per fereastră
-const SPAM_WINDOW_MS = 30000;
+const activeNetworkedSounds = new Map();
+const clamp = (value, min, max)=>Math.max(min, Math.min(max, value));
+const parseNumber = (value, fallback)=>{
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+};
+const generateSoundId = ()=>`${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+const sanitizeName = (name)=>{
+    const normalized = String(name || '').trim();
+    if (!normalized) return '';
+    return normalized;
+};
+const sanitizeSoundId = (id)=>{
+    const normalized = String(id || '').trim();
+    if (!normalized.length) return '';
+    return normalized.slice(0, 96);
+};
+const sanitizeAttachment = (entityType, remoteId)=>{
+    const normalizedType = String(entityType || '').toLowerCase();
+    const id = Math.floor(parseNumber(remoteId, -1));
+    if (id < 0) return null;
+    if (normalizedType !== 'player' && normalizedType !== 'vehicle' && normalizedType !== 'ped') {
+        return null;
+    }
+    return {
+        entityType: normalizedType,
+        remoteId: id
+    };
+};
+const sanitizeSoundInput = (name, x, y, z, volume, radius, duration, loop)=>{
+    const normalizedName = sanitizeName(name);
+    if (!normalizedName) return null;
+    const safeVolume = clamp(parseNumber(volume, 1), 0, 1);
+    const safeRadius = clamp(parseNumber(radius, 25), 1, 2000);
+    const safeDuration = Math.max(0, Math.floor(parseNumber(duration, 0)));
+    return {
+        name: normalizedName,
+        position: {
+            x: parseNumber(x, 0),
+            y: parseNumber(y, 0),
+            z: parseNumber(z, 0)
+        },
+        volume: safeVolume,
+        radius: safeRadius,
+        duration: safeDuration,
+        loop: Boolean(loop)
+    };
+};
+const sanitizeOwnerRemoteId = (raw)=>{
+    const parsed = Math.floor(parseNumber(raw, -1));
+    if (parsed < 0) return undefined;
+    return parsed;
+};
+const broadcastStart = (sound)=>{
+    mp.players.call('Sounds:NetworkedStart', [
+        JSON.stringify(sound)
+    ]);
+};
+const broadcastStop = (soundId)=>{
+    mp.players.call('Sounds:NetworkedStop', [
+        soundId
+    ]);
+};
+const broadcastPatch = (soundId, patch)=>{
+    mp.players.call('Sounds:NetworkedPatch', [
+        JSON.stringify({
+            id: soundId,
+            ...patch
+        })
+    ]);
+};
+const removeSound = (soundId)=>{
+    if (!activeNetworkedSounds.has(soundId)) return;
+    activeNetworkedSounds.delete(soundId);
+    broadcastStop(soundId);
+};
+const playerExistsById = (playerId)=>{
+    const player = mp.players.at(playerId);
+    if (!player) return false;
+    try {
+        return mp.players.exists(player);
+    } catch  {
+        return false;
+    }
+};
+const attachmentExists = (attachment)=>{
+    if (!attachment) return true;
+    if (attachment.entityType === 'player') {
+        return playerExistsById(attachment.remoteId);
+    }
+    if (attachment.entityType === 'vehicle') {
+        const vehicle = mp.vehicles.at(attachment.remoteId);
+        if (!vehicle) return false;
+        try {
+            return mp.vehicles.exists(vehicle);
+        } catch  {
+            return false;
+        }
+    }
+    if (attachment.entityType === 'ped') {
+        const ped = mp.peds.at(attachment.remoteId);
+        if (!ped) return false;
+        try {
+            return mp.peds.exists(ped);
+        } catch  {
+            return false;
+        }
+    }
+    return false;
+};
+const ownerExists = (ownerRemoteId)=>{
+    const parsedOwner = Math.floor(parseNumber(ownerRemoteId, -1));
+    if (parsedOwner < 0) return true;
+    return playerExistsById(parsedOwner);
+};
+const findVehicleAttachedSound = (vehicleRemoteId, excludedSoundId)=>{
+    for (const sound of activeNetworkedSounds.values()){
+        if (excludedSoundId && sound.id === excludedSoundId) continue;
+        if (sound.attachment?.entityType !== 'vehicle') continue;
+        if (Number(sound.attachment.remoteId) !== Number(vehicleRemoteId)) continue;
+        return sound;
+    }
+    return null;
+};
+const playNetworkedSound = (input)=>{
+    const safe = sanitizeSoundInput(input?.name, input?.position?.x, input?.position?.y, input?.position?.z, input?.volume, input?.radius, input?.duration, input?.loop);
+    if (!safe) return null;
+    const providedId = sanitizeSoundId(input?.id);
+    const soundId = providedId || generateSoundId();
+    const startOffsetMs = Math.max(0, Math.floor(parseNumber(input?.startOffsetMs, 0)));
+    if (input?.attachment?.entityType === 'vehicle') {
+        const existingVehicleSound = findVehicleAttachedSound(input.attachment.remoteId, soundId);
+        if (existingVehicleSound) {
+            return null;
+        }
+    }
+    if (activeNetworkedSounds.has(soundId)) {
+        removeSound(soundId);
+    }
+    const sound = {
+        id: soundId,
+        name: safe.name,
+        position: safe.position,
+        volume: safe.volume,
+        radius: safe.radius,
+        duration: safe.duration,
+        loop: safe.loop,
+        startTime: Date.now() - startOffsetMs,
+        ownerRemoteId: sanitizeOwnerRemoteId(input?.ownerRemoteId),
+        attachment: input?.attachment
+    };
+    activeNetworkedSounds.set(sound.id, sound);
+    broadcastStart(sound);
+    return sound.id;
+};
+const stopNetworkedSound = (soundId)=>{
+    if (typeof soundId !== 'string' || !soundId.length) return;
+    removeSound(soundId);
+};
+const patchNetworkedSound = (soundId, input)=>{
+    if (typeof soundId !== 'string' || !soundId.length) return;
+    const existing = activeNetworkedSounds.get(soundId);
+    if (!existing) return;
+    const patch = {};
+    if (typeof input?.volume !== 'undefined') {
+        const normalizedVolume = clamp(parseNumber(input.volume, existing.volume), 0, 1);
+        if (Math.abs(normalizedVolume - existing.volume) >= 0.0001) {
+            existing.volume = normalizedVolume;
+            patch.volume = normalizedVolume;
+        }
+    }
+    if (typeof input?.radius !== 'undefined') {
+        const normalizedRadius = clamp(parseNumber(input.radius, existing.radius), 1, 2000);
+        if (Math.abs(normalizedRadius - existing.radius) >= 0.0001) {
+            existing.radius = normalizedRadius;
+            patch.radius = normalizedRadius;
+        }
+    }
+    if (!Object.keys(patch).length) return;
+    activeNetworkedSounds.set(soundId, existing);
+    broadcastPatch(soundId, patch);
+};
+mp.events.add('Sounds:PlayNetworked', (player, name, x, y, z, volume, radius, duration, loop)=>{
+    playNetworkedSound({
+        name,
+        position: {
+            x,
+            y,
+            z
+        },
+        volume,
+        radius,
+        duration,
+        loop,
+        ownerRemoteId: Number(player.id)
+    });
+});
+mp.events.add('Sounds:PlayNetworkedAttached', (player, name, entityType, remoteId, x, y, z, volume, radius, duration, loop)=>{
+    const attachment = sanitizeAttachment(entityType, remoteId);
+    if (!attachment) return;
+    playNetworkedSound({
+        name,
+        position: {
+            x,
+            y,
+            z
+        },
+        volume,
+        radius,
+        duration,
+        loop,
+        ownerRemoteId: Number(player.id),
+        attachment
+    });
+});
+mp.events.add('Sounds:PlayNetworkedAttachedById', (player, soundId, name, entityType, remoteId, x, y, z, volume, radius, duration, loop, startOffsetMs)=>{
+    const attachment = sanitizeAttachment(entityType, remoteId);
+    if (!attachment) return;
+    playNetworkedSound({
+        id: soundId,
+        name,
+        position: {
+            x,
+            y,
+            z
+        },
+        volume,
+        radius,
+        duration,
+        loop,
+        startOffsetMs,
+        ownerRemoteId: Number(player.id),
+        attachment
+    });
+});
+mp.events.add('Sounds:StopNetworked', (_player, soundId)=>{
+    stopNetworkedSound(soundId);
+});
+mp.events.add('Sounds:SetNetworkedVolume', (_player, soundId, volume, radius)=>{
+    patchNetworkedSound(soundId, {
+        volume,
+        radius
+    });
+});
+mp.events.add('Sounds:ResolveDuration', (_player, soundId, durationMs)=>{
+    if (typeof soundId !== 'string' || !soundId.length) return;
+    const existing = activeNetworkedSounds.get(soundId);
+    if (!existing) return;
+    if (existing.loop || existing.duration > 0) return;
+    const parsedDuration = Math.max(0, Math.floor(parseNumber(durationMs, 0)));
+    if (parsedDuration <= 0) return;
+    existing.duration = parsedDuration;
+    activeNetworkedSounds.set(soundId, existing);
+});
+mp.events.add('playerQuit', (player)=>{
+    const playerId = Number(player.id);
+    for (const [soundId, sound] of activeNetworkedSounds.entries()){
+        const ownedByPlayer = Number(sound.ownerRemoteId) === playerId;
+        const attachedToPlayer = sound.attachment?.entityType === 'player' && Number(sound.attachment.remoteId) === playerId;
+        if (ownedByPlayer || attachedToPlayer) {
+            removeSound(soundId);
+        }
+    }
+});
+mp.events.addProc('Sounds:GetActive', async ()=>{
+    return JSON.stringify(Array.from(activeNetworkedSounds.values()));
+});
+setInterval(()=>{
+    const now = Date.now();
+    for (const [soundId, sound] of activeNetworkedSounds.entries()){
+        if (!ownerExists(sound.ownerRemoteId) || !attachmentExists(sound.attachment)) {
+            removeSound(soundId);
+            continue;
+        }
+        if (sound.duration > 0 && now >= sound.startTime + sound.duration) {
+            removeSound(soundId);
+        }
+    }
+}, 1000);
+
+const ROBBERY_DURATION_MS = 20000;
+const ROBBERY_COOLDOWN_MS = 60 * 60 * 1000; // 1 ora
+const ROBBERY_BACKUP_CODE = '10-30';
+const ROBBERY_ALARM_CHANCE = 1;
+const DEFAULT_MODEL = 'mp_m_shopkeep_01';
+const DEFAULT_REWARD = 5000;
+const ROBBABLE_STORES = [
+    {
+        id: 1,
+        name: 'Magazin 1',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: -46.7369499206543,
+            y: -1757.8876953125,
+            z: 29.421003341674805,
+            heading: 52.643775939941406
+        }
+    },
+    {
+        id: 2,
+        name: 'Magazin 2',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: 24.49196434020996,
+            y: -1347.1983642578125,
+            z: 29.497032165527344,
+            heading: -91.81034088134766
+        }
+    },
+    {
+        id: 3,
+        name: 'Magazin 3',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: 1134.133056640625,
+            y: -982.4287109375,
+            z: 46.415809631347656,
+            heading: -87.11781311035156
+        }
+    },
+    {
+        id: 4,
+        name: 'Magazin 4',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: -1221.96826171875,
+            y: -908.3462524414062,
+            z: 12.326348304748535,
+            heading: 28.613927841186523
+        }
+    },
+    {
+        id: 5,
+        name: 'Magazin 5',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: -706.093994140625,
+            y: -913.611328125,
+            z: 19.215599060058594,
+            heading: 89.25003814697266
+        }
+    },
+    {
+        id: 6,
+        name: 'Magazin 6',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: -1486.2388916015625,
+            y: -378.0859680175781,
+            z: 40.163429260253906,
+            heading: 137.70509338378906
+        }
+    },
+    {
+        id: 7,
+        name: 'Magazin 7',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: 372.5657958984375,
+            y: 326.4599304199219,
+            z: 103.5663833618164,
+            heading: -108.75843048095703
+        }
+    },
+    {
+        id: 8,
+        name: 'Magazin 8',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: 2557.202880859375,
+            y: 380.7832336425781,
+            z: 108.6229476928711,
+            heading: -4.124874114990234
+        }
+    },
+    {
+        id: 9,
+        name: 'Magazin 9',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: -1820.1334228515625,
+            y: 794.192138671875,
+            z: 138.08912658691406,
+            heading: 130.64625549316406
+        }
+    },
+    {
+        id: 10,
+        name: 'Magazin 10',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: -2966.4189453125,
+            y: 390.9429016113281,
+            z: 15.043312072753906,
+            heading: 85.14765930175781
+        }
+    },
+    {
+        id: 11,
+        name: 'Magazin 11',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: -3038.994140625,
+            y: 584.5543212890625,
+            z: 7.908934116363525,
+            heading: 16.84537696838379
+        }
+    },
+    {
+        id: 12,
+        name: 'Magazin 12',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: -3242.17919921875,
+            y: 999.9657592773438,
+            z: 12.830711364746094,
+            heading: -4.3655290603637695
+        }
+    },
+    {
+        id: 13,
+        name: 'Magazin 13',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: 549.0775756835938,
+            y: 2671.376220703125,
+            z: 42.156532287597656,
+            heading: 100.48001098632812
+        }
+    },
+    {
+        id: 14,
+        name: 'Magazin 14',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: 2678.010009765625,
+            y: 3279.420654296875,
+            z: 55.24113082885742,
+            heading: -29.776193618774414
+        }
+    },
+    {
+        id: 15,
+        name: 'Magazin 15',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: 1960.1259765625,
+            y: 3739.99267578125,
+            z: 32.343746185302734,
+            heading: -59.673133850097656
+        }
+    },
+    {
+        id: 16,
+        name: 'Magazin 16',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: 1698.10498046875,
+            y: 4922.83642578125,
+            z: 42.06366729736328,
+            heading: -38.0783576965332
+        }
+    },
+    {
+        id: 17,
+        name: 'Magazin 17',
+        model: DEFAULT_MODEL,
+        reward: DEFAULT_REWARD,
+        position: {
+            x: 1727.763916015625,
+            y: 6415.21337890625,
+            z: 35.037227630615234,
+            heading: -119.42118072509766
+        }
+    }
+];
+
+const ROBBERY_ALARM_SOUND_NAME = 'STORE_ALARM.mp3';
+const ROBBERY_ALARM_TOTAL_MS = 5 * 60 * 1000;
+const stores = new Map();
+const toStorePayload = (store)=>({
+        id: store.definition.id,
+        name: store.definition.name,
+        model: store.definition.model,
+        reward: store.definition.reward,
+        position: store.definition.position,
+        pedRemoteId: store.ped ? Number(store.ped.id) : -1,
+        cooldownUntil: store.cooldownUntil,
+        isActive: Boolean(store.activeRobbery),
+        activeStartedAt: store.activeRobbery ? store.activeRobbery.startedAt : 0
+    });
+const notifyRobber = (player, title, message, type = 'info')=>{
+    Core.Notification(player, type, title, message);
+};
+const getActorName = (player, playerData)=>{
+    if (playerData && playerData.name) return playerData.name;
+    return player.name;
+};
+const stopActiveRobbery = (store, silentAbort)=>{
+    if (!store.activeRobbery) return;
+    if (store.activeRobbery.alarmTimeout) {
+        clearTimeout(store.activeRobbery.alarmTimeout);
+    }
+    store.activeRobbery = null;
+    if (!silentAbort) {
+        mp.players.forEach((target)=>{
+            target.call('Robbery:Client:SequenceAbort', [
+                store.definition.id
+            ]);
+        });
+    }
+};
+const startStoreAlarm = (store, robberyStartedAt)=>{
+    if (store.activeAlarmStopTimeout) {
+        clearTimeout(store.activeAlarmStopTimeout);
+        store.activeAlarmStopTimeout = null;
+    }
+    if (store.activeAlarmSoundId) {
+        stopNetworkedSound(store.activeAlarmSoundId);
+        store.activeAlarmSoundId = null;
+    }
+    const remainingMs = Math.max(0, robberyStartedAt + ROBBERY_ALARM_TOTAL_MS - Date.now());
+    if (remainingMs <= 0) return;
+    const soundId = playNetworkedSound({
+        name: ROBBERY_ALARM_SOUND_NAME,
+        position: {
+            x: store.definition.position.x,
+            y: store.definition.position.y,
+            z: store.definition.position.z
+        },
+        volume: 0.6,
+        radius: 50,
+        duration: 0,
+        loop: true
+    });
+    if (!soundId) return;
+    store.activeAlarmSoundId = soundId;
+    store.activeAlarmStopTimeout = setTimeout(()=>{
+        if (!store.activeAlarmSoundId) return;
+        stopNetworkedSound(store.activeAlarmSoundId);
+        store.activeAlarmSoundId = null;
+        store.activeAlarmStopTimeout = null;
+    }, remainingMs);
+};
+const triggerEscalation = async (store, actorName, force = false)=>{
+    if (!store.activeRobbery) return;
+    if (store.activeRobbery.alarmTriggered) return;
+    if (!force && Math.random() > ROBBERY_ALARM_CHANCE) {
+        return;
+    }
+    store.activeRobbery.alarmTriggered = true;
+    startStoreAlarm(store, store.activeRobbery.startedAt);
+    await tryBroadcastPoliceBackup(store, actorName);
+};
+const tryBroadcastPoliceBackup = async (store, actorName)=>{
+    const allOfficers = await getMembers('Politia Romana');
+    const onlineOfficers = mp.players.toArray().filter((p)=>{
+        const playerData = Players.get(parseInt(p.rgscId));
+        if (!playerData) return false;
+        return allOfficers.some((officer)=>officer.id === playerData.id);
+    });
+    const payload = {
+        title: ROBBERY_BACKUP_CODE,
+        message: `Jaf in desfasurare la ${store.definition.name}`,
+        officer: actorName,
+        priority: 'URGENT',
+        hasLocation: true,
+        location: {
+            x: store.definition.position.x,
+            y: store.definition.position.y,
+            z: store.definition.position.z
+        },
+        time: Date.now()
+    };
+    onlineOfficers.forEach((officer)=>{
+        officer.call('mdt:backup:receive', [
+            JSON.stringify(payload)
+        ]);
+    });
+};
+const createRobbablePed = (definition)=>{
+    const ped = mp.peds.new(mp.joaat(definition.model), new mp.Vector3(definition.position.x, definition.position.y, definition.position.z), {
+        heading: definition.position.heading,
+        dimension: 0,
+        dynamic: false,
+        invincible: true
+    });
+    return {
+        definition,
+        ped,
+        cooldownUntil: 0,
+        activeRobbery: null,
+        activeAlarmSoundId: null,
+        activeAlarmStopTimeout: null
+    };
+};
+const spawnAllStores = ()=>{
+    ROBBABLE_STORES.forEach((definition)=>{
+        stores.set(definition.id, createRobbablePed(definition));
+    });
+};
+const ensureSpawnedPeds = ()=>{
+    stores.forEach((store)=>{
+        if (store.ped && mp.peds.exists(store.ped)) return;
+        store.ped = createRobbablePed(store.definition).ped;
+    });
+};
+const getDistanceToStore = (player, store)=>{
+    const position = store.definition.position;
+    return player.dist(new mp.Vector3(position.x, position.y, position.z));
+};
+const findOnlinePlayerByDbId = (dbId)=>{
+    for (const player of mp.players.toArray()){
+        const playerData = Players.get(parseInt(player.rgscId));
+        if (!playerData) continue;
+        if (playerData.id === dbId) {
+            return player;
+        }
+    }
+    return null;
+};
+const beginRobbery = async (player, store)=>{
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return;
+    const startedAt = Date.now();
+    store.activeRobbery = {
+        playerDbId: playerData.id,
+        startedAt,
+        alarmTriggered: false,
+        alarmTimeout: null
+    };
+    mp.players.forEach((target)=>{
+        target.call('Robbery:Client:SequenceStart', [
+            store.definition.id,
+            store.ped ? Number(store.ped.id) : -1,
+            startedAt
+        ]);
+    });
+    player.call('Robbery:Client:StartProgress', [
+        store.definition.id,
+        ROBBERY_DURATION_MS
+    ]);
+    const alarmTimeout = setTimeout(async ()=>{
+        if (!store.activeRobbery) return;
+        if (store.activeRobbery.startedAt !== startedAt) return;
+        await triggerEscalation(store, 'Vanzator/Alarma magazin', false);
+    }, 5500);
+    store.activeRobbery.alarmTimeout = alarmTimeout;
+};
+mp.events.addProc('Robbery:GetStoresState', ()=>{
+    const payload = Array.from(stores.values()).map((store)=>toStorePayload(store));
+    return JSON.stringify(payload);
+});
+mp.events.addProc('Robbery:AttemptStart', async (player, storeIdRaw)=>{
+    const storeId = Number(storeIdRaw);
+    const store = stores.get(storeId);
+    if (!store) {
+        return JSON.stringify({
+            success: false,
+            message: 'Magazin invalid.'
+        });
+    }
+    if (!store.ped || !mp.peds.exists(store.ped)) {
+        return JSON.stringify({
+            success: false,
+            message: 'Casier indisponibil.'
+        });
+    }
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) {
+        return JSON.stringify({
+            success: false,
+            message: 'Date jucator indisponibile.'
+        });
+    }
+    const policeCheck = await isMemberOfFaction('Politia Romana', playerData.id);
+    if (policeCheck.isMember) {
+        return;
+    }
+    if (store.activeRobbery) {
+        return;
+    }
+    if (Date.now() < store.cooldownUntil) {
+        return;
+    }
+    if (player.dimension !== 0) {
+        return;
+    }
+    if (getDistanceToStore(player, store) > 8) {
+        return;
+    }
+    await beginRobbery(player, store);
+    return JSON.stringify({
+        success: true,
+        storeId: store.definition.id
+    });
+});
+mp.events.add('Robbery:Complete', async (player, storeIdRaw, successRaw)=>{
+    const storeId = Number(storeIdRaw);
+    const success = Boolean(successRaw);
+    const store = stores.get(storeId);
+    if (!store || !store.activeRobbery) return;
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return;
+    if (store.activeRobbery.playerDbId !== playerData.id) {
+        return;
+    }
+    const elapsed = Date.now() - store.activeRobbery.startedAt;
+    const completedSuccessfully = success && elapsed >= ROBBERY_DURATION_MS - 1000;
+    if (!completedSuccessfully) {
+        await triggerEscalation(store, getActorName(player, playerData), true);
+        store.cooldownUntil = Date.now() + ROBBERY_COOLDOWN_MS;
+        stopActiveRobbery(store, false);
+        notifyRobber(player, 'Jaf esuat', 'Jaful a fost anulat.', 'error');
+        return;
+    }
+    const liveData = await Core.GetPlayerData(player);
+    if (!liveData) {
+        stopActiveRobbery(store, false);
+        return;
+    }
+    if (!liveData.money) {
+        liveData.money = {
+            cash: 0,
+            bank: 0
+        };
+    }
+    if (!liveData.money.cash) {
+        liveData.money.cash = 0;
+    }
+    liveData.money.cash += Number(store.definition.reward);
+    await Core.SavePlayer(player, liveData);
+    await Core.SavePlayerToDatabase(player);
+    store.cooldownUntil = Date.now() + ROBBERY_COOLDOWN_MS;
+    stopActiveRobbery(store, false);
+    notifyRobber(player, 'Jaf reusit', `Ai primit $${store.definition.reward} cash.`, 'success');
+});
+mp.events.add('Robbery:Fail', async (player, storeIdRaw, reasonRaw)=>{
+    const storeId = Number(storeIdRaw);
+    const reason = String(reasonRaw || 'cancelled');
+    const store = stores.get(storeId);
+    if (!store || !store.activeRobbery) return;
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return;
+    if (store.activeRobbery.playerDbId !== playerData.id) {
+        return;
+    }
+    await triggerEscalation(store, getActorName(player, playerData), true);
+    store.cooldownUntil = Date.now() + ROBBERY_COOLDOWN_MS;
+    stopActiveRobbery(store, false);
+    if (reason === 'aim_lost') {
+        notifyRobber(player, 'Jaf esuat', 'Nu mai tintesti casierul.', 'error');
+        return;
+    }
+    if (reason === 'distance') {
+        notifyRobber(player, 'Jaf esuat', 'Te-ai indepartat prea mult de magazin.', 'error');
+        return;
+    }
+    notifyRobber(player, 'Jaf esuat', 'Jaful a fost anulat.', 'error');
+});
+mp.events.add('playerQuit', (player)=>{
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return;
+    stores.forEach((store)=>{
+        if (!store.activeRobbery) return;
+        if (store.activeRobbery.playerDbId !== playerData.id) return;
+        stopActiveRobbery(store, false);
+    });
+});
+spawnAllStores();
+setInterval(ensureSpawnedPeds, 5000);
+setInterval(async ()=>{
+    for (const store of stores.values()){
+        if (!store.activeRobbery) continue;
+        const robber = findOnlinePlayerByDbId(store.activeRobbery.playerDbId);
+        if (!robber) continue;
+        if (getDistanceToStore(robber, store) <= 8) continue;
+        const playerData = Players.get(parseInt(robber.rgscId));
+        await triggerEscalation(store, getActorName(robber, playerData), true);
+        store.cooldownUntil = Date.now() + ROBBERY_COOLDOWN_MS;
+        stopActiveRobbery(store, false);
+        notifyRobber(robber, 'Jaf esuat', 'Te-ai indepartat prea mult de magazin.', 'error');
+    }
+}, 500);
+console.log(`[ROBBERY] Loaded ${stores.size} robbable stores.`);
+
+// Event Loop Monitor
+let lastTick = Date.now();
+setInterval(()=>{
+    const now = Date.now();
+    const delta = now - lastTick - 1000; // Expected 1s delay
+    if (delta > 100) {
+        console.warn(`[PERFORMANCE] Event Loop blocked for ${delta.toFixed(0)}ms! Check for heavy synchronous logic.`);
+    }
+    lastTick = now;
+}, 1000);
+const DISCORD_WEBHOOK_URL = 'https://discord.com/api/webhooks/1478202234540920954/HSLECnP54Q8nK2NBdmCYDDOYHe81DhqO2oBta72bf39pcvCMAhbwxCpIryMxCuy3Qjmc';
 const pendingIPs = new Map();
 const spamTracker = new Map();
-const GAME_PORTS = [
-    "22005",
-    "22006"
-];
 async function sendDiscord(title, description, color) {
     try {
         await axios__default["default"].post(DISCORD_WEBHOOK_URL, {
@@ -47779,58 +52898,8 @@ async function sendDiscord(title, description, color) {
             ]
         });
     } catch (e) {
-        console.error("Discord Error:", e.message);
+        console.error('Discord Error:', e.message);
     }
-}
-// Monitorizăm log-ul de kernel
-const tail = child_process.spawn('sudo', [
-    'tail',
-    '-f',
-    '/var/log/kern.log'
-]);
-tail.stdout.on('data', (data)=>{
-    const lines = data.toString().split('\n');
-    for (const line of lines){
-        if (line.includes("NEW_CONN:")) {
-            const ipMatch = line.match(/SRC=([0-9\.]+)/);
-            const portMatch = line.match(/DPT=([0-9]+)/);
-            const sizeMatches = line.match(/LEN=([0-9]+)/g);
-            const packetSize = sizeMatches ? sizeMatches[sizeMatches.length - 1].split('=')[1] : "Unknown";
-            if (ipMatch && portMatch) {
-                const ip = ipMatch[1];
-                const port = portMatch[1];
-                if (ip !== '127.0.0.1' && GAME_PORTS.includes(port)) {
-                    checkSpam(ip);
-                    if (!pendingIPs.has(ip)) {
-                        handleExternalDetection(ip, port, packetSize);
-                    }
-                }
-            }
-        }
-    }
-});
-function checkSpam(ip, port, size) {
-    const now = Date.now();
-    const stats = spamTracker.get(ip) || {
-        count: 0,
-        lastSeen: now
-    };
-    if (now - stats.lastSeen > SPAM_WINDOW_MS) stats.count = 1;
-    else stats.count++;
-    stats.lastSeen = now;
-    spamTracker.set(ip, stats);
-    if (stats.count > SPAM_THRESHOLD) {
-        executeBan(ip);
-    }
-}
-function handleExternalDetection(ip, _port, size) {
-    sendDiscord("🔍 Conexiune Nouă", `IP: **${ip}**\nPort: **${_port}**\nSize: **${size} bytes**`, 3447003);
-    const timer = setTimeout(()=>{
-        executeBan(ip);
-    }, BAN_TIMEOUT_MS);
-    pendingIPs.set(ip, {
-        timer
-    });
 }
 // @ts-ignore
 mp.events.add('incomingConnection', (ip, serial, rgscName)=>{
@@ -47839,7 +52908,7 @@ mp.events.add('incomingConnection', (ip, serial, rgscName)=>{
         clearTimeout(connection.timer);
         pendingIPs.delete(ip);
         spamTracker.delete(ip);
-        sendDiscord("✅ Validat", `IP: **${ip}**\nJucător: **${rgscName}**`, 3066993);
+        sendDiscord('✅ Validat', `IP: **${ip}**\nJucător: **${rgscName}**`, 3066993);
         child_process.spawn('sudo', [
             'ipset',
             'add',
@@ -47848,13 +52917,6 @@ mp.events.add('incomingConnection', (ip, serial, rgscName)=>{
         ]);
     }
 });
-function executeBan(ip, reason) {
-    const connection = pendingIPs.get(ip);
-    if (connection) clearTimeout(connection.timer);
-    pendingIPs.delete(ip);
-// sendDiscord("🚫 POC BAN", `IP: **${ip}**\nMotiv: ${reason}`, 15158528);
-// spawn('sudo', ['ipset', 'add', 'blacklist', ip]);
-}
 
 let CraftingTable = class CraftingTable extends sequelize$1.Model {
 };
@@ -47922,6 +52984,11 @@ CraftingRecipe.init({
         type: sequelize$1.DataTypes.INTEGER,
         allowNull: false,
         defaultValue: 5000
+    },
+    craftCost: {
+        type: sequelize$1.DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 0
     },
     materials: {
         type: sequelize$1.DataTypes.JSONB,
@@ -48671,6 +53738,33 @@ const clothItems = [
     }
 ];
 
+const RAW_MATERIAL_ITEMS = new Set([
+    'ironore',
+    'copperore',
+    'goldore',
+    'silverore',
+    'ironingot',
+    'goldingot',
+    'charcoal',
+    'gunpowder',
+    'bullet_casings',
+    'rubber_parts',
+    'metalscrap',
+    'steel_ingot',
+    'copper_wires',
+    'lead_ingot',
+    'scanduri',
+    'heavy_wire',
+    'kevlar_fibre',
+    'industrial_rope',
+    'sulphur',
+    'mechanical_components',
+    'tobbaco_seeds',
+    'tobacco'
+]);
+const FORCE_USABLE_ITEMS = new Set([
+    'tobbaco_seeds'
+]);
 const foodAndDrinkItems = [
     // ==================== OTHER ====================
     {
@@ -49208,24 +54302,713 @@ const tuningTickets = [
         price: 5000
     }
 ];
+const craftingMaterials = [
+    {
+        name: 'ironore',
+        label: 'Minereu Fier',
+        weight: 1.20,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Minereu brut extras din cariere.',
+        price: 38
+    },
+    {
+        name: 'copperore',
+        label: 'Minereu Cupru',
+        weight: 1.10,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Minereu brut cu continut ridicat de cupru.',
+        price: 42
+    },
+    {
+        name: 'goldore',
+        label: 'Minereu Aur',
+        weight: 1.00,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Minereu rar cu particule de aur.',
+        price: 65
+    },
+    {
+        name: 'silverore',
+        label: 'Minereu Argint',
+        weight: 1.00,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Minereu de argint folosit in rafinare fina.',
+        price: 58
+    },
+    {
+        name: 'ironingot',
+        label: 'Lingou Fier',
+        weight: 1.55,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Lingou de fier obtinut prin rafinare.',
+        price: 95
+    },
+    {
+        name: 'goldingot',
+        label: 'Lingou Aur',
+        weight: 1.45,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Lingou de aur valoros obtinut prin topire.',
+        price: 180
+    },
+    {
+        name: 'charcoal',
+        label: 'Carbune',
+        weight: 0.25,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Material de ardere folosit in retete de crafting.',
+        price: 20
+    },
+    {
+        name: 'gunpowder',
+        label: 'Praf de Pusca',
+        weight: 0.10,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Pulbere reactiva folosita la munitie.',
+        price: 40
+    },
+    {
+        name: 'bullet_casings',
+        label: 'Tuburi Cartus',
+        weight: 0.08,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Tuburi goale pentru confectionarea gloantelor.',
+        price: 18
+    },
+    {
+        name: 'rubber_parts',
+        label: 'Componente Cauciuc',
+        weight: 0.30,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Piese din cauciuc utilizate la componente industriale.',
+        price: 35
+    },
+    {
+        name: 'metalscrap',
+        label: 'Fier Vechi',
+        weight: 0.80,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Resturi metalice reciclabile pentru prelucrare.',
+        price: 30
+    },
+    {
+        name: 'steel_ingot',
+        label: 'Lingou Otel',
+        weight: 1.60,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Lingou greu de otel pentru piese rezistente.',
+        price: 110
+    },
+    {
+        name: 'copper_wires',
+        label: 'Fire Cupru',
+        weight: 0.25,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Manunchi de fire de cupru pentru circuite.',
+        price: 32
+    },
+    {
+        name: 'lead_ingot',
+        label: 'Lingou Plumb',
+        weight: 1.90,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Lingou de plumb folosit in retete de munitie.',
+        price: 95
+    },
+    {
+        name: 'scanduri',
+        label: 'Scanduri',
+        weight: 1.20,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Scanduri de lemn pentru constructii si crafting.',
+        price: 28
+    },
+    {
+        name: 'heavy_wire',
+        label: 'Cablu Gros',
+        weight: 0.70,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Cablu industrial pentru instalatii si asamblare.',
+        price: 55
+    },
+    {
+        name: 'mechanical_components',
+        label: 'Componente Mecanice',
+        weight: 0.65,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Pachet de componente mecanice pentru asamblari de precizie.',
+        price: 72
+    },
+    {
+        name: 'kevlar_fibre',
+        label: 'Fibra Kevlar',
+        weight: 0.20,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Fibra rezistenta pentru echipamente de protectie.',
+        price: 85
+    },
+    {
+        name: 'industrial_rope',
+        label: 'Franghie Industriala',
+        weight: 0.90,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Franghie ranforsata pentru uz greu.',
+        price: 45
+    },
+    {
+        name: 'sulphur',
+        label: 'Sulf',
+        weight: 0.22,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Compus chimic folosit in procese de crafting.',
+        price: 26
+    },
+    {
+        name: 'tobbaco_seeds',
+        label: 'Tobbaco Seeds',
+        weight: 0.05,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Seminte de tutun pentru plantare.',
+        price: 100
+    },
+    {
+        name: 'tobacco',
+        label: 'Tutun',
+        weight: 0.05,
+        type: 'item',
+        foodReward: 0,
+        drinkReward: 0,
+        description: 'Frunze de tutun recoltate din planta maturata.',
+        price: 65
+    }
+];
+const materialMeta = {
+    ironore: {
+        label: 'Minereu Fier',
+        image: '/assets/items/ironore.webp'
+    },
+    copperore: {
+        label: 'Minereu Cupru',
+        image: '/assets/items/copperore.webp'
+    },
+    goldore: {
+        label: 'Minereu Aur',
+        image: '/assets/items/goldore.webp'
+    },
+    silverore: {
+        label: 'Minereu Argint',
+        image: '/assets/items/silverore.webp'
+    },
+    ironingot: {
+        label: 'Lingou Fier',
+        image: '/assets/items/ironingot.webp'
+    },
+    goldingot: {
+        label: 'Lingou Aur',
+        image: '/assets/items/goldingot.webp'
+    },
+    charcoal: {
+        label: 'Carbune',
+        image: '/assets/items/charcoal.webp'
+    },
+    sulphur: {
+        label: 'Sulf',
+        image: '/assets/items/sulphur.webp'
+    },
+    gunpowder: {
+        label: 'Praf de Pusca',
+        image: '/assets/items/gunpowder.webp'
+    },
+    kevlar_fibre: {
+        label: 'Fibra Kevlar',
+        image: '/assets/items/kevlar_fibre.webp'
+    },
+    steel_ingot: {
+        label: 'Lingou Otel',
+        image: '/assets/items/steel_ingot.webp'
+    },
+    industrial_rope: {
+        label: 'Franghie Industriala',
+        image: '/assets/items/industrial_rope.webp'
+    },
+    rubber_parts: {
+        label: 'Componente Cauciuc',
+        image: '/assets/items/rubber_parts.webp'
+    },
+    lead_ingot: {
+        label: 'Lingou Plumb',
+        image: '/assets/items/lead_ingot.webp'
+    },
+    bullet_casings: {
+        label: 'Tuburi Cartus',
+        image: '/assets/items/bullet_casings.webp'
+    },
+    copper_wires: {
+        label: 'Fire Cupru',
+        image: '/assets/items/copper_wires.webp'
+    },
+    metalscrap: {
+        label: 'Fier Vechi',
+        image: '/assets/items/metalscrap.webp'
+    },
+    heavy_wire: {
+        label: 'Cablu Gros',
+        image: '/assets/items/heavy_wire.webp'
+    },
+    mechanical_components: {
+        label: 'Componente Mecanice',
+        image: '/assets/items/mechanical_components.png'
+    },
+    scanduri: {
+        label: 'Scanduri',
+        image: '/assets/items/scanduri.webp'
+    }
+};
+const craftingRecipesSeed = [
+    {
+        tableType: 'general',
+        label: 'Praf de Pusca',
+        description: 'Amestec exploziv folosit ca material pentru munitie.',
+        image: '/assets/items/gunpowder.webp',
+        time: 5000,
+        craftCost: 120,
+        category: 'material',
+        materials: [
+            {
+                name: 'sulphur',
+                quantity: 2
+            },
+            {
+                name: 'charcoal',
+                quantity: 2
+            }
+        ],
+        result: {
+            name: 'gunpowder',
+            quantity: 1
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Vesta Kevlar',
+        description: 'Echipament de protectie fabricat din materiale rezistente.',
+        image: '/assets/items/armor.webp',
+        time: 15000,
+        craftCost: 1800,
+        category: 'armor',
+        materials: [
+            {
+                name: 'kevlar_fibre',
+                quantity: 3
+            },
+            {
+                name: 'steel_ingot',
+                quantity: 2
+            },
+            {
+                name: 'industrial_rope',
+                quantity: 1
+            },
+            {
+                name: 'rubber_parts',
+                quantity: 2
+            }
+        ],
+        result: {
+            name: 'armor',
+            quantity: 1
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Pachet Gloante Pistol (x30)',
+        description: 'Munitie calibrata pentru pistoale standard.',
+        image: '/assets/items/pistol_ammo.webp',
+        time: 10000,
+        craftCost: 600,
+        category: 'ammo',
+        materials: [
+            {
+                name: 'gunpowder',
+                quantity: 1
+            },
+            {
+                name: 'lead_ingot',
+                quantity: 2
+            },
+            {
+                name: 'bullet_casings',
+                quantity: 10
+            }
+        ],
+        result: {
+            name: 'pistol_ammo',
+            quantity: 30
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Pachet Gloante Rifle (x30)',
+        description: 'Munitie de rifle cu putere sporita.',
+        image: '/assets/items/rifle_ammo.webp',
+        time: 12000,
+        craftCost: 850,
+        category: 'ammo',
+        materials: [
+            {
+                name: 'gunpowder',
+                quantity: 3
+            },
+            {
+                name: 'copper_wires',
+                quantity: 3
+            },
+            {
+                name: 'bullet_casings',
+                quantity: 10
+            }
+        ],
+        result: {
+            name: 'rifle_ammo',
+            quantity: 30
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Pachet Cartuse Shotgun (x10)',
+        description: 'Cartuse calibrate pentru shotgun.',
+        image: '/assets/items/shotgun_ammo.webp',
+        time: 10000,
+        craftCost: 700,
+        category: 'ammo',
+        materials: [
+            {
+                name: 'gunpowder',
+                quantity: 2
+            },
+            {
+                name: 'metalscrap',
+                quantity: 3
+            },
+            {
+                name: 'rubber_parts',
+                quantity: 5
+            }
+        ],
+        result: {
+            name: 'shotgun_ammo',
+            quantity: 10
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Pachet Gloante SMG (x30)',
+        description: 'Munitie pentru arme de tip SMG.',
+        image: '/assets/items/smg_ammo.webp',
+        time: 11000,
+        craftCost: 700,
+        category: 'ammo',
+        materials: [
+            {
+                name: 'gunpowder',
+                quantity: 2
+            },
+            {
+                name: 'lead_ingot',
+                quantity: 2
+            },
+            {
+                name: 'bullet_casings',
+                quantity: 10
+            }
+        ],
+        result: {
+            name: 'smg_ammo',
+            quantity: 30
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Combat Pistol',
+        description: 'Pistol de lupta compact si fiabil.',
+        image: '/assets/items/WEAPON_COMBATPISTOL.webp',
+        time: 20000,
+        craftCost: 4500,
+        category: 'weapon',
+        materials: [
+            {
+                name: 'steel_ingot',
+                quantity: 3
+            },
+            {
+                name: 'mechanical_components',
+                quantity: 1
+            },
+            {
+                name: 'rubber_parts',
+                quantity: 1
+            }
+        ],
+        result: {
+            name: 'weapon_combatpistol',
+            quantity: 1
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Pistol .50',
+        description: 'Pistol greu cu putere mare de oprire.',
+        image: '/assets/items/WEAPON_PISTOL50.webp',
+        time: 25000,
+        craftCost: 6500,
+        category: 'weapon',
+        materials: [
+            {
+                name: 'steel_ingot',
+                quantity: 5
+            },
+            {
+                name: 'mechanical_components',
+                quantity: 2
+            }
+        ],
+        result: {
+            name: 'weapon_pistol50',
+            quantity: 1
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Navy Revolver',
+        description: 'Revolver puternic, precis si greu de controlat.',
+        image: '/assets/items/WEAPON_NAVYREVOLVER.webp',
+        time: 28000,
+        craftCost: 7800,
+        category: 'weapon',
+        materials: [
+            {
+                name: 'steel_ingot',
+                quantity: 5
+            },
+            {
+                name: 'mechanical_components',
+                quantity: 2
+            },
+            {
+                name: 'rubber_parts',
+                quantity: 1
+            }
+        ],
+        result: {
+            name: 'weapon_navyrevolver',
+            quantity: 1
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Machine Pistol (Tec-9)',
+        description: 'Pistol automat compact, eficient la distanta scurta.',
+        image: '/assets/items/WEAPON_MACHINEPISTOL.webp',
+        time: 32000,
+        craftCost: 9800,
+        category: 'weapon',
+        materials: [
+            {
+                name: 'steel_ingot',
+                quantity: 5
+            },
+            {
+                name: 'mechanical_components',
+                quantity: 3
+            },
+            {
+                name: 'rubber_parts',
+                quantity: 2
+            }
+        ],
+        result: {
+            name: 'weapon_machinepistol',
+            quantity: 1
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Double-Barrel Shotgun',
+        description: 'Shotgun cu doua tevi, puternic la distanta mica.',
+        image: '/assets/items/WEAPON_DBSHOTGUN.webp',
+        time: 30000,
+        craftCost: 8200,
+        category: 'weapon',
+        materials: [
+            {
+                name: 'steel_ingot',
+                quantity: 4
+            },
+            {
+                name: 'mechanical_components',
+                quantity: 1
+            },
+            {
+                name: 'scanduri',
+                quantity: 3
+            }
+        ],
+        result: {
+            name: 'weapon_dbshotgun',
+            quantity: 1
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Micro SMG',
+        description: 'SMG compact, rapid si usor de manevrat.',
+        image: '/assets/items/WEAPON_MICROSMG.webp',
+        time: 30000,
+        craftCost: 9000,
+        category: 'weapon',
+        materials: [
+            {
+                name: 'steel_ingot',
+                quantity: 4
+            },
+            {
+                name: 'mechanical_components',
+                quantity: 2
+            },
+            {
+                name: 'rubber_parts',
+                quantity: 1
+            }
+        ],
+        result: {
+            name: 'weapon_microsmg',
+            quantity: 1
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'SMG',
+        description: 'Arma automata de calibru mic.',
+        image: '/assets/items/WEAPON_SMG.webp',
+        time: 40000,
+        craftCost: 11500,
+        category: 'weapon',
+        materials: [
+            {
+                name: 'steel_ingot',
+                quantity: 5
+            },
+            {
+                name: 'mechanical_components',
+                quantity: 3
+            },
+            {
+                name: 'rubber_parts',
+                quantity: 2
+            }
+        ],
+        result: {
+            name: 'weapon_smg',
+            quantity: 1
+        }
+    },
+    {
+        tableType: 'general',
+        label: 'Assault Rifle',
+        description: 'Rifle de asalt pentru lupte la distanta medie.',
+        image: '/assets/items/WEAPON_ASSAULTRIFLE.webp',
+        time: 60000,
+        craftCost: 16000,
+        category: 'weapon',
+        materials: [
+            {
+                name: 'steel_ingot',
+                quantity: 7
+            },
+            {
+                name: 'mechanical_components',
+                quantity: 4
+            },
+            {
+                name: 'scanduri',
+                quantity: 2
+            }
+        ],
+        result: {
+            name: 'weapon_assaultrifle',
+            quantity: 1
+        }
+    }
+];
+const CRAFTING_REQUIRED_MATERIALS = new Set(craftingRecipesSeed.flatMap((recipe)=>recipe.materials.map((material)=>material.name)));
+function getSeedWeight(item) {
+    if (!CRAFTING_REQUIRED_MATERIALS.has(item.name)) {
+        return item.weight;
+    }
+    return Number((item.weight / 5).toFixed(4));
+}
 async function seedFoodAndDrinkItems() {
     console.log('[Seed] Seeding food & drink items...');
     for (const item of [
         ...foodAndDrinkItems,
-        ...tuningTickets
+        ...tuningTickets,
+        ...craftingMaterials
     ]){
         try {
-            await Item.findOrCreate({
+            const seededWeight = getSeedWeight(item);
+            const [seededItem, created] = await Item.findOrCreate({
                 where: {
                     name: item.name
                 },
                 defaults: {
                     name: item.name,
                     label: item.label,
-                    weight: item.weight,
+                    weight: seededWeight,
                     stackable: true,
-                    usable: item.type === 'food' || item.type === 'drink',
-                    maxStack: 10,
+                    usable: item.type === 'food' || item.type === 'drink' || FORCE_USABLE_ITEMS.has(item.name),
+                    maxStack: RAW_MATERIAL_ITEMS.has(item.name) ? 999 : 10,
                     description: item.description,
                     durability: 100,
                     shouldDecrease: false,
@@ -49235,11 +55018,23 @@ async function seedFoodAndDrinkItems() {
                     drinkReward: item.drinkReward
                 }
             });
+            const currentWeight = Number(seededItem.getDataValue('weight') || 0);
+            const currentUsable = Boolean(seededItem.getDataValue('usable'));
+            if (!created && CRAFTING_REQUIRED_MATERIALS.has(item.name) && currentWeight !== seededWeight) {
+                await seededItem.update({
+                    weight: seededWeight
+                });
+            }
+            if (!created && FORCE_USABLE_ITEMS.has(item.name) && !currentUsable) {
+                await seededItem.update({
+                    usable: true
+                });
+            }
         } catch (err) {
             console.error(`[Seed] Error seeding item ${item.name}:`, err);
         }
     }
-    console.log(`[Seed] Finished seeding ${foodAndDrinkItems.length + tuningTickets.length} food & drink items.`);
+    console.log(`[Seed] Finished seeding ${foodAndDrinkItems.length + tuningTickets.length + craftingMaterials.length} food, drink and material items.`);
 }
 async function seedAlphaNetItems() {
     const defaultAlphaItems = [
@@ -49290,6 +55085,81 @@ async function seedAlphaNetItems() {
         }
     }
     console.log(`[Seed] Finished seeding ${defaultAlphaItems.length} AlphaNet items.`);
+}
+async function seedCraftingRecipes() {
+    console.log('[Seed] Seeding crafting recipes...');
+    for (const recipe of craftingRecipesSeed){
+        try {
+            const isWeapon = recipe.category === 'weapon';
+            const [seededItem, created] = await Item.findOrCreate({
+                where: {
+                    name: recipe.result.name
+                },
+                defaults: {
+                    name: recipe.result.name,
+                    label: recipe.label,
+                    weight: isWeapon ? 2.0 : 0.05,
+                    stackable: !isWeapon,
+                    usable: true,
+                    maxStack: isWeapon ? 1 : 999,
+                    description: recipe.description,
+                    durability: 100,
+                    shouldDecrease: false,
+                    durabilityDecrease: 0,
+                    type: 'item',
+                    foodReward: 0,
+                    drinkReward: 0,
+                    price: recipe.craftCost
+                }
+            });
+            const currentUsable = Boolean(seededItem.getDataValue('usable'));
+            if (!created && !currentUsable) {
+                await seededItem.update({
+                    usable: true
+                });
+            }
+        } catch (err) {
+            console.error(`[Seed] Error seeding crafting result item ${recipe.result.name}:`, err);
+        }
+    }
+    for (const recipe of craftingRecipesSeed){
+        try {
+            const materials = recipe.materials.map((material)=>{
+                const meta = materialMeta[material.name];
+                return {
+                    name: material.name,
+                    label: meta?.label || material.name,
+                    quantity: material.quantity,
+                    image: meta?.image || `/assets/items/${material.name}.webp`
+                };
+            });
+            const payload = {
+                tableType: recipe.tableType,
+                label: recipe.label,
+                description: recipe.description,
+                image: recipe.image,
+                time: recipe.time,
+                craftCost: recipe.craftCost,
+                category: recipe.category,
+                materials,
+                result: recipe.result
+            };
+            const existing = await CraftingRecipe.findOne({
+                where: {
+                    tableType: recipe.tableType,
+                    label: recipe.label
+                }
+            });
+            if (existing) {
+                await existing.update(payload);
+            } else {
+                await CraftingRecipe.create(payload);
+            }
+        } catch (err) {
+            console.error(`[Seed] Error seeding crafting recipe ${recipe.label}:`, err);
+        }
+    }
+    console.log(`[Seed] Finished seeding ${craftingRecipesSeed.length} crafting recipes.`);
 }
 async function seedClothingItems() {
     console.log('[Seed] Seeding clothing items...');
@@ -49342,6 +55212,7 @@ var seedItems = /*#__PURE__*/Object.freeze({
 	__proto__: null,
 	seedFoodAndDrinkItems: seedFoodAndDrinkItems,
 	seedAlphaNetItems: seedAlphaNetItems,
+	seedCraftingRecipes: seedCraftingRecipes,
 	seedClothingItems: seedClothingItems
 });
 
@@ -49549,6 +55420,22 @@ mp.events.add('CraftingTable:Start', async (player, recipeId)=>{
     }
     const pData = await Core.GetPlayerData(player);
     if (!pData) return;
+    const craftCostRaw = typeof recipe.get === 'function' ? recipe.get('craftCost') : recipe.craftCost;
+    const craftCost = Math.max(0, Number(craftCostRaw || 0));
+    const cash = Number(pData.money?.cash || 0);
+    const bank = Number(pData.money?.bank || 0);
+    let deductedCash = 0;
+    let deductedBank = 0;
+    if (craftCost > 0 && cash + bank < craftCost) {
+        player.call('Notifications:Show', [
+            'error',
+            'Crafting',
+            `Nu ai suficienti bani pentru crafting (cost: $${craftCost}).`,
+            5000
+        ]);
+        player.call('CraftingTable:Cancel');
+        return;
+    }
     // Check materials
     for (const mat of recipe.materials){
         if (!InventoryManager.hasItem(player, mat.name, mat.quantity)) {
@@ -49561,6 +55448,20 @@ mp.events.add('CraftingTable:Start', async (player, recipeId)=>{
             player.call('CraftingTable:Cancel'); // tell UI to cancel progress
             return;
         }
+    }
+    if (craftCost > 0) {
+        if (cash >= craftCost) {
+            pData.money.cash = cash - craftCost;
+            deductedCash = craftCost;
+        } else {
+            const neededFromBank = craftCost - cash;
+            pData.money.cash = 0;
+            pData.money.bank = bank - neededFromBank;
+            deductedCash = cash;
+            deductedBank = neededFromBank;
+        }
+        // Keep runtime player state in sync immediately after payment.
+        await Core.SavePlayer(player, pData);
     }
     // Remove materials & save to DB immediately
     for (const mat of recipe.materials){
@@ -49580,7 +55481,7 @@ mp.events.add('CraftingTable:Start', async (player, recipeId)=>{
             player.call('Notifications:Show', [
                 'success',
                 'Crafting',
-                `Ai construit: ${recipe.label}`,
+                `Ai construit: ${recipe.label}${craftCost > 0 ? ` (cost: $${craftCost})` : ''}`,
                 5000
             ]);
         } else {
@@ -49588,12 +55489,16 @@ mp.events.add('CraftingTable:Start', async (player, recipeId)=>{
             for (const mat of recipe.materials){
                 await InventoryManager.addItem(player, mat.name, mat.quantity, {});
             }
+            if (deductedCash > 0) pData.money.cash = Number(pData.money.cash || 0) + deductedCash;
+            if (deductedBank > 0) pData.money.bank = Number(pData.money.bank || 0) + deductedBank;
+            // Reflect refund in live player state before DB flush.
+            await Core.SavePlayer(player, pData);
             await Core.SavePlayerToDatabase(player);
             player.call('CraftingTable:Cancel');
             player.call('Notifications:Show', [
                 'error',
                 'Crafting',
-                'Nu ai destul loc in inventar! Materialele au fost returnate.',
+                'Nu ai destul loc in inventar! Materialele si costul au fost returnate.',
                 5000
             ]);
         }

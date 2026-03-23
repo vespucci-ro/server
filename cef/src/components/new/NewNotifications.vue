@@ -47,9 +47,85 @@ import { ref, onMounted } from 'vue';
 const activeNotifications = ref([]);
 let notifIdCounter = 0;
 
+const normalizeNotificationType = (rawType) => {
+  const normalized = String(rawType || '').trim().toLowerCase();
+
+  const infoAliases = ['info', 'information', 'informaton', 'informative', 'infomation'];
+  const successAliases = ['success', 'succes', 'ok', 'done'];
+  const warningAliases = ['warning', 'warn', 'attention', 'avertizare'];
+  const errorAliases = ['error', 'err', 'fail', 'failed'];
+
+  if (successAliases.includes(normalized)) return 'success';
+  if (warningAliases.includes(normalized)) return 'warning';
+  if (errorAliases.includes(normalized)) return 'error';
+  if (infoAliases.includes(normalized)) return 'info';
+
+  return 'info';
+};
+
+const getNotificationIcon = (type) => {
+  switch (type) {
+    case 'success':
+      return 'fa-solid fa-check';
+    case 'error':
+      return 'fa-solid fa-xmark';
+    case 'warning':
+      return 'fa-solid fa-exclamation';
+    default:
+      return 'fa-solid fa-info';
+  }
+};
+
+const buildLegacyNotification = (rawType, args) => {
+  const type = normalizeNotificationType(rawType);
+
+  // Supported legacy shapes:
+  // 1) (type, title, text, duration)
+  // 2) (type, text, duration)
+  // 3) (type, duration)
+  let title = 'Notificare';
+  let text = '';
+  let dur = 4000;
+
+  if (typeof args[0] === 'number') {
+    // (type, duration)
+    dur = args[0];
+  } else if (typeof args[0] === 'string' && typeof args[1] === 'number') {
+    // (type, text, duration)
+    text = args[0];
+    dur = args[1];
+    title = type.charAt(0).toUpperCase() + type.slice(1);
+  } else {
+    // (type, title, text, duration)
+    title = args[0] || 'Notificare';
+    text = args[1] || '';
+    dur = typeof args[2] === 'number' ? args[2] : 4000;
+  }
+
+  return {
+    config: {
+      theme: type,
+      title,
+      text,
+      layout: 'standard',
+      icon: getNotificationIcon(type)
+    },
+    duration: dur
+  };
+};
+
 const addNotificationInternal = (config, duration = 4000) => {
   const id = notifIdCounter++;
-  const notif = { id, duration, ...config };
+  const safeConfig = { ...(config || {}) };
+  const normalizedTheme = normalizeNotificationType(safeConfig.theme || safeConfig.type);
+
+  const notif = {
+    id,
+    duration,
+    ...safeConfig,
+    theme: normalizedTheme,
+    icon: safeConfig.icon || getNotificationIcon(normalizedTheme)
+  };
 
   activeNotifications.value.push(notif);
   let s = new Audio('/notifsound.mp3')
@@ -72,20 +148,8 @@ onMounted(() => {
   window.addNotification = (config, ...args) => {
     // If it's a simple legacy call (type, title, text, duration)
     if (typeof config === 'string') {
-      const type = config;
-      const title = args[0] || 'Notification';
-      const text = args[1] || '';
-      const dur = args[2] || 4000;
-
-      addNotificationInternal({
-        theme: type,
-        title: title,
-        text: text,
-        layout: 'standard',
-        icon: type === 'success' ? 'fa-solid fa-check' :
-          type === 'error' ? 'fa-solid fa-xmark' :
-            type === 'warning' ? 'fa-solid fa-exclamation' : 'fa-solid fa-info'
-      }, dur);
+      const legacy = buildLegacyNotification(config, args);
+      addNotificationInternal(legacy.config, legacy.duration);
       return;
     }
 
@@ -148,7 +212,7 @@ onMounted(() => {
 .notif-card {
   display: flex;
   align-items: center;
-  background: linear-gradient(90deg, var(--theme-gradient-start) 0%, #161616d2 18%, #161616d2 100%);
+  background: linear-gradient(90deg, var(--theme-gradient-start) 0%, #161616 18%, #161616 100%);
   border: 1px solid #2a2a2a;
   border-radius: 10px;
   padding: 10px 14px;

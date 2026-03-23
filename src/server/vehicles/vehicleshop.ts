@@ -44,6 +44,7 @@ export class VehicleShopManager {
         mp.events.addProc('VehicleShop:GetShops', () => this.getShops());
         mp.events.addProc('VehicleShop:GetPlayerMoney', (player: PlayerMp) => this.getPlayerMoney(player));
         mp.events.addProc('VehicleShop:GetPlayerAdminLevel', (player: PlayerMp) => this.getPlayerAdminLevel(player));
+        mp.events.addProc('VehicleShop:ValidateShopOpen', (_player: PlayerMp, shopId: number) => this.validateShopOpen(shopId));
         mp.events.add('VehicleShop:StartTestDrive', (player: PlayerMp, shopId: number, model: string) => this.startTestDrive(player, shopId, model));
         mp.events.add('VehicleShop:EndTestDrive', (player: PlayerMp) => this.endTestDrive(player));
         mp.events.add('playerQuit', (player: PlayerMp) => this.cleanupTestDrive(player));
@@ -93,6 +94,25 @@ export class VehicleShopManager {
             return 0;
         }
         return playerData.admin || 0;
+    }
+
+    private validateShopOpen(shopId: number): string {
+        const shop = this.shops.find((entry) => entry.id === Number(shopId));
+        if (!shop) {
+            return JSON.stringify({ valid: false, message: 'Showroom invalid: shop not found.' });
+        }
+
+        const preview = shop.vehicle_position as any;
+        const hasValidPreview = preview
+            && Number.isFinite(Number(preview.x))
+            && Number.isFinite(Number(preview.y))
+            && Number.isFinite(Number(preview.z));
+
+        if (!hasValidPreview) {
+            return JSON.stringify({ valid: false, message: 'Acest showroom nu are pozitia de preview setata.' });
+        }
+
+        return JSON.stringify({ valid: true });
     }
 
 
@@ -214,6 +234,12 @@ mp.events.add('VehicleShop:BuyVehicle', async (player: any, vehicle: string, pay
         let v = JSON.parse(vehicle) as any;
         v.type = normalizeVehicleType(v.type);
 
+        const safeShopName = String(shopName || '').trim();
+        if (!safeShopName.length) {
+            player.call('Notifications:Show', ['error', 'Eroare', 'Shop invalid: lipseste identificatorul showroom-ului.']);
+            return;
+        }
+
         // Check garage slot limit
         const ownedCount = await OwnedVehicle.count({ where: { ownerRgscId: player.rgscId } });
         const maxSlots = getMaxGarageSlots(pData);
@@ -236,7 +262,7 @@ mp.events.add('VehicleShop:BuyVehicle', async (player: any, vehicle: string, pay
         }
 
         // --- MANAGE STOCK ---
-        const shop = await VehicleShop.findOne({ where: { name: shopName } });
+        const shop = await VehicleShop.findOne({ where: { name: safeShopName } });
         let vehicles: any[] = [];
         let vIndex = -1;
         let currentStock = 20;
@@ -251,6 +277,7 @@ mp.events.add('VehicleShop:BuyVehicle', async (player: any, vehicle: string, pay
                 return;
             }
         } else {
+            player.call('Notifications:Show', ['error', 'Eroare', 'Showroom invalid: shop-ul nu a fost gasit.']);
             return;
         }
 
@@ -308,7 +335,7 @@ mp.events.add('VehicleShop:BuyVehicle', async (player: any, vehicle: string, pay
         player.call('Notifications:Show', ['success', 'Success', `Ai cumparat un ${v.name} pentru $${Core.FormatMoney(v.price)}!`]);
 
         // Log to Discord
-        DiscordLogger.logVehiclePurchase(pData.name, pData.id, v.name || v.model, v.price, shopName || "Unknown Shop");
+        DiscordLogger.logVehiclePurchase(pData.name, pData.id, v.name || v.model, v.price, safeShopName || "Unknown Shop");
 
         // Update money display in shop UI
         player.call('VehicleCatalog:SetMoney', [pData.money.cash, pData.money.bank]);

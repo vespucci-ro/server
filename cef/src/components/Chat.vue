@@ -8,8 +8,7 @@
 					<div class="w-full px-1 py block break-words rounded-r-md">
 						<span v-if="message.vipTag"
 							class="inline-block align-middle text-white !font-montserrat text-[10px] px-1.5 py-[1px] mr-1 uppercase tracking-wide select-none font-bold relative overflow-hidden"
-							:class="message.vipColor"
-							:style="getTagStyle(message.vipColor)">
+							:class="message.vipColor" :style="getTagStyle(message.vipColor)">
 							<span class="absolute inset-0 opacity-20" style="
 									background-image: repeating-linear-gradient(
 										45deg,
@@ -297,51 +296,52 @@ function handleInputKeydown(e) {
 	}
 }
 
+const handleChatOpen = async () => {
+	chatVisible.value = true;
+	inputVisible.value = true;
+	inputText.value = '';
+	typedMessage.value = '';
+	historyIndex.value = -1;
+	resetFadeTimer();
+	await nextTick();
+	chatInput.value?.focus();
+	scrollToBottom();
+};
+
+const handleChatAddMessage = (text, type = 'normal') => {
+	AddChatMessage(type, text);
+};
+
+const handleChatAddMessageWithMeta = (text, type = 'normal', adminLevel = 0, factionName = '', vipType = '') => {
+	AddChatMessage(type, text, adminLevel, factionName, vipType);
+};
+
+const handleChatClear = () => {
+	messages.value = [];
+};
+
+const handleChatToggle = (visible) => {
+	chatVisible.value = visible;
+};
+
 // --- NUI Events ---
-if (window.mp) {
-	mp.events.add('Chat:Open', async () => {
-		chatVisible.value = true;
-		inputVisible.value = true;
-		inputText.value = '';
-		typedMessage.value = '';
-		historyIndex.value = -1;
-		resetFadeTimer();
-		await nextTick();
-		chatInput.value?.focus();
-		scrollToBottom();
-	});
-
-	mp.events.add('Chat:AddMessage', (text, type = 'normal') => {
-		AddChatMessage(type, text);
-	});
-
-	mp.events.add('Chat:AddMessageWithMeta', (text, type = 'normal', adminLevel = 0, factionName = '', vipType = '') => {
-		AddChatMessage(type, text, adminLevel, factionName, vipType);
-	});
-
-	mp.events.add('Chat:Clear', () => {
-		messages.value = [];
-	});
-
-	mp.events.add('Chat:Toggle', (visible) => {
-		chatVisible.value = visible;
-	});
-}
-
 function handleKeydown(e) {
 	if (e.key === 'Enter') {
 		if (!inputVisible.value) {
 		} else {
 			const text = inputText.value.trim();
 			if (text !== '') {
+				const isCommand = text.startsWith('/');
 				const now = Date.now();
-				if (now - lastMessageTime.value < SPAM_COOLDOWN_MS) {
+				if (!isCommand && now - lastMessageTime.value < SPAM_COOLDOWN_MS) {
 					AddChatMessage('error', 'Asteapta putin înainte de a trimite un alt mesaj.');
 				} else {
 					messageHistory.value.unshift(text);
 					if (messageHistory.value.length > 50) messageHistory.value.pop();
 					if (window.mp) mp.events.call('Chat:SendMessage', text);
-					lastMessageTime.value = now;
+					if (!isCommand) {
+						lastMessageTime.value = now;
+					}
 				}
 			}
 			closeInput();
@@ -368,10 +368,24 @@ function closeInput() {
 
 onMounted(() => {
 	document.addEventListener('keydown', handleKeydown);
+	if (window.mp) {
+		mp.events.add('Chat:Open', handleChatOpen);
+		mp.events.add('Chat:AddMessage', handleChatAddMessage);
+		mp.events.add('Chat:AddMessageWithMeta', handleChatAddMessageWithMeta);
+		mp.events.add('Chat:Clear', handleChatClear);
+		mp.events.add('Chat:Toggle', handleChatToggle);
+	}
 });
 
 onBeforeUnmount(() => {
 	document.removeEventListener('keydown', handleKeydown);
+	if (window.mp) {
+		mp.events.remove('Chat:Open', handleChatOpen);
+		mp.events.remove('Chat:AddMessage', handleChatAddMessage);
+		mp.events.remove('Chat:AddMessageWithMeta', handleChatAddMessageWithMeta);
+		mp.events.remove('Chat:Clear', handleChatClear);
+		mp.events.remove('Chat:Toggle', handleChatToggle);
+	}
 	if (fadeTimer) clearTimeout(fadeTimer);
 });
 </script>

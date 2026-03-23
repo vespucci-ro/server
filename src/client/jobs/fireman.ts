@@ -7,9 +7,33 @@ interface ActiveFire {
     maxHp: number;
 }
 let activeFires: ActiveFire[] = [];
+let currentFireBlip: BlipMp | null = null;
+let hydrantUnlocked = false;
+const FIRETRUK_HASH = mp.game.joaat('firetruk');
 
 mp.events.add('fireman:requestFire', (fire: string) => {
-    let fireData = JSON.parse(fire)
+    let fireData: { x: number; y: number; z: number };
+
+    try {
+        fireData = JSON.parse(fire);
+    } catch (error) {
+        console.error('[Fireman] Invalid fire payload:', error);
+        return;
+    }
+
+    // Keep only one active incident to avoid stale leftovers.
+    activeFires.forEach(existingFire => {
+        if (existingFire?.handle) {
+            mp.game.fire.removeScriptFire(existingFire.handle);
+        }
+    });
+    activeFires = [];
+
+    if (currentFireBlip && mp.blips.exists(currentFireBlip)) {
+        currentFireBlip.destroy();
+        currentFireBlip = null;
+    }
+
     // Create fire and store handle
     const handle = mp.game.fire.startScriptFire(fireData.x, fireData.y, fireData.z - 1, 24, false);
 
@@ -20,16 +44,27 @@ mp.events.add('fireman:requestFire', (fire: string) => {
         maxHp: 1000
     });
 
-    //set waypoint
-    mp.game.ui.setNewWaypoint(fireData.x, fireData.y);
-
     // Get Street Name & Notify
     const street = mp.game.pathfind.getStreetNameAtCoord(fireData.x, fireData.y, fireData.z);
     const streetName = mp.game.ui.getStreetNameFromHashKey(street.streetName);
 
+    const firePos = new mp.Vector3(fireData.x, fireData.y, fireData.z);
+    currentFireBlip = mp.blips.new(436, firePos, {
+        name: 'Incendiu activ',
+        color: 1,
+        shortRange: false,
+        scale: 0.9
+    });
+
+    if (currentFireBlip) {
+        currentFireBlip.setRoute(true);
+    }
+
+    mp.game.ui.setNewWaypoint(fireData.x, fireData.y);
+
     // Use NUI to trigger notification
     NUI.call('fireman:notification', JSON.stringify({ street: streetName }));
-})
+});
 
 const FIRE_EXTINGUISHER_HASH = mp.game.joaat("WEAPON_FIREEXTINGUISHER");
 
@@ -47,11 +82,15 @@ mp.events.add('render', () => {
     const player = mp.players.local;
     if (!player) return;
 
+    const currentVehicle = player.vehicle;
+    const isDrivingFiretruck = Boolean(currentVehicle && currentVehicle.model === FIRETRUK_HASH && currentVehicle.getPedInSeat(-1) === player.handle);
+    if (isDrivingFiretruck) {
+        // Always block mouse attack/aim controls while driving firetruck.
+        mp.game.controls.disableControlAction(0, 24, true); // Left click
+        mp.game.controls.disableControlAction(0, 25, true); // Right click
+    }
+
     const playerPos = player.position;
-    const now = Date.now();
-
-
-
     // Iterate backwards to allow removal
     for (let i = activeFires.length - 1; i >= 0; i--) {
         const fire = activeFires[i];
@@ -68,49 +107,20 @@ mp.events.add('render', () => {
         }
 
         if (dist < 15.0) {
-            const vehicle = player.vehicle;
-            const isInFiretruck = vehicle && mp.game.joaat('firetruk') === vehicle.model && vehicle.getPedInSeat(-1) === player.handle;
+            const isInFiretruck = isDrivingFiretruck;
 
-            // Firetruck driver can extinguish fires
             if (isInFiretruck) {
-                const isLeftClickHeld = mp.game.controls.isControlPressed(0, 24); // Left click
-
-                if (isLeftClickHeld && dist < 20.0) {
-                    const camDir = getGameplayCamDir();
-                    const toFire = new mp.Vector3(fire.pos.x - playerPos.x, fire.pos.y - playerPos.y, fire.pos.z - playerPos.z);
-                    const distToFire = Math.sqrt(toFire.x * toFire.x + toFire.y * toFire.y + toFire.z * toFire.z);
-
-                    if (distToFire > 0.1) {
-                        const toFireNorm = new mp.Vector3(toFire.x / distToFire, toFire.y / distToFire, toFire.z / distToFire);
-                        const dot = camDir.x * toFireNorm.x + camDir.y * toFireNorm.y + camDir.z * toFireNorm.z;
-
-                        if (dot > 0.85) {
-                            fire.hp -= 5; // Faster from firetruck
-
-                            if (fire.hp <= 0) {
-                                mp.game.fire.removeScriptFire(fire.handle);
-                                activeFires.splice(i, 1);
-
-                                const reward = Math.floor(300 + Math.random() * 700);
-                                mp.events.callRemote('fireman:fireExtinguished', reward);
-
-                                NUI.call('fireman:notification', JSON.stringify({
-                                    street: "Incendiu Stins!",
-                                    reward: reward
-                                }));
-
-                                if (activeFires.length === 0) {
-                                    // Server will spawn next fire automatically via fireman:fireExtinguished handler
-                                }
-                            }
-                        }
-                    }
-                }
+                // Prevent vehicle hose usage while driving the firetruck.
+                mp.game.controls.disableControlAction(0, 24, true); // Left click
+                mp.game.controls.disableControlAction(0, 25, true); // Right click
                 continue; // Skip on-foot logic for firetruck drivers
             }
 
             // Prevent auto-equip if in other vehicles
             if (player.vehicle) continue;
+
+            // Only allow hydrant use after the player gets out of a firetruck.
+            if (!hydrantUnlocked) continue;
 
             // Weapon & Infinite Ammo
             if (player.weapon !== FIRE_EXTINGUISHER_HASH) {
@@ -138,6 +148,11 @@ mp.events.add('render', () => {
                         if (fire.hp <= 0) {
                             mp.game.fire.removeScriptFire(fire.handle);
                             activeFires.splice(i, 1);
+
+                            if (currentFireBlip && mp.blips.exists(currentFireBlip)) {
+                                currentFireBlip.destroy();
+                                currentFireBlip = null;
+                            }
 
                             // Calculate random reward between 50-450
                             const reward = Math.floor(300 + Math.random() * 700);
@@ -168,6 +183,7 @@ mp.events.add('job:stopped', () => {
 
     // Remove fire extinguisher
     mp.game.weapon.removeFromPed(player.handle, FIRE_EXTINGUISHER_HASH);
+    hydrantUnlocked = false;
 
     // Clear all active fires
     activeFires.forEach(fire => {
@@ -177,5 +193,18 @@ mp.events.add('job:stopped', () => {
     });
     activeFires = [];
 
+    if (currentFireBlip && mp.blips.exists(currentFireBlip)) {
+        currentFireBlip.destroy();
+        currentFireBlip = null;
+    }
+
     console.log('[Fireman] Job stopped, cleaned up fires and removed extinguisher');
+});
+
+mp.events.add('playerLeaveVehicle', (vehicle: VehicleMp) => {
+    if (!vehicle || !mp.vehicles.exists(vehicle)) return;
+    if (vehicle.model !== FIRETRUK_HASH) return;
+
+    // Unlock hydrant only when exiting the actual firetruck.
+    hydrantUnlocked = true;
 });

@@ -23,44 +23,41 @@ async function syncHudVariables(player: PlayerMp): Promise<void> {
     }
 }
 
-// Update HUD variables for all players (only syncs over network when changed)
-// OPTIMIZATION: Stagger updates to prevent CPU spikes and reduce redundant global calls
-setInterval(() => {
+// Update HUD in round-robin mode to avoid creating many timeout callbacks every cycle.
+let hudCursor = 0;
+setInterval(async () => {
     const players = mp.players.toArray();
-    if (players.length === 0) return;
-
     const onlineCount = players.length;
-    const delayInterval = 2000 / onlineCount;
+    if (onlineCount === 0) {
+        hudCursor = 0;
+        return;
+    }
 
-    players.forEach((player, index) => {
-        setTimeout(async () => {
-            try {
-                if (!player || !mp.players.exists(player)) return;
+    if (hudCursor >= onlineCount) {
+        hudCursor = 0;
+    }
 
-                const playerData = await Core.GetPlayerData(player);
-                if (!playerData) return;
+    const player = players[hudCursor++];
+    if (!player || !mp.players.exists(player)) return;
 
-                const hunger = playerData.hunger ?? 100;
-                const thirst = playerData.thirst ?? 100;
-                const bank = playerData.money?.bank || 0;
-                const cash = playerData.money?.cash || 0;
+    try {
+        const playerData = await Core.GetPlayerData(player);
+        if (!playerData) return;
 
-                // Sync variables only if they actually changed (RAGE:MP handles this, but we double check to be safe)
-                if (player.getVariable('hunger') !== hunger) player.setVariable('hunger', Math.round(hunger));
-                if (player.getVariable('thirst') !== thirst) player.setVariable('thirst', Math.round(thirst));
-                if (player.getVariable('bank') !== bank) player.setVariable('bank', bank);
-                if (player.getVariable('cash') !== cash) player.setVariable('cash', cash);
-                
-                // Only update online players if it actually changed
-                if (player.getVariable('onlinePlayers') !== onlineCount) {
-                    player.setVariable('onlinePlayers', onlineCount);
-                }
-            } catch {
-                // Silent fail
-            }
-        }, index * delayInterval);
-    });
-}, 2000);
+        const hunger = playerData.hunger ?? 100;
+        const thirst = playerData.thirst ?? 100;
+        const bank = playerData.money?.bank || 0;
+        const cash = playerData.money?.cash || 0;
+
+        if (player.getVariable('hunger') !== hunger) player.setVariable('hunger', Math.round(hunger));
+        if (player.getVariable('thirst') !== thirst) player.setVariable('thirst', Math.round(thirst));
+        if (player.getVariable('bank') !== bank) player.setVariable('bank', bank);
+        if (player.getVariable('cash') !== cash) player.setVariable('cash', cash);
+        if (player.getVariable('onlinePlayers') !== onlineCount) player.setVariable('onlinePlayers', onlineCount);
+    } catch {
+        // Silent fail
+    }
+}, 100);
 
 mp.events.add('playerJoin', (player: PlayerMp) => {
     setTimeout(() => {

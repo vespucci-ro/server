@@ -547,8 +547,29 @@ mp.events.addProc('phone:fotogram:updateProfile', async (player: PlayerMp, paylo
 	const payload = JSON.parse(payloadJson || '{}');
 	const profile = account.profile;
 	const avatar = payload.avatar;
+	const requestedDisplayName = typeof payload.displayName === 'string'
+		? payload.displayName.trim()
+		: profile.displayName;
 	const bio = typeof payload.bio === 'string' ? payload.bio : profile.bio;
 	const muteDms = typeof payload.muteDms === 'boolean' ? payload.muteDms : profile.muteDms;
+	const requestedUsername = typeof payload.username === 'string'
+		? normalizeUsername(String(payload.username).replace(/^@+/, ''))
+		: profile.username;
+
+	if (!isValidDisplayName(requestedDisplayName)) {
+		return JSON.stringify({ success: false, message: 'Nickname must be 2-24 characters' });
+	}
+
+	if (!isValidUsername(requestedUsername)) {
+		return JSON.stringify({ success: false, message: 'Username must be 3-16 characters (a-z, 0-9, . or _)' });
+	}
+
+	if (requestedUsername !== profile.username) {
+		const taken = await FotoProfile.findOne({ where: { username: requestedUsername, ownerId: { [Op.ne]: ownerId } } });
+		if (taken) {
+			return JSON.stringify({ success: false, message: 'Username already taken' });
+		}
+	}
 
 	if (avatar && avatar.mediaId && avatar.mediaUrl) {
 		if (avatar.mediaUrl.startsWith('/phonephotos/')) {
@@ -556,6 +577,8 @@ mp.events.addProc('phone:fotogram:updateProfile', async (player: PlayerMp, paylo
 			profile.avatarUrl = avatar.mediaUrl;
 		}
 	}
+	profile.displayName = requestedDisplayName;
+	profile.username = requestedUsername;
 	profile.bio = bio;
 	profile.muteDms = muteDms;
 	await profile.save();

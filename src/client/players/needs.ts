@@ -54,19 +54,27 @@ mp.events.add('render', () => {
 
     // If HP is low (but alive)
     if (rawHealth <= 30 && rawHealth > 0) {
+        const local = mp.players.local;
+        const isInAnyVehicle = Boolean(mp.game.ped.isInAnyVehicle(local.handle, false));
+        const isEnteringVehicle = Boolean(mp.game.ped.isGettingIntoAVehicle(local.handle));
+        const vehicleBlockedState = isInAnyVehicle || isEnteringVehicle || !!local.vehicle;
+
         // A. Disable Sprint & Jump
         mp.game.controls.disableControlAction(0, 21, true); // Sprint
         mp.game.controls.disableControlAction(0, 22, true); // Jump
 
         // B. Ragdoll if Jump (Space) is pressed
-        if (mp.game.controls.isDisabledControlJustPressed(0, 22)) {
-            mp.players.local.setToRagdoll(3000, 3000, 0, true, true, false);
+        if (!vehicleBlockedState && mp.game.controls.isDisabledControlJustPressed(0, 22)) {
+            local.setToRagdoll(3000, 3000, 0, true, true, false);
         }
 
         // C. Apply Injured Walk Style
-        if (!isInjuredWalkActive && clipsetLoaded) {
-            mp.players.local.setMovementClipset(injuredClipset, 0.5);
+        if (!vehicleBlockedState && !isInjuredWalkActive && clipsetLoaded) {
+            local.setMovementClipset(injuredClipset, 0.5);
             isInjuredWalkActive = true;
+        } else if (vehicleBlockedState && isInjuredWalkActive) {
+            local.resetMovementClipset(0.5);
+            isInjuredWalkActive = false;
         }
     }
     // If HP is fine, reset walk style

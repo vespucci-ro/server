@@ -1,8 +1,37 @@
 import { InventoryManager } from "./manager";
 import { Core } from "@/core";
+import { isMemberOfFaction } from "@/factions";
+
+const POLITIA_ROMANA_ALIASES = ['POLITIA ROMANA', 'Politia Romana', 'Politia Română'];
+const InventoryOpenCache = new Map<number, { key: string, value: string, expiresAt: number }>();
+
+const isPlayerInPolitiaRomana = async (player: PlayerMp): Promise<boolean> => {
+    const playerData = await Core.GetPlayerData(player);
+    const playerId = Number(playerData?.id ?? player.getVariable('dbid') ?? 0);
+
+    if (!Number.isInteger(playerId) || playerId <= 0) {
+        return false;
+    }
+
+    for (const factionName of POLITIA_ROMANA_ALIASES) {
+        const result = await isMemberOfFaction(factionName, playerId);
+        if (result?.isMember) {
+            return true;
+        }
+    }
+
+    return false;
+};
 
 mp.events.addProc('Inventory:GetInventory', async (player: PlayerMp, containerType?: string, containerId?: string) => {
     try {
+        const cacheKey = `${String(containerType || '')}:${String(containerId || '')}`;
+        const now = Date.now();
+        const cached = InventoryOpenCache.get(player.id);
+        if (cached && cached.key === cacheKey && cached.expiresAt > now) {
+            return cached.value;
+        }
+
         console.log(`[SERVER INVENTORY] GetInventory called for ${player.name} (type: ${containerType}, id: ${containerId})`);
 
         const inventory = await InventoryManager.loadPlayerInventory(player);
@@ -61,19 +90,38 @@ mp.events.addProc('Inventory:GetInventory', async (player: PlayerMp, containerTy
             }
         }
 
-        return JSON.stringify({
+        const payload = JSON.stringify({
             player: enrichedInventory,
             secondary: secondaryInventory
         });
+
+        // Tiny TTL absorbs open/close spam without keeping stale state for long.
+        InventoryOpenCache.set(player.id, {
+            key: cacheKey,
+            value: payload,
+            expiresAt: now + 350
+        });
+
+        return payload;
     } catch (e: any) {
         console.error(`[SERVER INVENTORY] Error in GetInventory:`, e);
         return JSON.stringify({ error: e.message || String(e) });
     }
 });
 
+mp.events.addProc('inventory:isPoliceOfficer', async (player: PlayerMp) => {
+    try {
+        const isPolice = await isPlayerInPolitiaRomana(player);
+        return JSON.stringify({ isPolice });
+    } catch (e) {
+        console.error('[SERVER INVENTORY] inventory:isPoliceOfficer failed:', e);
+        return JSON.stringify({ isPolice: false });
+    }
+});
+
 mp.events.add('Inventory:UseItem', async (player: PlayerMp, itemId: string) => {
     const item = await InventoryManager.getItem(player, itemId);
-    if (!item || !item.usable) return;
+    if (!item) return;
 
     // Call registered use callback
     const used = await InventoryManager.useItem(player, item);
@@ -218,6 +266,12 @@ mp.events.add('Inventory:DropItem', async (player: PlayerMp, itemId: string, qua
         return;
     }
 
+    const NON_DROPPABLE_ID_ITEMS = new Set(['id_card', 'id_card_driver_license', 'id_card_medics', 'id_card_police']);
+    if (NON_DROPPABLE_ID_ITEMS.has(String(item.name))) {
+        player.outputChatBox('!{red}Acest act nu poate fi aruncat.');
+        return;
+    }
+
     console.log(`[SERVER] Inventory:DropItem - Found item: ${item.name}, current quantity: ${item.quantity}`);
 
     // If equipped, unequip first to save ammo and remove from hands
@@ -292,6 +346,10 @@ mp.events.add('Inventory:GiveItem', async (player: PlayerMp, itemId: string, qua
         if (await InventoryManager.addItem(targetPlayer, item.name, actualQuantity, item.metadata)) {
             player.outputChatBox(`You gave ${actualQuantity}x ${item.label} to ${targetPlayer.name}`);
             targetPlayer.outputChatBox(`You received ${actualQuantity}x ${item.label} from ${player.name}`);
+
+            // Play animations for both players
+            mp.events.call('server:playSyncedAnimation', player, player.id, 'mp_common', 'givetake1_a', 4.0, 4.0, 2000, 49, 0, false, false, false);
+            mp.events.call('server:playSyncedAnimation', targetPlayer, targetPlayer.id, 'mp_common', 'givetake1_b', 4.0, 4.0, 2000, 49, 0, false, false, false);
         } else {
             await InventoryManager.addItem(player, item.name, actualQuantity, item.metadata);
             player.outputChatBox('Target player inventory is full');
@@ -347,6 +405,71 @@ mp.events.add('Inventory:Rearrange', async (player: PlayerMp, containerType: str
 
 // Map to store player's current open chest permissions
 const PlayerChestSessions = new Map<number, { id: string, type: string, allowPut: boolean, allowTake: boolean, allowRearrange: boolean }>();
+
+const buildSecondarySnapshot = async (
+    player: PlayerMp,
+    type: string,
+    id: string,
+    session?: { id: string, type: string, allowPut: boolean, allowTake: boolean, allowRearrange: boolean }
+) => {
+    const container = await InventoryManager.getContainer(player, type, id);
+    if (!container) return null;
+
+    const enrichedSecondary = await InventoryManager.enrichInventoryForClient({ items: container.items });
+    const currentWeight = await InventoryManager.calculateTotalWeight(container.items || []);
+
+    const permissions = {
+        allowPut: session ? session.allowPut : true,
+        allowTake: session ? session.allowTake : true,
+        allowRearrange: session ? session.allowRearrange : true
+    };
+
+    return {
+        type,
+        id,
+        items: enrichedSecondary.items,
+        maxWeight: container.maxWeight,
+        currentWeight,
+        slots: Array.isArray(container.items) ? container.items.length : 300,
+        ...permissions
+    };
+};
+
+const syncTransferSnapshot = async (
+    player: PlayerMp,
+    fromType: string,
+    fromId: string,
+    toType: string,
+    toId: string,
+    includePlayer: boolean = true
+) => {
+    const payload: any = {};
+
+    if (includePlayer) {
+        const playerInv = await InventoryManager.loadPlayerInventory(player);
+        payload.player = await InventoryManager.enrichInventoryForClient(playerInv);
+    }
+
+    const preferredSecondaryType = fromType !== 'player' ? fromType : (toType !== 'player' ? toType : '');
+    const preferredSecondaryId = fromType !== 'player' ? fromId : (toType !== 'player' ? toId : '');
+
+    if (preferredSecondaryType && preferredSecondaryId) {
+        const session = PlayerChestSessions.get(player.id);
+        payload.secondary = await buildSecondarySnapshot(
+            player,
+            preferredSecondaryType,
+            preferredSecondaryId,
+            session && String(session.id).trim() === String(preferredSecondaryId).trim() ? session : undefined
+        );
+    }
+
+    player.call('Inventory:Update', [JSON.stringify(payload)]);
+};
+
+mp.events.add('Inventory:Close', (player: PlayerMp) => {
+    PlayerChestSessions.delete(player.id);
+    InventoryOpenCache.delete(player.id);
+});
 
 mp.events.add('Inventory:OpenChest', async (player: PlayerMp, id: string, type: 'permanent' | 'temporary', allowPut: boolean = true, allowTake: boolean = true, allowRearrange: boolean = true) => {
     const normalizeBoolean = (value: unknown, fallback: boolean = true): boolean => {
@@ -414,7 +537,7 @@ mp.events.add('Inventory:TransferItem', async (player: PlayerMp,
 ) => {
     const parsedFromSlot = Number(fromSlot);
     const parsedToSlot = Number(toSlot);
-    const parsedQuantity = Number(quantity);
+    let parsedQuantity = Number(quantity);
     let normalizedFromType = String(fromType || '').trim();
     let normalizedToType = String(toType || '').trim();
     let normalizedFromId = String(fromId ?? '').trim();
@@ -473,17 +596,24 @@ mp.events.add('Inventory:TransferItem', async (player: PlayerMp,
     }
 
     // Payment Logic for Faction Infinite Chests
-    let cost = 0;
+    let itemPrice = 0;
     if (normalizedFromType === 'chest_temporary' && normalizedFromId.startsWith('FAC_INF_')) {
         const chest = await InventoryManager.loadChest(normalizedFromId, 'temporary');
         if (chest && chest.items && chest.items[parsedFromSlot]) {
             const item = chest.items[parsedFromSlot];
             if (item && item.metadata && typeof item.metadata.price === 'number' && item.metadata.price > 0) {
-                cost = item.metadata.price * parsedQuantity;
+                itemPrice = item.metadata.price;
+                const cost = itemPrice * parsedQuantity;
+                
                 // Assuming player.data.money exists and is the source of truth
                 if ((player as any).data.money < cost) {
-                    player.outputChatBox(`!{red}You cannot afford this item ($${cost}).`);
-                    return;
+                    const maxAffordable = Math.floor((player as any).data.money / itemPrice);
+                    if (maxAffordable <= 0) {
+                        player.outputChatBox(`!{red}Nu ai suficienți bani ($${itemPrice}/buc).`);
+                        return;
+                    }
+                    // Cap the request based on their wallet affordability before transferring
+                    parsedQuantity = Math.min(parsedQuantity, maxAffordable);
                 }
             }
         }
@@ -491,9 +621,9 @@ mp.events.add('Inventory:TransferItem', async (player: PlayerMp,
 
     console.log(`[SERVER] events.ts: calling InventoryManager.transferItem(player, ${normalizedFromType}, ${normalizedFromId}, ${parsedFromSlot}, ${normalizedToType}, ${normalizedToId}, ${parsedToSlot}, ${Math.floor(parsedQuantity)})`);
 
-    let success = false;
+    let transferredQuantity = 0;
     try {
-        success = await InventoryManager.transferItem(
+        transferredQuantity = await InventoryManager.transferItem(
             player,
             normalizedFromType,
             normalizedFromId,
@@ -511,25 +641,29 @@ mp.events.add('Inventory:TransferItem', async (player: PlayerMp,
     const source = await InventoryManager.getContainer(player, normalizedFromType, normalizedFromId);
     const target = await InventoryManager.getContainer(player, normalizedToType, normalizedToId);
 
-    if (!success) {
+    if (transferredQuantity <= 0) {
         console.log(`[SERVER] TransferItem FAILED for ${player.name}: ${normalizedFromType}[${parsedFromSlot}] -> ${normalizedToType}[${parsedToSlot}]`);
-        // Sync back to UNDO optimistic client updates
-        if (source) await source.sync(player);
-        if (target && target !== source) await target.sync(player);
+        // Single compact sync to undo optimistic client updates.
+        await syncTransferSnapshot(player, normalizedFromType, normalizedFromId, normalizedToType, normalizedToId, true);
         return;
     }
 
-    console.log(`[SERVER] TransferItem SUCCESS for ${player.name}: ${normalizedFromType}[${parsedFromSlot}] -> ${normalizedToType}[${parsedToSlot}]`);
+    console.log(`[SERVER] TransferItem SUCCESS for ${player.name}: ${normalizedFromType}[${parsedFromSlot}] -> ${normalizedToType}[${parsedToSlot}] (Qty: ${transferredQuantity})`);
 
-    if (cost > 0) {
-        (player as any).data.money -= cost;
+    // Handle payments or notifications dynamically based on what was *actually* transferred
+    if (itemPrice > 0) {
+        const actualCost = itemPrice * transferredQuantity;
+        (player as any).data.money -= actualCost;
         player.call('updateMoney', [(player as any).data.money]);
-        player.outputChatBox(`!{green}Paid $${cost} for items.`);
+        player.outputChatBox(`!{green}Ai plătit $${actualCost} pentru ${transferredQuantity} buc.`);
     }
 
-    // Sync the acting player
-    if (source) await source.sync(player);
-    if (target && target !== source) await target.sync(player);
+    if (transferredQuantity < Math.floor(parsedQuantity) && itemPrice <= 0) {
+        player.outputChatBox(`!{orange}S-au putut transfera doar ${transferredQuantity} bucăți datorită limitelor.`);
+    }
+
+    // Single sync for acting player to avoid duplicate large packets.
+    await syncTransferSnapshot(player, normalizedFromType, normalizedFromId, normalizedToType, normalizedToId, true);
 
     // If either container is a chest, update all other players viewing it
     const affectedContainers = [
@@ -543,7 +677,7 @@ mp.events.add('Inventory:TransferItem', async (player: PlayerMp,
                 if (playerId !== player.id && String(session.id).trim() === entry.id) {
                     const otherPlayer = mp.players.at(playerId);
                     if (otherPlayer && mp.players.exists(otherPlayer)) {
-                        entry.container?.sync(otherPlayer);
+                        syncTransferSnapshot(otherPlayer, entry.type, entry.id, 'player', '', false);
                     }
                 }
             });
@@ -565,7 +699,7 @@ mp.events.add('Inventory:UpdateFastSlot', async (player: PlayerMp, slotNumber: n
     if (isClear) {
         const fastSlotIdx = 250 + sNum;
         const currentItem = inventory.items[fastSlotIdx];
-        
+
         if (currentItem) {
             // Find empty slot in main inventory (0-41)
             const emptySlot = inventory.items.findIndex((slot: any, idx: number) => !slot && idx < 42);
@@ -575,13 +709,13 @@ mp.events.add('Inventory:UpdateFastSlot', async (player: PlayerMp, slotNumber: n
                 inventory.items[fastSlotIdx] = null;
             }
         }
-        
+
         // ALWAYS clear the mapping if we are clearing the slot
         if (inventory.fastSlots) {
             delete inventory.fastSlots[sNum];
             delete inventory.fastSlots[sNum.toString()];
         }
-        
+
         await InventoryManager.updatePlayerInventory(player, inventory);
     } else {
         // Find item in any slot
@@ -596,7 +730,7 @@ mp.events.add('Inventory:UpdateFastSlot', async (player: PlayerMp, slotNumber: n
         }
 
         const toSlot = 250 + sNum;
-        
+
         // Remove this item from any OTHER fast slots first to avoid duplicates
         if (inventory.fastSlots) {
             for (const key in inventory.fastSlots) {
@@ -612,6 +746,8 @@ mp.events.add('Inventory:UpdateFastSlot', async (player: PlayerMp, slotNumber: n
 });
 
 mp.events.add('playerQuit', async (player: PlayerMp) => {
+    PlayerChestSessions.delete(player.id);
+    InventoryOpenCache.delete(player.id);
     await InventoryManager.savePlayerInventory(player);
 });
 
@@ -622,7 +758,16 @@ setInterval(() => {
 }, 300000);
 
 mp.events.add('playerJoin', async (player: PlayerMp) => {
-    await InventoryManager.unequipAllWeapons(player);
+    try {
+        const playerData = await Core.GetPlayerData(player);
+        if (!playerData) {
+            return;
+        }
+
+        await InventoryManager.unequipAllWeapons(player);
+    } catch (e) {
+        console.error(`[SERVER INVENTORY] playerJoin inventory init failed for ${player.name}:`, e);
+    }
 });
 
 mp.events.add('playerSpawn', async (player: PlayerMp) => {
@@ -661,6 +806,8 @@ mp.events.add('Inventory:SearchPlayer', async (player: PlayerMp, targetRemoteId:
         return player.outputChatBox("!{red}Player is not restricted.");
     }
 
+    const canTakeItems = await isPlayerInPolitiaRomana(player);
+
     console.log(`[SERVER] ${player.name} is searching ${targetPlayer.name}`);
 
     // Load Target Inventory
@@ -678,13 +825,13 @@ mp.events.add('Inventory:SearchPlayer', async (player: PlayerMp, targetRemoteId:
     // Prepare Secondary Inventory Object (Read-Only)
     const secondaryInventory = {
         type: 'player_search',
-        id: `SEARCH_${targetPlayer.name}`, // Unique ID for this session context
+        id: `SEARCH_${targetPlayer.id}`,
         items: enrichedTargetInventory.items,
         maxWeight: maxWeight,
         currentWeight: currentWeight,
-        slots: 42, // Player inventory size
+        slots: 300,
         allowPut: false,
-        allowTake: false,
+        allowTake: canTakeItems,
         allowRearrange: false
     };
 
@@ -695,7 +842,7 @@ mp.events.add('Inventory:SearchPlayer', async (player: PlayerMp, targetRemoteId:
         id: secondaryInventory.id,
         type: 'player_search',
         allowPut: false,
-        allowTake: false,
+        allowTake: canTakeItems,
         allowRearrange: false
     });
 

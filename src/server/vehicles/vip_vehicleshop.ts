@@ -45,6 +45,7 @@ export class VipVehicleShopManager {
         mp.events.addProc('VipVehicleShop:GetPlayerMoney', (player: PlayerMp) => this.getPlayerMoney(player));
         mp.events.addProc('VipVehicleShop:GetPlayerAdminLevel', (player: PlayerMp) => this.getPlayerAdminLevel(player));
         mp.events.addProc('VipVehicleShop:CheckVip', (player: PlayerMp) => this.checkVip(player));
+        mp.events.addProc('VipVehicleShop:ValidateShopOpen', (_player: PlayerMp, shopId: number) => this.validateShopOpen(shopId));
         mp.events.add('VipVehicleShop:StartTestDrive', (player: PlayerMp, shopId: number, model: string) => this.startTestDrive(player, shopId, model));
         mp.events.add('VipVehicleShop:EndTestDrive', (player: PlayerMp) => this.endTestDrive(player));
         mp.events.add('playerQuit', (player: PlayerMp) => this.cleanupTestDrive(player));
@@ -100,6 +101,25 @@ export class VipVehicleShopManager {
         const pData = await Core.GetPlayerData(player);
         if (!pData) return false;
         return !!getActiveVipType(pData);
+    }
+
+    private validateShopOpen(shopId: number): string {
+        const shop = this.shops.find((entry) => entry.id === Number(shopId));
+        if (!shop) {
+            return JSON.stringify({ valid: false, message: 'Showroom VIP invalid: shop not found.' });
+        }
+
+        const preview = shop.vehicle_position as any;
+        const hasValidPreview = preview
+            && Number.isFinite(Number(preview.x))
+            && Number.isFinite(Number(preview.y))
+            && Number.isFinite(Number(preview.z));
+
+        if (!hasValidPreview) {
+            return JSON.stringify({ valid: false, message: 'Acest showroom VIP nu are pozitia de preview setata.' });
+        }
+
+        return JSON.stringify({ valid: true });
     }
 
 
@@ -221,6 +241,12 @@ mp.events.add('VipVehicleShop:BuyVehicle', async (player: any, vehicle: string, 
         let v = JSON.parse(vehicle) as any;
         v.type = normalizeVehicleType(v.type);
 
+        const safeShopName = String(shopName || '').trim();
+        if (!safeShopName.length) {
+            player.call('Notifications:Show', ['error', 'Eroare', 'Shop VIP invalid: lipseste identificatorul showroom-ului.']);
+            return;
+        }
+
         // Verify VIP status
         if (!getActiveVipType(pData)) {
             player.call('Notifications:Show', ['error', 'Eroare', 'Acest magazin este exclusiv pentru membrii VIP!']);
@@ -249,7 +275,7 @@ mp.events.add('VipVehicleShop:BuyVehicle', async (player: any, vehicle: string, 
         }
 
         // --- MANAGE STOCK ---
-        const shop = await VipVehicleShop.findOne({ where: { name: shopName } });
+        const shop = await VipVehicleShop.findOne({ where: { name: safeShopName } });
         let vehicles: any[] = [];
         let vIndex = -1;
         let currentStock = 20;
@@ -264,6 +290,7 @@ mp.events.add('VipVehicleShop:BuyVehicle', async (player: any, vehicle: string, 
                 return;
             }
         } else {
+            player.call('Notifications:Show', ['error', 'Eroare', 'Showroom VIP invalid: shop-ul nu a fost gasit.']);
             return;
         }
 
@@ -322,7 +349,7 @@ mp.events.add('VipVehicleShop:BuyVehicle', async (player: any, vehicle: string, 
         player.call('Notifications:Show', ['success', 'Success', `Ai cumparat un ${v.name} pentru $${Core.FormatMoney(v.price)}!`]);
 
         // Log to Discord
-        DiscordLogger.logVehiclePurchase(pData.name, pData.id, v.name || v.model, v.price, shopName || "Unknown Shop");
+        DiscordLogger.logVehiclePurchase(pData.name, pData.id, v.name || v.model, v.price, safeShopName || "Unknown Shop");
 
         // Update money display in shop UI
         player.call('VipVehicleCatalog:SetMoney', [pData.money.cash, pData.money.bank]);

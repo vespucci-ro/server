@@ -406,11 +406,11 @@ mp.events.add('client:playSyncedScenario', async (targetRemoteId: number, scenar
         const dict = 'anim@heists@box_carry@';
         const anim = 'idle';
 
-        // const loadedAnim = await requestAnimDict(dict);
-        // if (!loadedAnim) return;
+        const loadedAnim = await requestAnimDict(dict);
+        if (!loadedAnim) return;
 
-        // targetPlayer = mp.players.atRemoteId(targetRemoteId);
-        // if (!targetPlayer || targetPlayer.handle === 0) return;
+        targetPlayer = mp.players.atRemoteId(targetRemoteId);
+        if (!targetPlayer || targetPlayer.handle === 0) return;
 
         // Flag breakdown:
         //   1  = Loop
@@ -477,6 +477,7 @@ export async function startCarryBox(): Promise<void> {
 
 export function stopCarryBox(): void {
     stopAnimForPlayer(mp.players.local);
+    if (mp.players.local) mp.players.local.freezePosition(false);
 }
 
 Chat.RegisterCommand('scenario', (args: string[]) => {

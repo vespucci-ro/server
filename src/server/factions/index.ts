@@ -6,6 +6,109 @@ import { Op } from 'sequelize';
 import { Chat } from '../chat';
 import { isVehicleSpawned } from '../vehicles/garages';
 
+const toRankId = (rank: any): number | null => {
+    const rawRank = typeof rank === 'object' && rank !== null ? rank.id : rank;
+    const numericRank = Number(rawRank);
+    return Number.isFinite(numericRank) ? numericRank : null;
+};
+
+const findRankById = (ranks: any[], rankId: number | null): any | null => {
+    if (rankId === null) return null;
+    return ranks.find((r: any) => Number(r?.id) === rankId) || null;
+};
+
+const getLowestRank = (ranks: any[]): any | null => {
+    if (!Array.isArray(ranks) || ranks.length === 0) return null;
+
+    const numericRanks = ranks.filter((r: any) => Number.isFinite(Number(r?.id)));
+    if (numericRanks.length === 0) {
+        return ranks[0] || null;
+    }
+
+    return numericRanks.reduce((lowest: any, current: any) => {
+        return Number(current.id) < Number(lowest.id) ? current : lowest;
+    });
+};
+
+const resolveMemberRank = (member: any, ranks: any[]) => {
+    const rankId = toRankId(member?.rank);
+    const rank = findRankById(ranks, rankId);
+    const isBossFromMemberObj = typeof member?.rank === 'object' && member?.rank !== null
+        ? Boolean(member.rank.isBoss || member.rank.isLeader)
+        : false;
+    const isBoss = Boolean(rank?.isBoss || rank?.isLeader || isBossFromMemberObj);
+
+    return {
+        rankId: rankId ?? 0,
+        rank,
+        isBoss
+    };
+};
+
+const buildMenuMember = (member: any, ranks: any[]) => {
+    const memberRankId = toRankId(member?.rank);
+    const rank = findRankById(ranks, memberRankId);
+
+    return {
+        ...member,
+        rankId: memberRankId ?? 0,
+        rank,
+        rankName: rank?.label || rank?.name || 'Unknown'
+    };
+};
+
+const buildFactionMenuPayload = (faction: any, member: any, playerData: any) => {
+    const ranks = (faction as any).ranks || [];
+    const { rankId, rank, isBoss } = resolveMemberRank(member, ranks);
+    const myRank = rank || (typeof member?.rank === 'object' ? member.rank : { id: rankId, name: 'Unknown' });
+    const members = ((faction as any).members || []).map((m: any) => buildMenuMember(m, ranks));
+
+    return {
+        id: (faction as any).id,
+        name: (faction as any).name,
+        money: (faction as any).money || 0,
+        members,
+        ranks,
+        vehicles: (faction as any).vehicles || [],
+        isBoss,
+        myRank,
+        myId: playerData.id,
+        factionType: (faction as any).factionType,
+        logs: (faction as any).logs || []
+    };
+};
+
+const refreshFactionMenuForPlayer = async (player: PlayerMp, factionId?: number) => {
+    const playerData = Players.get(parseInt(player.rgscId));
+    if (!playerData) return false;
+
+    let faction: any = null;
+    let memberData: any = null;
+
+    if (Number.isFinite(factionId)) {
+        faction = await Faction.findByPk(factionId as number);
+        const members = (faction as any)?.members || [];
+        memberData = members.find((m: any) => m.id === playerData.id) || null;
+    } else {
+        const factions = await Faction.findAll();
+        for (const fac of factions) {
+            const members = (fac as any).members || [];
+            const found = members.find((m: any) => m.id === playerData.id);
+            if (found) {
+                faction = fac;
+                memberData = found;
+                break;
+            }
+        }
+    }
+
+    if (!faction || !memberData) return false;
+
+    const payload = buildFactionMenuPayload(faction, memberData, playerData);
+    player.call('Faction:Client:OpenMenu', [JSON.stringify(payload)]);
+    return true;
+};
+
 // Helper function to check if a player is member of a faction
 export async function isMemberOfFaction(factionName: string, playerId: number): Promise<{ isMember: boolean; isBoss: boolean; faction?: any; memberData?: any }> {
     try {
@@ -16,6 +119,7 @@ export async function isMemberOfFaction(factionName: string, playerId: number): 
         }
 
         const members = (faction as any).members || [];
+        const ranks = (faction as any).ranks || [];
 
         const member = members.find((m: any) => m.id === playerId);
 
@@ -23,8 +127,21 @@ export async function isMemberOfFaction(factionName: string, playerId: number): 
             return { isMember: false, isBoss: false };
         }
 
-        // Check if member is boss based on rank
-        const isBoss = member.rank?.isBoss || member.rank?.isLeader || false;
+        // Resolve rank; if missing/invalid assign the lowest rank automatically.
+        const memberRankId = toRankId(member.rank);
+        let rank = findRankById(ranks, memberRankId);
+
+        if (!rank) {
+            const fallbackRank = getLowestRank(ranks);
+            if (fallbackRank) {
+                member.rank = Number(fallbackRank.id);
+                rank = fallbackRank;
+                (faction as any).changed('members', true);
+                await faction.update({ members });
+            }
+        }
+
+        const isBoss = rank?.isBoss || rank?.isLeader || member.rank?.isBoss || member.rank?.isLeader || false;
 
         return {
             isMember: true,
@@ -87,6 +204,8 @@ export async function getMembers(factionName: string): Promise<any[]> {
 
         const members = (faction as any).members || [];
         const ranks = (faction as any).ranks || [];
+        const lowestRank = getLowestRank(ranks);
+        let shouldPersistMemberRanks = false;
 
         // OPTIMIZATION: Create a map of online players by ID for O(1) lookup
         const onlinePlayersById = new Map<number, any>();
@@ -94,7 +213,15 @@ export async function getMembers(factionName: string): Promise<any[]> {
 
         // Enrich members with rank info and online status
         const enrichedMembers = members.map((member: any) => {
-            const rank = ranks.find((r: any) => r.id === member.rank);
+            const memberRankId = toRankId(member.rank);
+            let rank = findRankById(ranks, memberRankId);
+
+            if (!rank && lowestRank) {
+                member.rank = Number(lowestRank.id);
+                rank = lowestRank;
+                shouldPersistMemberRanks = true;
+            }
+
             const onlinePlayer = onlinePlayersById.get(member.id);
 
             return {
@@ -116,6 +243,11 @@ export async function getMembers(factionName: string): Promise<any[]> {
                 bossNotes: member.bossNotes || ''
             };
         });
+
+        if (shouldPersistMemberRanks) {
+            (faction as any).changed('members', true);
+            await faction.update({ members });
+        }
 
         return enrichedMembers;
     } catch (e) {
@@ -281,11 +413,18 @@ export const FactionManager = {
             const faction = await Faction.findByPk(factionId);
             if (!faction) return false;
 
+            const normalizedRankId = toRankId(rank);
+            if (normalizedRankId === null) return false;
+
+            const ranks = (faction as any).ranks || [];
+            const rankExists = findRankById(ranks, normalizedRankId);
+            if (!rankExists) return false;
+
             const members = (faction as any).members || [];
             const member = members.find((m: any) => m.id === playerId);
             if (!member) return false;
 
-            member.rank = rank;
+            member.rank = normalizedRankId;
 
             // Mark as changed for JSONB
             (faction as any).changed('members', true);
@@ -432,7 +571,8 @@ mp.events.add('faction:openChest', async (player: PlayerMp, factionId: number, c
         return;
     }
 
-    const playerRankId = member.rank ? member.rank.id : 0;
+    const ranks = (faction as any).ranks || [];
+    const { rankId: playerRankId, isBoss } = resolveMemberRank(member, ranks);
 
     // 3. Find Chest
     const chests = (faction as any).chests || [];
@@ -456,8 +596,6 @@ mp.events.add('faction:openChest', async (player: PlayerMp, factionId: number, c
     const allowTake = chest.allowTake !== false;
 
     // Boss bypass
-    const isBoss = member.rank && member.rank.isBoss === true;
-
     const canPut = isBoss || (allowPut && playerRankId >= rankPut);
     const canTake = isBoss || (allowTake && playerRankId >= rankTake);
 
@@ -499,48 +637,11 @@ mp.events.add('faction:openChest', async (player: PlayerMp, factionId: number, c
 // --- Faction Boss Menu Handlers ---
 
 Chat.RegisterCommand('fmenu', async (player: PlayerMp) => {
-    const playerData = Players.get(parseInt(player.rgscId));
-    if (!playerData) return;
-
-    // Find faction
-    const factions = await Faction.findAll();
-    let playerFaction = null;
-    let memberData = null;
-
-    for (const fac of factions) {
-        const members = (fac as any).members || [];
-        const found = members.find((m: any) => m.id === playerData.id);
-        if (found) {
-            playerFaction = fac;
-            memberData = found;
-            break;
-        }
-    }
-
-    if (!playerFaction) {
+    const opened = await refreshFactionMenuForPlayer(player);
+    if (!opened) {
         Chat.SendMessageToPlayer(player, "You are not in a faction.", 'error');
         return;
     }
-
-    // Determine access
-    const isBoss = memberData.rank && memberData.rank.isBoss === true;
-
-    // Prepare Data
-    const data = {
-        id: (playerFaction as any).id,
-        name: (playerFaction as any).name,
-        money: (playerFaction as any).money || 0,
-        members: (playerFaction as any).members || [],
-        ranks: (playerFaction as any).ranks || [],
-        vehicles: (playerFaction as any).vehicles || [],
-        isBoss: isBoss,
-        myRank: memberData.rank,
-        factionType: (playerFaction as any).factionType,
-        logs: (playerFaction as any).logs || []
-    };
-
-    console.log(`[FACTION] Opening Menu for ${player.name}. IsBoss: ${isBoss}`);
-    player.call('Faction:Client:OpenMenu', [JSON.stringify(data)]);
 }, 0);
 
 mp.events.addProc('Faction:UpdateVehicleRank', async (player: PlayerMp, factionId: number, vehicleId: number, minRank: number) => {
@@ -564,7 +665,11 @@ mp.events.addProc('Faction:UpdateVehicleRank', async (player: PlayerMp, factionI
 
     const members = (faction as any).members || [];
     const me = members.find((m: any) => m.id === playerData.id);
-    if (!me || !me.rank?.isBoss) return false;
+    if (!me) return false;
+
+    const ranks = (faction as any).ranks || [];
+    const { isBoss } = resolveMemberRank(me, ranks);
+    if (!isBoss) return false;
 
     const vehicles = (faction as any).vehicles || [];
     if (vehicleId < 0 || vehicleId >= vehicles.length) return false;
@@ -575,6 +680,7 @@ mp.events.addProc('Faction:UpdateVehicleRank', async (player: PlayerMp, factionI
     // Save
     await faction.update({ vehicles });
     FactionManager.addLog(factionId, `Leader ${playerData.name} updated vehicle ${vehicles[vehicleId].model} (index ${vehicleId}) minimum rank to ${minRank}.`);
+    await refreshFactionMenuForPlayer(player, factionId);
     return true;
 });
 
@@ -602,6 +708,8 @@ mp.events.addProc('Faction:WithdrawMoney', async (player: PlayerMp, factionId: n
         player.call('updateMoney', [(player as any).data.money]);
     }
 
+    await refreshFactionMenuForPlayer(player, factionId);
+
     return true;
 });
 
@@ -628,6 +736,8 @@ mp.events.addProc('Faction:DepositMoney', async (player: PlayerMp, factionId: nu
     const currentMoney = (faction as any).money || 0;
     await faction.update({ money: currentMoney + amount });
 
+    await refreshFactionMenuForPlayer(player, factionId);
+
     return true;
 });
 
@@ -641,7 +751,10 @@ mp.events.addProc('Faction:Leader:KickMember', async (player: PlayerMp, factionI
     const me = members.find((m: any) => m.id === playerData.id);
 
     // Only Boss can kick
-    if (!me || !me.rank?.isBoss) return false;
+    if (!me) return false;
+    const ranks = (faction as any).ranks || [];
+    const { isBoss } = resolveMemberRank(me, ranks);
+    if (!isBoss) return false;
 
     // Cannot kick self (optional check, but safer)
     if (targetId === playerData.id) return false;
@@ -652,6 +765,7 @@ mp.events.addProc('Faction:Leader:KickMember', async (player: PlayerMp, factionI
         // We have 'members' array before removal.
         const kickedMember = members.find((m: any) => m.id === targetId);
         if (kickedMember) FactionManager.addLog(factionId, `Leader ${playerData.name} kicked ${kickedMember.name}.`);
+        await refreshFactionMenuForPlayer(player, factionId);
     }
 
     // Notify target if online?
@@ -667,19 +781,43 @@ mp.events.addProc('Faction:Leader:SetRank', async (player: PlayerMp, factionId: 
 
     const members = (faction as any).members || [];
     const me = members.find((m: any) => m.id === playerData.id);
+    const targetMember = members.find((m: any) => m.id === targetId);
 
-    if (!me || !me.rank?.isBoss) return false;
+    if (!me) return false;
+    if (!targetMember) return false;
+    if (targetId === playerData.id) return false;
+    const meRanks = (faction as any).ranks || [];
+    const { isBoss } = resolveMemberRank(me, meRanks);
+    if (!isBoss) return false;
+
+    const normalizedRankId = toRankId(rankId);
+    if (normalizedRankId === null) return false;
 
     // Find rank object to validate it exists
     const ranks = (faction as any).ranks || [];
-    const newRank = ranks.find((r: any) => r.id === rankId);
+    const newRank = findRankById(ranks, normalizedRankId);
     if (!newRank) return false;
 
+    const orderedRanks = [...ranks]
+        .filter((r: any) => Number.isFinite(Number(r?.id)))
+        .sort((a: any, b: any) => Number(a.id) - Number(b.id));
+
+    const currentTargetRankId = toRankId(targetMember.rank);
+    if (currentTargetRankId === null) return false;
+
+    const currentIdx = orderedRanks.findIndex((r: any) => Number(r.id) === currentTargetRankId);
+    const nextIdx = orderedRanks.findIndex((r: any) => Number(r.id) === normalizedRankId);
+    if (currentIdx === -1 || nextIdx === -1) return false;
+
+    // Guards for fmenu promote/demote: only adjacent steps, no promotion into leader/boss rank.
+    if (Math.abs(nextIdx - currentIdx) !== 1) return false;
+    if (nextIdx > currentIdx && Boolean(newRank.isBoss || newRank.isLeader)) return false;
+
     // Pass only the numeric ID, not the full object
-    const result = await FactionManager.updateMemberRank(factionId, targetId, rankId);
+    const result = await FactionManager.updateMemberRank(factionId, targetId, normalizedRankId);
     if (result) {
-        const targetMember = members.find((m: any) => m.id === targetId);
         if (targetMember) FactionManager.addLog(factionId, `Leader ${playerData.name} set rank of ${targetMember.name} to ${newRank.name}.`);
+        await refreshFactionMenuForPlayer(player, factionId);
     }
     return result;
 });
@@ -692,11 +830,30 @@ mp.events.addProc('Faction:Leader:Invite', async (player: PlayerMp, factionId: n
 
     const members = (faction as any).members || [];
     const me = members.find((m: any) => m.id === leaderData.id);
-    if (!me || !me.rank?.isBoss) return false;
+    if (!me) return false;
+    const ranks = (faction as any).ranks || [];
+    const { isBoss } = resolveMemberRank(me, ranks);
+    if (!isBoss) return false;
 
-    // 2. Find Target
-    const targetPlayer = mp.players.at(targetSource);
-    if (!targetPlayer || !mp.players.exists(targetPlayer)) return "Player not found";
+    // 2. Find Target (accept both server remoteId and DB character id)
+    const targetNumeric = Number(targetSource);
+    if (!Number.isInteger(targetNumeric) || targetNumeric <= 0) {
+        return "Target ID invalid";
+    }
+
+    let targetPlayer: PlayerMp | null = null;
+
+    const byRemoteId = mp.players.at(targetNumeric);
+    if (byRemoteId && mp.players.exists(byRemoteId)) {
+        targetPlayer = byRemoteId;
+    } else {
+        const byDbId = Core.GetPlayerById(targetNumeric);
+        if (byDbId && mp.players.exists(byDbId)) {
+            targetPlayer = byDbId;
+        }
+    }
+
+    if (!targetPlayer) return "Player not found";
 
     const targetData = Players.get(parseInt(targetPlayer.rgscId));
     if (!targetData) return "Player data not found";
@@ -709,6 +866,7 @@ mp.events.addProc('Faction:Leader:Invite', async (player: PlayerMp, factionId: n
     if (success) {
         targetPlayer.outputChatBox(`!{green}You have been invited to ${(faction as any).name}!`);
         FactionManager.addLog(factionId, `Leader ${leaderData.name} invited ${targetData.name}.`);
+        await refreshFactionMenuForPlayer(player, factionId);
         return true;
     }
     return "Failed to add member (already in faction?)";

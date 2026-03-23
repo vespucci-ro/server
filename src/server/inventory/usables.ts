@@ -2,6 +2,8 @@ import { InventoryManager } from "./manager";
 import { Chat } from "@/chat";
 import { Core } from "@/core";
 import { Config } from "@shared/config";
+import { usePlantSeedItem, usePlantTreatmentItem } from "@/farming/plants";
+import { PlantDefinitions } from "@shared/plants/definitions";
 
 // --- Medical Items ---
 InventoryManager.registerUsableItem('bandage', async (player: PlayerMp, _item) => {
@@ -120,6 +122,17 @@ InventoryManager.registerUsableItem('carkeys2', async (player: PlayerMp, item: a
         const currentState = vehicle.getVariable('engine') || false;
         const newState = !currentState;
 
+        if (newState) {
+            const fuelLevel = Number(vehicle.getVariable('fuelLevel'));
+            if (Number.isFinite(fuelLevel) && fuelLevel <= 0) {
+                vehicle.setVariable('engine', false);
+                vehicle.setVariable('engineState', false);
+                mp.players.call('client:vehicle:setEngine', [vehicle.id, false]);
+                Chat.SendMessageToPlayer(player, "Nu poti porni motorul: rezervorul este gol.", 'error');
+                return;
+            }
+        }
+
         vehicle.setVariable('engine', newState);
         vehicle.setVariable('engineState', newState);
         mp.players.call('client:vehicle:setEngine', [vehicle.id, newState]);
@@ -219,12 +232,6 @@ mp.events.add('handcuffs:apply', async (officer: PlayerMp, targetRemoteId: numbe
             }
         }, 3000);
 
-        setTimeout(async () => {
-            if (mp.players.exists(officer)) {
-                await InventoryManager.removeItem(officer, 'handcuffs', 1);
-            }
-        }, 3000);
-
         Chat.SendMessageToPlayer(officer, `Ai incatusat pe ${target.name}`, 'success');
         Chat.SendMessageToPlayer(target, `${officer.name} te-a incatusat!`, 'error');
     }, 100);
@@ -304,6 +311,21 @@ InventoryManager.registerUsableItem('phone', async (player, _item) => {
     player.call('phone:ui:open');
 });
 
+// --- Planting ---
+for (const definition of PlantDefinitions) {
+    InventoryManager.registerUsableItem(definition.seedItem, async (player: PlayerMp, item) => {
+        await usePlantSeedItem(player, item);
+    });
+}
+
+InventoryManager.registerUsableItem('watering_can_full', async (player: PlayerMp, _item) => {
+    await usePlantTreatmentItem(player, 'water', 'watering_can_full');
+});
+
+InventoryManager.registerUsableItem('farm_fertilizer', async (player: PlayerMp, _item) => {
+    await usePlantTreatmentItem(player, 'fertilizer', 'farm_fertilizer');
+});
+
 import { AlphaNetItem } from "../database/models/AlphaNetItems";
 
 // --- Toolbox ---
@@ -346,3 +368,10 @@ InventoryManager.registerUsableItem('laptop', async (player, item) => {
     const items = await AlphaNetItem.findAll({ raw: true });
     player.call('laptop:toggle', [JSON.stringify(items), JSON.stringify(item)]);
 });
+
+InventoryManager.registerUsableItem('saccarbuni', async (player, item) => {
+    let randomAmount = Math.floor(Math.random() * 5) + 1; // Random between 1-5
+    await InventoryManager.removeItem(player, item.id, 1);
+    await InventoryManager.addItem(player, 'charcoal', randomAmount, {});
+    Chat.SendMessageToPlayer(player, `Ai spart sacul si ai obtinut ${randomAmount}x carbuni!`, 'success');
+})

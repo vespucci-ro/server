@@ -3,7 +3,7 @@
         enter-to-class="opacity-100" leave-active-class="transition-opacity duration-150 ease-in"
         leave-from-class="opacity-100" leave-to-class="opacity-0">
         <div v-if="visible"
-            class="fixed  !font-montserrat inset-0 w-full h-full z-[99999] flex items-center justify-center select-none font-montserrat">
+            class="fixed !font-montserrat inset-0 w-full h-full z-[99999] flex items-center justify-center select-none">
             <!-- Background Overlays -->
             <div class="absolute inset-0 bg-zinc-950/0 z-0">
                 <img class="w-full h-full object-cover opacity-20 mix-blend-overlay" src="/assets/topografic.avif"
@@ -96,9 +96,15 @@
                             </div>
 
                             <div class="relative z-10 w-full flex justify-between items-start">
-                                <div
-                                    class="text-[1vh] px-2 py-0.5 rounded-full bg-black/40 text-white/60 font-bold uppercase">
-                                    {{ recipe.time / 1000 }}s
+                                <div class="flex items-center gap-1">
+                                    <div
+                                        class="text-[1vh] px-2 py-0.5 rounded-full bg-black/40 text-white/60 font-bold uppercase">
+                                        {{ recipe.time / 1000 }}s
+                                    </div>
+                                    <div
+                                        class="text-[1vh] px-2 py-0.5 rounded-full bg-[#ff3251]/15 text-[#ff8fa0] font-bold uppercase border border-[#ff3251]/30">
+                                        ${{ formatMoney(recipe.craftCost || 0) }}
+                                    </div>
                                 </div>
                                 <div v-if="canCraft(recipe)"
                                     class="w-2 h-2 rounded-full bg-green-500 shadow-[0_0_8px_#22c55e]"></div>
@@ -157,12 +163,24 @@
                                     <p class="text-white/40 text-[1.2vh] leading-relaxed mb-[2.5vh]">{{
                                         selectedRecipe.description }}</p>
 
+                                    <div class="mb-[2.5vh]">
+                                        <div
+                                            class="inline-flex items-center gap-2 px-3 py-1.5 rounded-[1vh] bg-[#ff3251]/10 border border-[#ff3251]/25">
+                                            <i class="fas fa-wallet text-[#ff3251] text-[1.2vh]"></i>
+                                            <span
+                                                class="text-white/70 text-[1.1vh] uppercase font-bold tracking-widest">Craft
+                                                Cost</span>
+                                            <span class="text-[#ff8fa0] text-[1.3vh] font-bold">${{
+                                                formatMoney(selectedRecipe.craftCost || 0) }}</span>
+                                        </div>
+                                    </div>
+
                                     <div class="flex flex-col gap-[1.5vh]">
                                         <div class="flex items-center justify-between">
                                             <span
                                                 class="text-white/20 text-[1.1vh] uppercase font-bold tracking-widest">Requirements</span>
                                             <span class="text-white/60 text-[1.1vh]">{{ selectedRecipe.materials.length
-                                            }}
+                                                }}
                                                 Components</span>
                                         </div>
 
@@ -175,7 +193,7 @@
                                                 </div>
                                                 <div class="flex-1 flex flex-col">
                                                     <span class="text-white text-[1.3vh] font-bold">{{ mat.label
-                                                    }}</span>
+                                                        }}</span>
                                                     <div class="flex items-center justify-between text-[1.1vh] mt-0.5">
                                                         <span
                                                             :class="mat.current >= mat.quantity ? 'text-green-400' : 'text-red-400'">
@@ -220,7 +238,8 @@
                                             </template>
                                             <template v-else>
                                                 <i class="fas fa-bolt text-[2vh]"></i>
-                                                <span>Assemble Now</span>
+                                                <span>Assemble Now{{ (selectedRecipe?.craftCost || 0) > 0 ? ` -
+                                                    $${formatMoney(selectedRecipe.craftCost)}` : '' }}</span>
                                             </template>
                                         </div>
                                     </button>
@@ -266,23 +285,47 @@ const mp = window.mp;
 // --- State ---
 const visible = ref(false);
 const searchQuery = ref('');
-const activeCategory = ref('weapons');
+const activeCategory = ref('');
 const selectedRecipe = ref(null);
 const inventoryItemsCount = ref(0);
 const crafting = ref(false);
 const craftProgress = ref(0);
-const categories = ref([
-    { id: 'weapons', label: 'Weapons', icon: 'fa-gun' },
-    { id: 'armor', label: 'Armor', icon: 'fa-shield-halved' },
-    { id: 'misc', label: 'Miscellaneous', icon: 'fa-toolbox' },
-]);
+
+const categoryMeta = {
+    weapon: { label: 'Weapons', icon: 'fa-gun' },
+    weapons: { label: 'Weapons', icon: 'fa-gun' },
+    ammo: { label: 'Ammo', icon: 'fa-bullseye' },
+    armor: { label: 'Armor', icon: 'fa-shield-halved' },
+    material: { label: 'Materials', icon: 'fa-cubes' },
+    materials: { label: 'Materials', icon: 'fa-cubes' },
+    misc: { label: 'Miscellaneous', icon: 'fa-toolbox' }
+};
 
 const recipes = ref([]);
+
+const formatMoney = (value) => {
+    return Number(value || 0).toLocaleString('en-US');
+};
+
+const toCategoryLabel = (raw) => {
+    const key = String(raw || 'misc').toLowerCase();
+    if (categoryMeta[key]) return categoryMeta[key].label;
+    return key.charAt(0).toUpperCase() + key.slice(1);
+};
+
+const categories = computed(() => {
+    const unique = Array.from(new Set(recipes.value.map((r) => String(r.category || 'misc').toLowerCase())));
+    return unique.map((id) => ({
+        id,
+        label: toCategoryLabel(id),
+        icon: categoryMeta[id]?.icon || 'fa-toolbox'
+    }));
+});
 
 // --- Computed ---
 const filteredRecipes = computed(() => {
     return recipes.value.filter(r => {
-        const matchesCategory = r.category === activeCategory.value;
+        const matchesCategory = !activeCategory.value || String(r.category || '').toLowerCase() === activeCategory.value;
         const matchesSearch = r.label.toLowerCase().includes(searchQuery.value.toLowerCase());
         return matchesCategory && matchesSearch;
     });
@@ -342,7 +385,7 @@ const init = (data) => {
 
     if (recipes.value.length > 0) {
         selectedRecipe.value = recipes.value[0];
-        activeCategory.value = selectedRecipe.value.category;
+        activeCategory.value = String(selectedRecipe.value.category || '').toLowerCase();
     }
 };
 
@@ -458,7 +501,7 @@ onMounted(() => {
             ]
         });
         // Default category setup
-        activeCategory.value = 'weapons';
+        activeCategory.value = 'weapon';
         visible.value = false; // Hide by default, let system/dev open it
     }
 });

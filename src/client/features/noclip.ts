@@ -157,7 +157,7 @@ function moveInNoClip(): void {
         z: pos.z + previousVelocity.z,
     };
 
-    noClippingEntity.setCoordsNoOffset(newPos.x, newPos.y, newPos.z, false, false, false);
+    noClippingEntity.setCoordsNoOffset(newPos.x, newPos.y, newPos.z, true, true, true);
     noClippingEntity.setRotation(camRot.x, camRot.y, camRot.z, 2, false);
 }
 

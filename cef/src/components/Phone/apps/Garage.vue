@@ -33,7 +33,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, onUnmounted } from 'vue';
 
 const vehicles = ref([]);
 const valetFee = ref(0);
@@ -50,25 +50,37 @@ const valet = (vehicle) => {
     if (typeof mp !== 'undefined') mp.trigger('phone:garage:valet', vehicle.id);
 };
 
+const onVehicles = (payload) => {
+    const data = JSON.parse(payload || '{}');
+    vehicles.value = data.vehicles || [];
+    valetFee.value = data.valetFee || 0;
+};
+
+const onSpawnResult = (payload) => {
+    const data = JSON.parse(payload || '{}');
+    if (data.success) refresh();
+};
+
+const onValetResult = (payload) => {
+    const data = JSON.parse(payload || '{}');
+    if (data.success) refresh();
+};
+
 onMounted(() => {
     refresh();
 
     if (typeof mp !== 'undefined') {
-        mp.events.add('phone:garage:vehicles', (payload) => {
-            const data = JSON.parse(payload || '{}');
-            vehicles.value = data.vehicles || [];
-            valetFee.value = data.valetFee || 0;
-        });
+        mp.events.add('phone:garage:vehicles', onVehicles);
+        mp.events.add('phone:garage:spawnResult', onSpawnResult);
+        mp.events.add('phone:garage:valetResult', onValetResult);
+    }
+});
 
-        mp.events.add('phone:garage:spawnResult', (payload) => {
-            const data = JSON.parse(payload || '{}');
-            if (data.success) refresh();
-        });
-
-        mp.events.add('phone:garage:valetResult', (payload) => {
-            const data = JSON.parse(payload || '{}');
-            if (data.success) refresh();
-        });
+onUnmounted(() => {
+    if (typeof mp !== 'undefined') {
+        mp.events.remove('phone:garage:vehicles', onVehicles);
+        mp.events.remove('phone:garage:spawnResult', onSpawnResult);
+        mp.events.remove('phone:garage:valetResult', onValetResult);
     }
 });
 </script>

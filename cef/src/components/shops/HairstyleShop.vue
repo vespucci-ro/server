@@ -3,6 +3,12 @@
 		class="w-screen h-screen flex flex-row justify-between fixed top-0 left-0 bg-radient-circle-c to-100% from-80% from-transparent to-black">
 		<!-- Right side -->
 		<div class="w-full bg-blue-500/0 h-full flex gap-2 flex-col items-end justify-center pr-24">
+			<transition enter-active-class="transition-all duration-300 ease-out" enter-from-class="opacity-0 -translate-y-4" enter-to-class="opacity-100 translate-y-0" leave-active-class="transition-all duration-200 ease-in" leave-from-class="opacity-100 translate-y-0" leave-to-class="opacity-0 -translate-y-4">
+				<div v-if="purchaseError" class="absolute top-10 left-1/2 -translate-x-1/2 bg-[#cf1935] text-white px-6 py-3 rounded-lg shadow-2xl z-50 font-montserrat font-bold flex items-center gap-3">
+					<i class="fas fa-exclamation-circle text-lg"></i>
+					{{ purchaseError }}
+				</div>
+			</transition>
 			<div class="w-full max-w-md">
 				<span class="text-white/80 font-montserrat font-semibold text-xs w-full uppercase">ACUM EDITEZI</span>
 				<span class="text-white font-montserrat font-bold text-lg w-full block mb-4">COAFURA & STIL</span>
@@ -147,6 +153,10 @@ const mp = window.mp;
 const visible = ref(false);
 const expandedCategory = ref('hair');
 const gender = ref('male');
+const isFree = ref(false);
+
+const myCash = ref(0);
+const purchaseError = ref('');
 
 // Current state
 const currentHair = ref({ drawable: 0, texture: 0 });
@@ -396,14 +406,21 @@ function cancelChanges() {
 }
 
 function confirmPurchase() {
+	if (!isFree.value && totalCost.value > myCash.value) {
+		purchaseError.value = `Fonduri insuficiente! Ai nevoie de $${totalCost.value}, dar ai doar $${myCash.value}.`;
+		setTimeout(() => purchaseError.value = '', 5000);
+		return;
+	}
+
 	visible.value = false;
 	if (mp) mp.trigger('hairstyle:purchase', totalCost.value);
 }
 
 // Show function called from client
 if (mp) {
-	mp.events.add('showHairstyleShop', (genderStr, snapshotJson, limitsJson) => {
+	mp.events.add('showHairstyleShop', (genderStr, snapshotJson, limitsJson, cash) => {
 		gender.value = genderStr;
+		myCash.value = cash || 0;
 		const snapshot = JSON.parse(snapshotJson);
 
 		// Store original state

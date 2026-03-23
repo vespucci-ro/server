@@ -179,7 +179,7 @@
                                         <td class="py-4 px-6">
                                             <span
                                                 class="px-2 py-1 bg-zinc-700/50 rounded text-white/70 font-montserrat text-xs font-medium border border-zinc-600/30">
-                                                {{ member.rank ? member.rank.name : 'Unknown' }}
+                                                {{ member.rankName || member.rank?.name || 'Unknown' }}
                                             </span>
                                         </td>
                                         <td class="py-4 px-6 text-right">
@@ -355,15 +355,28 @@ const rankOptions = computed(() => {
 function applyOpenData(dataJson) {
     try {
         const data = typeof dataJson === 'string' ? JSON.parse(dataJson) : dataJson;
+        const ranks = data.ranks || [];
+
         factionId.value = data.id;
         factionName.value = data.name;
-        factionMembers.value = data.members || [];
-        factionRanks.value = data.ranks || [];
+        factionRanks.value = ranks;
+        factionMembers.value = (data.members || []).map((member) => {
+            const rankId = Number(member?.rank?.id ?? member?.rankId ?? member?.rank);
+            const resolvedRank = ranks.find((r) => Number(r?.id) === rankId) || null;
+
+            return {
+                ...member,
+                rankId: Number.isFinite(rankId) ? rankId : 0,
+                rank: resolvedRank,
+                rankName: member?.rankName || resolvedRank?.name || 'Unknown'
+            };
+        });
         factionVehicles.value = data.vehicles || [];
         factionLogs.value = data.logs || [];
         isBoss.value = data.isBoss;
         factionType.value = data.factionType;
         myRankName.value = (data.myRank && data.myRank.name) ? data.myRank.name : 'Unknown';
+        myId.value = data.myId || 0;
     } catch (e) {
         console.error("Failed to parse faction data", e);
     }
@@ -376,7 +389,11 @@ function close() {
 
 function inviteMember() {
     if (!inviteTargetId.value) return;
-    if (window.mp) window.mp.trigger('faction:ui_invite', parseInt(inviteTargetId.value));
+    const targetId = Number.parseInt(String(inviteTargetId.value), 10);
+    const currentFactionId = Number(factionId.value);
+    if (!Number.isFinite(targetId) || targetId <= 0) return;
+    if (!Number.isFinite(currentFactionId) || currentFactionId <= 0) return;
+    if (window.mp) window.mp.trigger('faction:ui_invite', currentFactionId, targetId);
     inviteTargetId.value = '';
 }
 
@@ -384,24 +401,43 @@ function kick(member) {
     if (window.mp) window.mp.trigger('faction:ui_kick', factionId.value, member.id);
 }
 
+function getOrderedRanks() {
+    return [...factionRanks.value]
+        .filter((r) => Number.isFinite(Number(r?.id)))
+        .sort((a, b) => Number(a.id) - Number(b.id));
+}
+
+function getMemberRankId(member) {
+    const rankId = Number(member?.rank?.id ?? member?.rankId ?? member?.rank);
+    return Number.isFinite(rankId) ? rankId : null;
+}
+
 function promote(member) {
-    if (!member.rank) return;
-    const sortedRanks = [...factionRanks.value].sort((a, b) => a.id - b.id);
-    const idx = sortedRanks.findIndex(r => r.id === member.rank.id);
+    const sortedRanks = getOrderedRanks();
+    const currentRankId = getMemberRankId(member);
+    if (currentRankId === null) return;
+
+    const idx = sortedRanks.findIndex(r => Number(r.id) === currentRankId);
     if (idx === -1 || idx >= sortedRanks.length - 1) return;
 
     const nextRank = sortedRanks[idx + 1];
-    if (window.mp) window.mp.trigger('faction:ui_setRank', factionId.value, member.id, nextRank.id);
+    if (Boolean(nextRank?.isBoss || nextRank?.isLeader)) {
+        return;
+    }
+
+    if (window.mp) window.mp.trigger('faction:ui_setRank', Number(factionId.value), Number(member.id), Number(nextRank.id));
 }
 
 function demote(member) {
-    if (!member.rank) return;
-    const sortedRanks = [...factionRanks.value].sort((a, b) => a.id - b.id);
-    const idx = sortedRanks.findIndex(r => r.id === member.rank.id);
+    const sortedRanks = getOrderedRanks();
+    const currentRankId = getMemberRankId(member);
+    if (currentRankId === null) return;
+
+    const idx = sortedRanks.findIndex(r => Number(r.id) === currentRankId);
     if (idx <= 0) return;
 
     const prevRank = sortedRanks[idx - 1];
-    if (window.mp) window.mp.trigger('faction:ui_setRank', factionId.value, member.id, prevRank.id);
+    if (window.mp) window.mp.trigger('faction:ui_setRank', Number(factionId.value), Number(member.id), Number(prevRank.id));
 }
 
 function updateVehicleRank(vehicleIdx, val) {

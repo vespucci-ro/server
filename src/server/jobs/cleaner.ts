@@ -1,12 +1,14 @@
 import { Outfits } from "@/players/outfits";
 import { Job } from ".";
 
-const jobState = new Map<number, { lastLocation: number, queue: number[], timeout: any }>();
-const LOCATION_COUNT = 4; // Synchronized with client Locations array size
+const jobState = new Map<number, { lastLocation: number, queue: number[] }>();
+const LOCATION_COUNT = 3; // Must match src/client/jobs/cleaningLocations.ts length
+const CLEANER_VEHICLE_HASH = mp.joaat('rumpo2');
+const MAX_REWARD_DISTANCE_TO_JOB_VEHICLE = 100.0;
 
 function startCleanerLoop(player: PlayerMp) {
     if (!jobState.has(player.id)) {
-        jobState.set(player.id, { lastLocation: -1, queue: [], timeout: null });
+        jobState.set(player.id, { lastLocation: -1, queue: [] });
     }
 
     const state = jobState.get(player.id)!;
@@ -32,39 +34,68 @@ function startCleanerLoop(player: PlayerMp) {
 
     const newLoc = state.queue.shift()!;
     state.lastLocation = newLoc;
-    state.timeout = null;
 
     player.call('job:cleaner:newLocation', [newLoc]);
 }
 
 mp.events.add('server:cleaner:locationFinished', (player: PlayerMp) => {
-    if (!jobState.has(player.id)) return;
+    try {
+        if (!jobState.has(player.id)) {
+            jobState.set(player.id, { lastLocation: -1, queue: [] });
+        }
 
-    // Reward: Fixed 3000
-    const reward = 3000;
-    Job.RewardPlayer(player, reward);
+        const jobVeh = Job.GetJobVehicle(player);
+        if (!jobVeh || !mp.vehicles.exists(jobVeh)) {
+            player.call('Notifications:Show', ['error', 'Curatenie', 'Nu ai masina de serviciu activa.']);
+            return;
+        }
 
-    player.call('job:cleaner:finishInfo', [reward]);
+        if (jobVeh.model !== CLEANER_VEHICLE_HASH) {
+            player.call('Notifications:Show', ['error', 'Curatenie', 'Trebuie sa folosesti masina de serviciu de la job.']);
+            return;
+        }
 
-    // Wait 1-2 minutes before next location
-    const delay = Math.floor(Math.random() * (120000 - 60000 + 1)) + 60000;
+        if (jobVeh.dimension !== player.dimension) {
+            player.call('Notifications:Show', ['error', 'Curatenie', 'Nu esti in aceeasi dimensiune cu masina de serviciu.']);
+            return;
+        }
 
-    const state = jobState.get(player.id)!;
-    if (state.timeout) clearTimeout(state.timeout);
+        const distToJobVeh = player.dist(jobVeh.position);
 
-    state.timeout = setTimeout(() => {
+        if (distToJobVeh > MAX_REWARD_DISTANCE_TO_JOB_VEHICLE) {
+            player.call('Notifications:Show', ['error', 'Curatenie', 'Trebuie sa fii aproape de masina de serviciu pentru a finaliza locatia.']);
+            return;
+        }
+
+        if (player.vehicle && player.vehicle.id !== jobVeh.id) {
+            player.call('Notifications:Show', ['error', 'Curatenie', 'Nu poti finaliza locatia din vehicul personal.']);
+            return;
+        }
+
+        // Reward: Fixed 3000
+        const reward = 3000;
+        Job.RewardPlayer(player, reward);
+
+        player.call('job:cleaner:finishInfo', [reward]);
+
         if (!mp.players.exists(player)) return;
-        if (!jobState.has(player.id)) return; // Job stopped during wait
+        if (!jobState.has(player.id)) return;
 
+        // No cooldown between locations: issue next location immediately.
         startCleanerLoop(player);
-    }, delay);
+    } catch (e) {
+        console.error('[CLEANER] Failed to finish location:', e);
+        if (mp.players.exists(player)) {
+            player.call('Notifications:Show', ['error', 'Curatenie', 'A aparut o eroare la finalizarea locatiei. Incearca din nou.']);
+        }
+    }
 });
 
 Job.Register({
     name: 'Servicii de curatenie',
     description: 'Treaba ta este sa te ocupi de curatenia companiilor care te cauta. Ai primit un apel, mergi sa faci curatenie',
     color: 'text-cyan-400',
-    requiredHours: 80,
+    requiredHours: 0,
     features: [
         { name: 'Salariu', icon: 'fa-solid fa-dollar-sign', color: 'green-400', value: 'Variabil' },
         { name: 'Vehicul', icon: 'fa-solid fa-car', color: 'red-500', value: 'Masina de serviciu' },
@@ -116,10 +147,10 @@ Job.Register({
         player.putIntoVehicle(veh, 0);
         Job.SetJobVehicle(player, veh);
 
-        player.call('job:cleaner:start');
+        player.call('job:cleaner:start', [veh.id]);
 
         // Init State
-        jobState.set(player.id, { lastLocation: -1, queue: [], timeout: null });
+        jobState.set(player.id, { lastLocation: -1, queue: [] });
 
         // Delay first location to ensure client is ready
         setTimeout(() => {
@@ -129,10 +160,6 @@ Job.Register({
         }, 500);
     },
     async onStop(player: PlayerMp) {
-        const state = jobState.get(player.id);
-        if (state && state.timeout) {
-            clearTimeout(state.timeout);
-        }
         jobState.delete(player.id);
         Outfits.unload(player)
 

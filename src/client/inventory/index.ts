@@ -3,6 +3,7 @@ import { Key } from "@/miscs/enums";
 import { NUI } from "@/nui/browser";
 import { Notifications } from "@/nui/notifications";
 import { PlayerData } from "@/players/data";
+import { ProgressBar } from "@/miscs/progressbar";
 import './chest';
 import './crafting';
 
@@ -18,6 +19,9 @@ let inventoryOpen = false;
 let currentInventory: any = null;
 let currentSecondaryInventory: any = null; // Track secondary inventory details
 let activeTrunkVehicle: VehicleMp | null = null;
+let inventoryBusy = false;
+let lastInventoryToggleAt = 0;
+let inventoryRequestToken = 0;
 
 mp.events.add('Inventory:Toggle', (targetVehicle?: VehicleMp) => {
     if (inventoryOpen) {
@@ -32,9 +36,14 @@ mp.events.add('Inventory:Close', () => {
 });
 
 async function openInventory(forcedVehicle?: VehicleMp) {
-    if (inventoryOpen) return; // Prevent double-opening
+    const now = Date.now();
+    if (inventoryOpen || inventoryBusy) return; // Prevent double-opening or overlapping requests
+    if (now - lastInventoryToggleAt < 250) return; // Simple debounce against key repeat spam
 
     try {
+        inventoryBusy = true;
+        lastInventoryToggleAt = now;
+        const requestToken = ++inventoryRequestToken;
         // Set state immediately to prevent double keypresses
         inventoryOpen = true;
         NUI.SetFocus(true, true);
@@ -57,6 +66,9 @@ async function openInventory(forcedVehicle?: VehicleMp) {
         }
 
         const inventoryData = await mp.events.callRemoteProc('Inventory:GetInventory', containerType, containerId);
+        if (requestToken !== inventoryRequestToken || !inventoryOpen) {
+            return;
+        }
         console.log('[CLIENT INVENTORY] Received data from server. Type of data:', typeof inventoryData);
 
         const parsedData = typeof inventoryData === 'string' ? JSON.parse(inventoryData) : inventoryData;
@@ -79,14 +91,19 @@ async function openInventory(forcedVehicle?: VehicleMp) {
         if (error.stack) console.error(error.stack);
         inventoryOpen = false;
         NUI.SetFocus(false, false);
+    } finally {
+        inventoryBusy = false;
     }
 }
 
 function closeInventory() {
+    inventoryRequestToken++;
+    lastInventoryToggleAt = Date.now();
     inventoryOpen = false;
     NUI.SetFocus(false, false);
 
     NUI.call('raisen');
+    mp.events.callRemote('Inventory:Close');
 
     // Auto-close trunk logic
     if (activeTrunkVehicle && mp.vehicles.exists(activeTrunkVehicle)) {
@@ -96,7 +113,10 @@ function closeInventory() {
         }
     }
 
-    mp.events.callRemote('server:stopSyncedAnimation', mp.players.local.remoteId);
+    // Avoid clearing tasks while seated in a vehicle to prevent seat-desync for nearby players.
+    if (!mp.players.local.vehicle) {
+        mp.events.callRemote('server:stopSyncedAnimation', mp.players.local.remoteId);
+    }
 
     // Clear references
     // currentInventory = null; // Don't clear player inventory cache, needed for fast slots!
@@ -159,6 +179,11 @@ mp.events.add('Inventory:ForceOpen', (data: string) => {
 });
 
 mp.events.add('Inventory:UseItem', (itemId: string) => {
+    if (ProgressBar.isVisible()) {
+        Notifications.show('error', 'Eroare', 'Nu poti folosi iteme cat timp ai un progress bar activ.', 2500);
+        return;
+    }
+
     // Show popup if inventory is closed and we're using from fast slot
     if (!inventoryOpen && currentInventory && currentInventory.items) {
         const item = currentInventory.items.find((i: any) => i && i.id === itemId);
@@ -268,6 +293,11 @@ mp.events.add('nui:inventory:action', (action: string, ...args: any[]) => {
         }
         case 'useItem': {
             const [, itemId] = args;
+            if (ProgressBar.isVisible()) {
+                Notifications.show('error', 'Eroare', 'Nu poti folosi iteme cat timp ai un progress bar activ.', 2500);
+                break;
+            }
+
             mp.events.callRemote('Inventory:UseItem', itemId);
             break;
         }
@@ -322,3 +352,25 @@ for (let i = 1; i <= 4; i++) {
         }
     }, numKeys[i - 1]);
 }
+
+mp.events.add('Inventory:PlayAnim', (dict: string, name: string, duration: number, flag: number) => {
+    import('@/miscs/animation').then(({ playAnim }) => {
+        playAnim(dict, name, 8.0, 8.0, duration, flag);
+    });
+});
+
+mp.events.add('render', () => {
+    if (!inventoryOpen) return;
+
+    // Keep player seated while inventory UI is focused in a vehicle.
+    if (mp.players.local.vehicle) {
+        mp.game.controls.disableControlAction(0, 23, true); // Enter vehicle / seat shuffle
+        mp.game.controls.disableControlAction(0, 75, true); // Exit vehicle
+        mp.game.controls.disableControlAction(0, 71, true); // Vehicle accelerate
+        mp.game.controls.disableControlAction(0, 72, true); // Vehicle brake/reverse
+        mp.game.controls.disableControlAction(0, 59, true); // Vehicle steering left/right
+        mp.game.controls.disableControlAction(0, 60, true); // Vehicle steering up/down
+        mp.game.controls.disableControlAction(0, 63, true); // Vehicle turn left
+        mp.game.controls.disableControlAction(0, 64, true); // Vehicle turn right
+    }
+});

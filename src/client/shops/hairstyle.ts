@@ -122,7 +122,8 @@ export async function OpenHairstyleShop() {
         maxEyebrows
     };
 
-    NUI.call('showHairstyleShop', gender, snapshotStr, JSON.stringify(limits));
+    const currentCash = PlayerData?.money?.cash ?? 0;
+    NUI.call('showHairstyleShop', gender, snapshotStr, JSON.stringify(limits), currentCash);
     NUI.SetFocus(true, true);
     NUI.ToggleHud(false);
 }

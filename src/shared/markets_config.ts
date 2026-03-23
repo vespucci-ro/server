@@ -1,3 +1,5 @@
+import { BLACKMARKET_ITEMS } from './blackmarket_config';
+
 export interface MarketItem {
     name: string;
     label: string;
@@ -83,8 +85,14 @@ const medicalItems: MarketItem[] = [
     { name: 'bandage', label: 'Bandaj', description: 'Bandaj pentru răni', price: 300 },
 ];
 
+const gratarItems: MarketItem[] = [
+    { name: 'saccarbuni', label: 'Sac de Carbuni', description: 'Sac de carbuni pentru grătar', price: 300 },
+];
+
 const mecanicItems: MarketItem[] = [
     { name: 'toolbox', label: 'Kit de Reparații', description: 'Kit de reparații pentru vehicule', price: 4000 },
+    { name: 'kevlar_fibre', label: 'Fibra Kevlar', description: 'Fibra rezistenta pentru echipamente de protectie.', price: 120 },
+    { name: 'industrial_rope', label: 'Franghie Industriala', description: 'Franghie industriala pentru asamblare si crafting.', price: 70 },
 ];
 const funItems: MarketItem[] = [
     { name: 'dices', label: 'Zaruri', description: 'Zaruri pentru jocuri', price: 100 },
@@ -97,12 +105,38 @@ function makeCategories(): MarketCategory[] {
         { name: "Medical", items: [...medicalItems] },
         { name: "Mecanic", items: [...mecanicItems] },
         { name: "Distractie", items: [...funItems] },
+        { name: "Gratar", items: [...gratarItems] },
     ];
 }
 
 function makeDigitalDenCategories(): MarketCategory[] {
     return [
         { name: "Electronice", items: [...electronicsItems] }
+    ];
+}
+
+function makeMiningMarketCategories(): MarketCategory[] {
+    return [
+        {
+            name: "Unelte",
+            items: [
+                { name: 'pickaxe', label: 'Tarnacop', description: 'Unealta necesara pentru minerit.', price: 500 }
+            ]
+        }
+    ];
+}
+
+function makeBlackMarketCategories(): MarketCategory[] {
+    return [
+        {
+            name: 'Black Market',
+            items: BLACKMARKET_ITEMS.map((item) => ({
+                name: item.name,
+                label: item.label,
+                description: item.description,
+                price: item.price
+            }))
+        }
     ];
 }
 
@@ -370,5 +404,25 @@ export const MarketsConfig: MarketConfig[] = [
         blipScale: 0.8,
         markerColor: { r: 46, g: 204, b: 113, a: 100 },
         categories: makeDigitalDenCategories()
+    },
+    {
+        id: 27,
+        name: "Magazin Miner",
+        position: { x: 2938.21044921875, y: 2786.6005859375, z: 39.82878112792969 },
+        blipSprite: 52,
+        blipColor: 5,
+        blipScale: 0.8,
+        markerColor: { r: 255, g: 165, b: 0, a: 100 },
+        categories: makeMiningMarketCategories()
+    },
+    {
+        id: 28,
+        name: "Mafia Black Market",
+        position: { x: 1554.2314453125, y: 3600.158203125, z: 38.77516555786133 },
+        blipSprite: 0,
+        blipColor: 0,
+        blipScale: 0.8,
+        markerColor: { r: 170, g: 20, b: 20, a: 110 },
+        categories: makeBlackMarketCategories()
     }
 ];

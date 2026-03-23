@@ -1,5 +1,7 @@
-import { NUI } from "@/nui/browser";
 import { Chat } from "@/nui/chat";
+import { ProgressBar } from "@/miscs/progressbar";
+import { Sounds } from "@/miscs/sounds";
+import { CAYO_REQUESTED_IPLS } from "@/miscs/cayoIpls";
 
 const hudComponents = {
     HUD: 0,
@@ -475,56 +477,89 @@ mp.events.add('screenshotTool:close', () => {
     // Optional: Destroy ped? User didn't explicitly ask, but for cleanup it's good practice.
     // However, user might want to see the ped after closing tool. Leaving it for now.
 });
-let islandLoaded = false;
-const islandCoords = new mp.Vector3(4840.571, -5174.425, 2.0);
-const ISLAND_LOAD_DISTANCE = 2_000;
-function handleCayoPericoIsland() {
-    // Radar override
+let cayoPericoLoaded = false;
+let cayoIplsRequested = false;
+const CAYO_FAKE_MAP_HASH = mp.game.joaat('h4_fake_islandx');
+const CAYO_MAP_CENTER_X = 4700.0;
+const CAYO_MAP_CENTER_Y = -5145.0;
+const CAYO_WORLD_CENTER = new mp.Vector3(4840.571, -5174.425, 2.0);
+const CAYO_LOAD_DISTANCE = 2000;
+const CAYO_UNLOAD_DISTANCE = 2000;
+
+function requestCayoIpls() {
+    if (cayoIplsRequested) return;
+    cayoIplsRequested = true;
+
+    for (let i = CAYO_REQUESTED_IPLS.length - 1; i >= 0; i--) {
+        mp.game.streaming.requestIpl(CAYO_REQUESTED_IPLS[i]);
+    }
+
+    // Mirror FiveM script behavior to reduce ocean clipping around island.
+    mp.game.invoke('0xA51C4B86B71652AE', 0.0);
+}
+
+function setCayoWorldState(enabled: boolean) {
+    if (cayoPericoLoaded === enabled) return;
+    cayoPericoLoaded = enabled;
+
+    mp.game.invoke('0x9A9D1BA639675CF1', 'HeistIsland', enabled ? 1 : 0);
+    mp.game.invoke('0xF74B1FFA4A15FBEA', enabled ? 1 : 0);
+
+    mp.game.audio.setAmbientZoneListStatePersistent(
+        'AZL_DLC_Hei4_Island_Zones',
+        enabled,
+        enabled
+    );
+    mp.game.audio.setAmbientZoneListStatePersistent(
+        'AZL_DLC_Hei4_Island_Disabled_Zones',
+        !enabled,
+        enabled
+    );
+}
+
+function updateCayoWorldStreaming() {
+    requestCayoIpls();
+
+    const playerPos = mp.players.local.position;
+    const distance = playerPos.subtract(CAYO_WORLD_CENTER).length();
+
+    if (!cayoPericoLoaded && distance <= CAYO_LOAD_DISTANCE) {
+        setCayoWorldState(true);
+        return;
+    }
+
+    if (cayoPericoLoaded && distance >= CAYO_UNLOAD_DISTANCE) {
+        setCayoWorldState(false);
+    }
+}
+
+function applyCayoPericoMapOverrideThisFrame() {
+    // Keep Los Santos pause-map active so city never disappears.
+    mp.game.invoke('0x5E1460624D194A38', false);
+
+    if (!cayoPericoLoaded) return;
+
     mp.game.ui.setRadarAsExteriorThisFrame();
     mp.game.ui.setRadarAsInteriorThisFrame(
-        mp.game.joaat("h4_fake_islandx"),
-        4700.0,
-        -5145.0,
+        CAYO_FAKE_MAP_HASH,
+        CAYO_MAP_CENTER_X,
+        CAYO_MAP_CENTER_Y,
         0,
         0
     );
-
-    // Dynamic loading
-    const playerPos = mp.players.local.position;
-    const distance = playerPos.subtract(islandCoords).length();
-
-    if (distance < ISLAND_LOAD_DISTANCE) {
-        if (!islandLoaded) {
-            islandLoaded = true;
-            mp.game.invoke("0x9A9D1BA639675CF1", "HeistIsland", 1);
-            mp.game.invoke("0xF74B1FFA4A15FBEA", 1);
-            mp.game.audio.setAmbientZoneListStatePersistent(
-                "AZL_DLC_Hei4_Island_Zones",
-                true,
-                true
-            );
-            mp.game.audio.setAmbientZoneListStatePersistent(
-                "AZL_DLC_Hei4_Island_Disabled_Zones",
-                false,
-                true
-            );
-        }
-    } else if (islandLoaded) {
-        islandLoaded = false;
-        mp.game.invoke("0x9A9D1BA639675CF1", "HeistIsland", 0);
-        mp.game.invoke("0xF74B1FFA4A15FBEA", 0);
-        mp.game.audio.setAmbientZoneListStatePersistent(
-            "AZL_DLC_Hei4_Island_Zones",
-            false,
-            false
-        );
-        mp.game.audio.setAmbientZoneListStatePersistent(
-            "AZL_DLC_Hei4_Island_Disabled_Zones",
-            true,
-            false
-        );
-    }
 }
+
+mp.events.add('render', () => {
+    applyCayoPericoMapOverrideThisFrame();
+});
+
+updateCayoWorldStreaming();
+setInterval(updateCayoWorldStreaming, 5000);
+
+mp.events.add('playerReady', () => {
+    requestCayoIpls();
+    updateCayoWorldStreaming();
+});
 
 Chat.RegisterCommand('ped', (args: string[]) => {
     let model = args[0] || 'ig_barry';
@@ -1041,3 +1076,191 @@ Chat.RegisterCommand(
     },
     0 // Permission level
 );
+
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+const ROBBERY_DURATION_MS = 20000;
+const ROBBERY_ALARM_CHANCE = 1;
+const ROBBERY_ALARM_SOUND_NAME = 'STORE_ALARM.mp3';
+
+async function playStoreAlarmSequenceAt(ped: PedMp, durationMs: number = 9000) {
+    if (!ped || !mp.peds.exists(ped)) return;
+
+    const pos = ped.position;
+    Sounds.playNetworked(
+        ROBBERY_ALARM_SOUND_NAME,
+        { x: pos.x, y: pos.y, z: pos.z },
+        0.3,
+        50,
+        0,
+        true
+    )
+}
+
+async function setClerkHandsUpState(ped: PedMp) {
+    if (!ped || !mp.peds.exists(ped)) return;
+
+    const dict = 'mp_am_hold_up';
+    mp.game.streaming.requestAnimDict(dict);
+    while (!mp.game.streaming.hasAnimDictLoaded(dict)) {
+        await wait(10);
+        if (!ped || !mp.peds.exists(ped)) return;
+    }
+
+    mp.game.invoke('0x9F8AA94D6D97DBF4', ped.handle, true); // SET_BLOCKING_OF_NON_TEMPORARY_EVENTS
+    mp.game.invoke('0x971D38760FBC02EF', ped.handle, true); // SET_PED_KEEP_TASK
+    ped.taskPlayAnim(dict, 'handsup_base', 2.0, -2.0, -1, 1, 1.0, false, false, false);
+}
+
+function playClerkRobberyVoice(ped: PedMp) {
+    if (!ped || !mp.peds.exists(ped)) return;
+
+    // Typical frightened store-clerk voice style during hold-ups.
+    mp.game.audio.playPedAmbientSpeechNative(ped.handle, 'SHOP_SCARED', 'SPEECH_PARAMS_FORCE_SHOUTED', 0);
+
+    // Fallback style line shortly after, in case this model voice pack lacks SHOP_SCARED.
+    setTimeout(() => {
+        if (!ped || !mp.peds.exists(ped)) return;
+        mp.game.audio.playPedAmbientSpeechNative(ped.handle, 'GENERIC_FRIGHTENED_HIGH', 'SPEECH_PARAMS_FORCE_SHOUTED', 0);
+    }, 1200);
+}
+
+function isLocalPlayerFreeAimingAtPed(ped: PedMp): boolean {
+    if (!ped || !mp.peds.exists(ped)) return false;
+
+    const isFreeAiming = Boolean(mp.game.invoke('0x2E397FD2ECD37C87', 0)); // IS_PLAYER_FREE_AIMING (local player)
+    if (!isFreeAiming) return false;
+
+    return Boolean(mp.game.invoke('0x3C06B5C839B38F7B', 0, ped.handle)); // IS_PLAYER_FREE_AIMING_AT_ENTITY
+}
+
+async function waitForAimAtPed(ped: PedMp, holdMs: number = 300, timeoutMs: number = 30000): Promise<boolean> {
+    const startAt = Date.now();
+    let aimingSince = 0;
+
+    while (Date.now() - startAt < timeoutMs) {
+        if (!ped || !mp.peds.exists(ped)) return false;
+
+        if (isLocalPlayerFreeAimingAtPed(ped)) {
+            if (aimingSince === 0) aimingSince = Date.now();
+            if (Date.now() - aimingSince >= holdMs) {
+                return true;
+            }
+        } else {
+            aimingSince = 0;
+        }
+
+        await wait(50);
+    }
+
+    return false;
+}
+
+
+async function executeRobberySequence(clerkPed: any) {
+    const baseDict = "mp_am_hold_up";
+    const finalDict = "oddjobs@shop_robbery@rob_till";
+
+    // 1. Încărcăm dicționarele
+    mp.game.streaming.requestAnimDict(baseDict);
+    mp.game.streaming.requestAnimDict(finalDict);
+
+    while (!mp.game.streaming.hasAnimDictLoaded(baseDict) || !mp.game.streaming.hasAnimDictLoaded(finalDict)) {
+        await wait(10);
+    }
+
+    if (!clerkPed || !mp.peds.exists(clerkPed)) return;
+
+    // Keep the ped locked in scripted behavior so ambient AI does not cancel animations.
+    mp.game.invoke('0x9F8AA94D6D97DBF4', clerkPed.handle, true); // SET_BLOCKING_OF_NON_TEMPORARY_EVENTS
+    mp.game.invoke('0x971D38760FBC02EF', clerkPed.handle, true); // SET_PED_KEEP_TASK
+    mp.game.ai.clearPedTasksImmediately(clerkPed.handle);
+
+    const playSequenceAnim = async (dict: string, name: string, duration: number, flag: number, rate: number = 1.0) => {
+        if (!clerkPed || !mp.peds.exists(clerkPed)) return false;
+
+        // Use slower blend to make transitions smoother and less forced.
+        clerkPed.taskPlayAnim(dict, name, 2.0, -2.0, -1, flag, rate, false, false, false);
+
+        // Wait a short time for task scheduler to start the animation.
+        for (let i = 0; i < 8; i++) {
+            if (!clerkPed || !mp.peds.exists(clerkPed)) return false;
+            const isPlaying = Boolean(mp.game.invoke('0x1F0B79228E461EC9', clerkPed.handle, dict, name, 3)); // IS_ENTITY_PLAYING_ANIM
+            if (isPlaying) {
+                break;
+            }
+            await wait(50);
+        }
+
+        await wait(duration);
+        return true;
+    };
+
+    // 20s total to match progressbar duration.
+    const panicSequence = [
+        { dict: baseDict, name: "handsup_base", flag: 1, duration: 5000, rate: 1.0 },
+        { dict: baseDict, name: "cower_loop", flag: 1, duration: 5000, rate: 1.0 },
+        { dict: baseDict, name: "wary_loop", flag: 1, duration: 2000, rate: 1.0 },
+        { dict: finalDict, name: "loop", flag: 1, duration: 8000, rate: 1.0 }
+    ];
+
+    // 3. Execute animations sequentially for a synced robbery timeline.
+    let checkedAlarmChance = false;
+    for (const anim of panicSequence) {
+        if (!checkedAlarmChance && anim.name === 'cower_loop') {
+            checkedAlarmChance = true;
+            if (Math.random() < ROBBERY_ALARM_CHANCE) {
+                mp.gui.chat.push('!{ff5555}Casierul a apasat butonul de alarma!');
+                playStoreAlarmSequenceAt(clerkPed, 9000);
+            }
+        }
+
+        const ok = await playSequenceAnim(anim.dict, anim.name, anim.duration, anim.flag, anim.rate);
+        if (!ok) return;
+    }
+}
+
+Chat.RegisterCommand('spawnrobped', async (args: string[]) => {
+    const player = mp.players.local;
+    const pos = player.position;
+    const heading = player.getHeading();
+
+    // Poziție la 2 metri în fața ta
+    const x = pos.x + Math.sin((-heading * Math.PI) / 180.0) * 2.0;
+    const y = pos.y + Math.cos((-heading * Math.PI) / 180.0) * 2.0;
+    const z = pos.z;
+
+    // Spawnăm un casier de magazin pentru comportament apropiat de robbery-urile GTA.
+    const clerkModel = mp.game.joaat("mp_m_shopkeep_01");
+    mp.game.streaming.requestModel(clerkModel);
+    while (!mp.game.streaming.hasModelLoaded(clerkModel)) {
+        await wait(10);
+    }
+
+    const clerkPed = mp.peds.new(clerkModel, new mp.Vector3(x, y, z), heading, mp.players.local.dimension);
+    await wait(500);
+
+    mp.gui.chat.push('!{ffaa00}Tintește casierul pentru a începe jaful...');
+
+    const started = await waitForAimAtPed(clerkPed, 300, 30000);
+    if (!started) {
+        mp.gui.chat.push('!{ff4444}Jaful a fost anulat: nu ai țintit casierul la timp.');
+        return;
+    }
+
+    ProgressBar.start('Robbing Register', ROBBERY_DURATION_MS, (success: boolean) => {
+        if (!clerkPed || !mp.peds.exists(clerkPed)) return;
+
+        if (!success) {
+            mp.game.ai.clearPedTasksImmediately(clerkPed.handle);
+            mp.gui.chat.push('!{ff4444}Jaful a fost anulat.');
+            return;
+        }
+
+        setClerkHandsUpState(clerkPed);
+        mp.gui.chat.push('!{00ff88}Jaful s-a încheiat.');
+    }, true);
+
+    playClerkRobberyVoice(clerkPed);
+    executeRobberySequence(clerkPed);
+}, 5);

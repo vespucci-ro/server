@@ -144,6 +144,7 @@ mp.events.add('Core:PlayerReady', () => {
 
 let SPEED_THRESHOLD_KMH = 120;
 let PRICE_PER_ONEHUNDRED = 2000;
+let MAX_SPEEDCAM_FINE = 2000;
 
 mp.events.add('playerEnterColshape', (shape) => {
     if (speedColshapes.includes(shape)) {
@@ -160,6 +161,7 @@ mp.events.add('playerEnterColshape', (shape) => {
                 // Calculăm amenda bazat pe diferența de viteză
                 let speedDiff = curSpeedKmh - SPEED_THRESHOLD_KMH;
                 let fine = Math.floor(speedDiff / 10) * (PRICE_PER_ONEHUNDRED / 10); // Exemplu ajustat
+                fine = Math.min(fine, MAX_SPEEDCAM_FINE);
 
                 mp.events.callRemote('SpeedCam:Fine', fine);
             }

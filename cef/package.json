@@ -32,6 +32,7 @@
     "@types/fluent-ffmpeg": "^2.1.27",
     "@types/leaflet": "^1.9.21",
     "astro-compress": "2.3.8",
-    "compression": "^1.8.1"
+    "compression": "^1.8.1",
+    "dseg": "^0.46.0"
   }
 }

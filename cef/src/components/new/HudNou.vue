@@ -83,7 +83,8 @@
 					</div>
 					<div class="flex flex-col items-end leading-tight">
 						<span class="text-white font-montserrat text-xs font-bold uppercase">cash</span>
-						<span class="text-white/50 font-montserrat text-sm">{{ formatMoney(Math.round(cashMoney)) }}</span>
+						<span class="text-white/50 font-montserrat text-sm">{{ formatMoney(Math.round(cashMoney))
+						}}</span>
 					</div>
 				</div>
 			</transition>
@@ -172,7 +173,7 @@
 					</div>
 				</div>
 			</transition>
-			<div v-if="hasWeaponEquipped && !showCrosshairMenu"
+			<div v-if="hasWeaponEquipped && !showCrosshairMenu && !hideCrosshair"
 				class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 pointer-events-none">
 				<svg :width="crosshairSize * 2" :height="crosshairSize * 2" viewBox="0 0 100 100"
 					class="drop-shadow-[0_0_8px_rgba(0,0,0,0.8)]">
@@ -412,7 +413,7 @@
 									<div class="flex items-center gap-2">
 										<div class="w-4 h-4 rounded-full border border-white/20"
 											:style="{ backgroundColor: draftCrosshairColor }"></div>
-										<span class="text-white/50 font-montserrat text-[10px] font-mono uppercase">{{
+										<span class="text-white/50 text-[10px] font-mono uppercase">{{
 											draftCrosshairColor
 										}}</span>
 									</div>
@@ -456,6 +457,17 @@
 								</div>
 								<input v-model.number="draftCrosshairSize" type="range" min="8" max="36"
 									class="w-full accent-[#ff3251]" />
+							</div>
+							<div class="bg-zinc-800/60 rounded-md p-3 border border-zinc-700/50">
+								<div class="flex items-center justify-between">
+									<div class="text-white/70 font-montserrat text-text-sm">Ascunde tinta</div>
+									<div @click="draftHideCrosshair = !draftHideCrosshair" 
+										class="w-10 h-5 rounded-full transition-colors relative cursor-pointer"
+										:class="draftHideCrosshair ? 'bg-[#ff3251]' : 'bg-zinc-700'">
+										<div class="absolute top-1 left-1 w-3 h-3 bg-white rounded-full transition-transform"
+											:style="{ transform: draftHideCrosshair ? 'translateX(20px)' : 'translateX(0)' }"></div>
+									</div>
+								</div>
 							</div>
 						</div>
 					</div>
@@ -741,7 +753,7 @@
 
 		<transition name="progress-bar-fade">
 			<div v-if="progressBarVisible"
-				class="fixed bottom-0 left-1/2 -translate-x-1/2 bg-red-500/0 flex flex-col w-[16vw] h-[14vh]">
+				class="fixed bottom-32 left-1/2 -translate-x-1/2 bg-red-500/0 flex flex-col w-[16vw] h-[14vh]">
 				<span class="font-soloist-straight text-[#ff2351] text-lg -skew-y-3 -skew-x-3 animate-slide-in-left">{{
 					progressBarTitle }}</span>
 				<span v-if="progressBarCanCancel"
@@ -868,20 +880,26 @@ const cnnAdDuration = 10000; // 10 seconds
 const missions = ref([])
 const keybinds = ref([])
 
+function handleHudUpdateKeybinds(keybindsJson) {
+	try {
+		keybinds.value = JSON.parse(keybindsJson);
+	} catch (e) {
+		console.error('[HudNou] Failed to parse keybinds:', e);
+	}
+}
+
+function handleHudAddCNNAd(type, content, phoneNumber, playerName, playerSurname) {
+	addCNNAd(type, content, phoneNumber, playerName, playerSurname);
+}
+
+function handleHudVoiceRange(rangeIndex) {
+	voiceRange.value = rangeIndex;
+}
+
 if (mp) {
-	mp.events.add('Hud:UpdateKeybinds', (keybindsJson) => {
-		try {
-			keybinds.value = JSON.parse(keybindsJson);
-		} catch (e) {
-			console.error('[HudNou] Failed to parse keybinds:', e);
-		}
-	});
-	mp.events.add('Hud:AddCNNAd', (type, content, phoneNumber, playerName, playerSurname) => {
-		addCNNAd(type, content, phoneNumber, playerName, playerSurname);
-	});
-	mp.events.add('hud:updateVoiceRange', (rangeIndex) => {
-		voiceRange.value = rangeIndex;
-	});
+	mp.events.add('Hud:UpdateKeybinds', handleHudUpdateKeybinds);
+	mp.events.add('Hud:AddCNNAd', handleHudAddCNNAd);
+	mp.events.add('hud:updateVoiceRange', handleHudVoiceRange);
 }
 
 missions.value.push({
@@ -1013,6 +1031,8 @@ const crosshairSize = ref(16);
 const draftSelectedCrosshair = ref(1);
 const draftCrosshairColor = ref('#ffffff');
 const draftCrosshairSize = ref(16);
+const hideCrosshair = ref(false);
+const draftHideCrosshair = ref(false);
 
 // --- Crosshair Color Picker (HSV) ---
 const chSatValBox = ref(null);
@@ -1248,21 +1268,27 @@ const publishAd = () => {
 	closePublishAdMenu();
 };
 
-if (mp) {
-	mp.events.add('Hud:OpenPublishAdMenu', () => {
-		openPublishAdMenu();
-	});
-	mp.events.add('Hud:ClosePublishAdMenu', () => {
-		closePublishAdMenu();
-	});
-}
+const handleOpenPublishAdMenu = () => {
+	openPublishAdMenu();
+};
 
-//close publishadmenu on esc
-document.addEventListener('keydown', (e) => {
+const handleClosePublishAdMenu = () => {
+	closePublishAdMenu();
+};
+
+const handlePublishAdEscapeKeydown = (e) => {
 	if (e.key === 'Escape' && showPublishAdMenu.value) {
 		closePublishAdMenu();
 	}
-});
+};
+
+if (mp) {
+	mp.events.add('Hud:OpenPublishAdMenu', handleOpenPublishAdMenu);
+	mp.events.add('Hud:ClosePublishAdMenu', handleClosePublishAdMenu);
+}
+
+//close publishadmenu on esc
+document.addEventListener('keydown', handlePublishAdEscapeKeydown);
 
 // Talk To NPC
 const talkToNpcVisible = ref(false);
@@ -1824,6 +1850,7 @@ const openCrosshairMenu = () => {
 	draftSelectedCrosshair.value = selectedCrosshair.value;
 	draftCrosshairColor.value = crosshairColor.value;
 	draftCrosshairSize.value = crosshairSize.value;
+	draftHideCrosshair.value = hideCrosshair.value;
 	// Sync HSV picker to current color
 	chHexToHsv(crosshairColor.value);
 	showCrosshairMenu.value = true;
@@ -1840,6 +1867,7 @@ const saveCrosshairSettings = () => {
 	selectedCrosshair.value = Math.max(1, Math.min(10, Number(draftSelectedCrosshair.value) || 1));
 	crosshairColor.value = draftCrosshairColor.value || '#ffffff';
 	crosshairSize.value = Math.max(8, Math.min(36, Number(draftCrosshairSize.value) || 16));
+	hideCrosshair.value = draftHideCrosshair.value;
 
 	try {
 		localStorage.setItem(
@@ -1847,7 +1875,8 @@ const saveCrosshairSettings = () => {
 			JSON.stringify({
 				preset: selectedCrosshair.value,
 				color: crosshairColor.value,
-				size: crosshairSize.value
+				size: crosshairSize.value,
+				hide: hideCrosshair.value
 			})
 		);
 	} catch (error) {
@@ -1866,6 +1895,7 @@ const loadCrosshairSettings = () => {
 		selectedCrosshair.value = Math.max(1, Math.min(10, Number(parsedSettings.preset) || 1));
 		crosshairColor.value = parsedSettings.color || '#ffffff';
 		crosshairSize.value = Math.max(8, Math.min(36, Number(parsedSettings.size) || 16));
+		hideCrosshair.value = Boolean(parsedSettings.hide);
 	} catch (error) {
 		console.error('[HudNou] Failed to load crosshair settings', error);
 	}
@@ -1964,121 +1994,180 @@ watch(
 	}
 );
 
-// MP Events for Speedometer
-if (mp) {
-	mp.events.add('speedometer', (data) => {
-		try {
-			const parsed = typeof data === 'string' ? JSON.parse(data) : data;
-			currentSpeed.value = Math.round(parsed.speedInKm || 0);
+const setTextUIVisible = (v) => {
+	showTextUI.value = v;
+};
 
-			currentRpm.value = parsed.rpm; // Convert 0-1 to 0-8000
-			currentFuel.value = Math.round(parsed.fuel ?? 100);
-			seatbeltOn.value = parsed.seatbelt || false;
-			engineOn.value = parsed.engine || false;
-			doorsLocked.value = parsed.doorsLocked || false;
-			lightsOn.value = parsed.lightsOn || false;
-			hasErrors.value = parsed.hasErrors || false;
-			brakeWorn.value = parsed.brakeWorn || false;
-			espActive.value = parsed.espActive || false;
-			espFlash.value = parsed.espFlash || false;
-			absActive.value = parsed.absActive || false;
-			absFlash.value = parsed.absFlash || false;
+const scheduleTextUIHide = (duration = 500) => {
+	if (hideTimer) clearTimeout(hideTimer);
+	hideTimer = setTimeout(() => {
+		setTextUIVisible(false);
+		hideTimer = null;
+	}, duration);
+};
 
-			// Gear mapping from server
-			if (parsed.gear !== undefined) {
-				currentGear.value = parsed.gear;
-			}
+const handleSpeedometerHudUpdate = (data) => {
+	try {
+		const parsed = typeof data === 'string' ? JSON.parse(data) : data;
+		currentSpeed.value = Math.round(parsed.speedInKm || 0);
 
-			// Drift tracking
-			const now = Date.now();
-			const isDrifting = parsed.isDrifting || false;
-			const lateralVelocity = parsed.lateralVelocity || 0;
-			const driftFailure = parsed.driftFailure || false;
-			const espIsActive = parsed.espActive || false; // Check if ESP is active from parsed data
+		currentRpm.value = parsed.rpm; // Convert 0-1 to 0-8000
+		currentFuel.value = Math.round(parsed.fuel ?? 100);
+		seatbeltOn.value = parsed.seatbelt || false;
+		engineOn.value = parsed.engine || false;
+		doorsLocked.value = parsed.doorsLocked || false;
+		lightsOn.value = parsed.lightsOn || false;
+		hasErrors.value = parsed.hasErrors || false;
+		brakeWorn.value = parsed.brakeWorn || false;
+		espActive.value = parsed.espActive || false;
+		espFlash.value = parsed.espFlash || false;
+		absActive.value = parsed.absActive || false;
+		absFlash.value = parsed.absFlash || false;
 
-			// Handle drift failure
-			if (driftFailure && driftActive.value) {
-				driftFailed.value = true;
-				// Hide failed message after 2 seconds
-				setTimeout(() => {
-					driftFailed.value = false;
-					driftActive.value = false;
-					driftDistance.value = 0;
-					driftMultiplier.value = 1;
-					driftProgress.value = 0;
-					lastMultiplier = 1;
-					if (driftDecayInterval) {
-						clearInterval(driftDecayInterval);
-						driftDecayInterval = null;
-					}
-					if (driftTimeout) {
-						clearTimeout(driftTimeout);
-						driftTimeout = null;
-					}
-				}, 2000);
-				return; // Don't process further drift logic
-			}
+		// Gear mapping from server
+		if (parsed.gear !== undefined) {
+			currentGear.value = parsed.gear;
+		}
 
-			if (isDrifting && lateralVelocity > 4.5 && currentSpeed.value > 15 && !espIsActive) {
-				// Active drifting
-				if (!driftActive.value) {
-					driftActive.value = true;
-					driftDistance.value = 0;
-					driftMultiplier.value = 1;
-					driftProgress.value = 0;
-					lastMultiplier = 1;
-					maxMultiplier = 1;
-					driftFailed.value = false;
-				}
+		// Drift tracking
+		const now = Date.now();
+		const isDrifting = parsed.isDrifting || false;
+		const lateralVelocity = parsed.lateralVelocity || 0;
+		const driftFailure = parsed.driftFailure || false;
+		const espIsActive = parsed.espActive || false; // Check if ESP is active from parsed data
 
-				// Calculate distance (approximate based on lateral velocity and time)
-				const deltaTime = (now - lastDriftUpdate) / 1000; // seconds
-				const distanceGain = lateralVelocity * deltaTime;
-				driftDistance.value += distanceGain;
-
-				// Calculate progress gain based on angle (lateral velocity)
-				// Higher lateral velocity = steeper angle = faster progress gain
-				const angleMultiplier = Math.max(1, Math.min(3, lateralVelocity / 6)); // 1x to 3x speed based on angle
-				const progressGain = angleMultiplier * deltaTime * 15; // ~15% per second at 1x, ~45% at 3x
-
-				driftProgress.value = Math.min(100, driftProgress.value + progressGain);
-
-				// Check if we reached 100% to increase multiplier
-				if (driftProgress.value >= 100 && driftMultiplier.value < 10) {
-					driftMultiplier.value++;
-					maxMultiplier = Math.max(maxMultiplier, driftMultiplier.value);
-					driftProgress.value = 0; // Reset progress for next level
-					// Trigger pulse animation
-					multiplierPulse.value = true;
-					setTimeout(() => {
-						multiplierPulse.value = false;
-					}, 300);
-				}
-
-				// Clear decay interval while actively drifting
+		// Handle drift failure
+		if (driftFailure && driftActive.value) {
+			driftFailed.value = true;
+			// Hide failed message after 2 seconds
+			setTimeout(() => {
+				driftFailed.value = false;
+				driftActive.value = false;
+				driftDistance.value = 0;
+				driftMultiplier.value = 1;
+				driftProgress.value = 0;
+				lastMultiplier = 1;
 				if (driftDecayInterval) {
 					clearInterval(driftDecayInterval);
 					driftDecayInterval = null;
 				}
+				if (driftTimeout) {
+					clearTimeout(driftTimeout);
+					driftTimeout = null;
+				}
+			}, 2000);
+			return; // Don't process further drift logic
+		}
 
-				// Reset timeout
-				if (driftTimeout) clearTimeout(driftTimeout);
+		if (isDrifting && lateralVelocity > 4.5 && currentSpeed.value > 15 && !espIsActive) {
+			// Active drifting
+			if (!driftActive.value) {
+				driftActive.value = true;
+				driftDistance.value = 0;
+				driftMultiplier.value = 1;
+				driftProgress.value = 0;
+				lastMultiplier = 1;
+				maxMultiplier = 1;
+				driftFailed.value = false;
+			}
+
+			// Calculate distance (approximate based on lateral velocity and time)
+			const deltaTime = (now - lastDriftUpdate) / 1000; // seconds
+			const distanceGain = lateralVelocity * deltaTime;
+			driftDistance.value += distanceGain;
+
+			// Calculate progress gain based on angle (lateral velocity)
+			// Higher lateral velocity = steeper angle = faster progress gain
+			const angleMultiplier = Math.max(1, Math.min(3, lateralVelocity / 6)); // 1x to 3x speed based on angle
+			const progressGain = angleMultiplier * deltaTime * 15; // ~15% per second at 1x, ~45% at 3x
+
+			driftProgress.value = Math.min(100, driftProgress.value + progressGain);
+
+			// Check if we reached 100% to increase multiplier
+			if (driftProgress.value >= 100 && driftMultiplier.value < 10) {
+				driftMultiplier.value++;
+				maxMultiplier = Math.max(maxMultiplier, driftMultiplier.value);
+				driftProgress.value = 0; // Reset progress for next level
+				// Trigger pulse animation
+				multiplierPulse.value = true;
+				setTimeout(() => {
+					multiplierPulse.value = false;
+				}, 300);
+			}
+
+			// Clear decay interval while actively drifting
+			if (driftDecayInterval) {
+				clearInterval(driftDecayInterval);
+				driftDecayInterval = null;
+			}
+
+			// Reset timeout
+			if (driftTimeout) clearTimeout(driftTimeout);
+			driftTimeout = setTimeout(() => {
+				// Determine decay speed based on drift activity
+				const someDrift = lateralVelocity > 2 && currentSpeed.value > 10;
+				const decayRate = someDrift ? 2 : 8; // Slower decay if some drift, faster if none
+
+				// Start decay when not drifting
+				driftDecayInterval = setInterval(() => {
+					driftProgress.value -= decayRate;
+
+					if (driftProgress.value <= 0) {
+						driftProgress.value = 0;
+						// Decrease multiplier
+						if (driftMultiplier.value > 1) {
+							driftMultiplier.value--;
+							driftProgress.value = 100; // Reset to 100 for previous level
+							// Trigger pulse animation
+							multiplierPulse.value = true;
+							setTimeout(() => {
+								multiplierPulse.value = false;
+							}, 300);
+						} else {
+							// Calculate reward before hiding
+							const finalDistance = driftDistance.value;
+							if (finalDistance >= 20) {
+								// Minimum 20m for reward
+								const reward = Math.round(finalDistance * maxMultiplier * 0.1);
+								driftReward.value = reward;
+								showReward.value = true;
+								// Trigger server reward
+								if (mp) {
+									mp.trigger('drift:claimReward', reward);
+								}
+								// Hide reward after 3 seconds
+								setTimeout(() => {
+									showReward.value = false;
+								}, 3000);
+							}
+							// Hide when multiplier reaches 0
+							setTimeout(() => {
+								driftActive.value = false;
+								driftDistance.value = 0;
+								driftMultiplier.value = 1;
+								lastMultiplier = 1;
+								maxMultiplier = 1;
+							}, 500);
+							if (driftDecayInterval) {
+								clearInterval(driftDecayInterval);
+								driftDecayInterval = null;
+							}
+						}
+					}
+				}, 100);
+			}, 1000); // Start decay after 1 second of no drifting
+		} else if (driftActive.value && !driftFailed.value) {
+			// No drift detected - faster decay
+			if (!driftDecayInterval && !driftTimeout) {
 				driftTimeout = setTimeout(() => {
-					// Determine decay speed based on drift activity
-					const someDrift = lateralVelocity > 2 && currentSpeed.value > 10;
-					const decayRate = someDrift ? 2 : 8; // Slower decay if some drift, faster if none
-
-					// Start decay when not drifting
 					driftDecayInterval = setInterval(() => {
-						driftProgress.value -= decayRate;
+						driftProgress.value -= 8; // Fast decay
 
 						if (driftProgress.value <= 0) {
 							driftProgress.value = 0;
-							// Decrease multiplier
 							if (driftMultiplier.value > 1) {
 								driftMultiplier.value--;
-								driftProgress.value = 100; // Reset to 100 for previous level
-								// Trigger pulse animation
+								driftProgress.value = 100;
 								multiplierPulse.value = true;
 								setTimeout(() => {
 									multiplierPulse.value = false;
@@ -2115,142 +2204,85 @@ if (mp) {
 							}
 						}
 					}, 100);
-				}, 1000); // Start decay after 1 second of no drifting
-			} else if (driftActive.value && !driftFailed.value) {
-				// No drift detected - faster decay
-				if (!driftDecayInterval && !driftTimeout) {
-					driftTimeout = setTimeout(() => {
-						driftDecayInterval = setInterval(() => {
-							driftProgress.value -= 8; // Fast decay
-
-							if (driftProgress.value <= 0) {
-								driftProgress.value = 0;
-								if (driftMultiplier.value > 1) {
-									driftMultiplier.value--;
-									driftProgress.value = 100;
-									multiplierPulse.value = true;
-									setTimeout(() => {
-										multiplierPulse.value = false;
-									}, 300);
-								} else {
-									// Calculate reward before hiding
-									const finalDistance = driftDistance.value;
-									if (finalDistance >= 20) {
-										// Minimum 20m for reward
-										const reward = Math.round(finalDistance * maxMultiplier * 0.1);
-										driftReward.value = reward;
-										showReward.value = true;
-										// Trigger server reward
-										if (mp) {
-											mp.trigger('drift:claimReward', reward);
-										}
-										// Hide reward after 3 seconds
-										setTimeout(() => {
-											showReward.value = false;
-										}, 3000);
-									}
-									// Hide when multiplier reaches 0
-									setTimeout(() => {
-										driftActive.value = false;
-										driftDistance.value = 0;
-										driftMultiplier.value = 1;
-										lastMultiplier = 1;
-										maxMultiplier = 1;
-									}, 500);
-									if (driftDecayInterval) {
-										clearInterval(driftDecayInterval);
-										driftDecayInterval = null;
-									}
-								}
-							}
-						}, 100);
-					}, 500); // Faster timeout when no drift
-				}
+				}, 500); // Faster timeout when no drift
 			}
-
-			lastDriftUpdate = now;
-
-			if (!speedoVisible.value) {
-				speedoVisible.value = true;
-			}
-		} catch (e) {
-			console.error('Speedometer data parse error:', e);
 		}
-	});
+
+		lastDriftUpdate = now;
+
+		if (!speedoVisible.value) {
+			speedoVisible.value = true;
+		}
+	} catch (e) {
+		console.error('Speedometer data parse error:', e);
+	}
+};
+
+const handleSpeedometerOff = () => {
+	speedoVisible.value = false;
+};
+
+const handleTextUIShow = (...args) => {
+	// Handle case where arguments might be a single object or JSON string
+	// args[0] = key/json, args[1] = value, args[2] = title, etc.
+	let parsedData = {
+		key: args[0],
+		value: args[1],
+		title: args[2],
+		duration: args[3],
+		extraActions: args[4] || []
+	};
+
+	if (args.length === 1 && typeof args[0] === 'string') {
+		try {
+			parsedData = JSON.parse(args[0]);
+		} catch (e) {
+			// Not JSON, treat as single key string or do nothing
+			// If it's just a key string, defaults will handle the rest
+		}
+	} else if (args.length === 1 && typeof args[0] === 'object') {
+		parsedData = args[0];
+	}
+
+	// Validate and set defaults
+	const finalKey = parsedData.key && typeof parsedData.key === 'string' ? parsedData.key : 'E';
+	const finalValue = parsedData.value && typeof parsedData.value === 'string' ? parsedData.value : 'Interact';
+	const finalTitle = parsedData.title && typeof parsedData.title === 'string' ? parsedData.title : 'Actiune';
+	const finalDuration = parsedData.duration && typeof parsedData.duration === 'number' ? parsedData.duration : 500;
+	const finalExtraActions = Array.isArray(parsedData.extraActions) ? parsedData.extraActions : [];
+
+	// Avoid flickering: if content is same and UI is visible, just extend timer
+	if (showTextUI.value && tasta.value === finalKey && text.value === finalValue) {
+		scheduleTextUIHide(finalDuration);
+		return;
+	}
+
+	// Set reactive values
+	tasta.value = finalKey;
+	text.value = finalValue;
+	titlu.value = finalTitle;
+	actions.value = [
+		{ key: finalKey, label: finalValue },
+		...finalExtraActions
+			.filter((action) => action && typeof action === 'object' && action.key && action.label)
+			.map((action) => ({
+				key: action.key,
+				label: action.label
+			}))
+	];
+
+	setTextUIVisible(true);
+	scheduleTextUIHide(finalDuration);
+};
+
+// MP Events for Speedometer
+if (mp) {
+	mp.events.add('speedometer', handleSpeedometerHudUpdate);
 
 	// fuel:hudUpdate removed — speedometer event already updates currentFuel every frame
 
-	mp.events.add('speedometerOff', () => {
-		speedoVisible.value = false;
-	});
-
-	// TextUI Events
-	const setVisible = (v) => {
-		showTextUI.value = v;
-	};
-
-	const scheduleHide = (duration = 500) => {
-		if (hideTimer) clearTimeout(hideTimer);
-		hideTimer = setTimeout(() => {
-			setVisible(false);
-			hideTimer = null;
-		}, duration);
-	};
-
-	const onShowTextUI = (...args) => {
-		// Handle case where arguments might be a single object or JSON string
-		// args[0] = key/json, args[1] = value, args[2] = title, etc.
-		let parsedData = {
-			key: args[0],
-			value: args[1],
-			title: args[2],
-			duration: args[3],
-			extraActions: args[4] || []
-		};
-
-		if (args.length === 1 && typeof args[0] === 'string') {
-			try {
-				parsedData = JSON.parse(args[0]);
-			} catch (e) {
-				// Not JSON, treat as single key string or do nothing
-				// If it's just a key string, defaults will handle the rest
-			}
-		} else if (args.length === 1 && typeof args[0] === 'object') {
-			parsedData = args[0];
-		}
-
-		// Validate and set defaults
-		const finalKey = parsedData.key && typeof parsedData.key === 'string' ? parsedData.key : 'E';
-		const finalValue = parsedData.value && typeof parsedData.value === 'string' ? parsedData.value : 'Interact';
-		const finalTitle = parsedData.title && typeof parsedData.title === 'string' ? parsedData.title : 'Actiune';
-		const finalDuration = parsedData.duration && typeof parsedData.duration === 'number' ? parsedData.duration : 500;
-		const finalExtraActions = Array.isArray(parsedData.extraActions) ? parsedData.extraActions : [];
-
-		// Avoid flickering: if content is same and UI is visible, just extend timer
-		if (showTextUI.value && tasta.value === finalKey && text.value === finalValue) {
-			scheduleHide(finalDuration);
-			return;
-		}
-
-		// Set reactive values
-		tasta.value = finalKey;
-		text.value = finalValue;
-		titlu.value = finalTitle;
-		actions.value = [
-			{ key: finalKey, label: finalValue },
-			...finalExtraActions
-				.filter((action) => action && typeof action === 'object' && action.key && action.label)
-				.map((action) => ({
-					key: action.key,
-					label: action.label
-				}))
-		];
-
-		setVisible(true);
-		scheduleHide(finalDuration);
-	};
-
-	mp.events.add('textui:show', onShowTextUI);
+	mp.events.add('speedometerOff', handleSpeedometerOff);
+	mp.events.add('textui:show', handleTextUIShow);
 
 	// HUD Update Event
 }
@@ -2344,7 +2376,7 @@ function handleKeyDown(event) {
 		}
 	}
 }
-mp.events.add('Notifications:Show', (data) => {
+const handleNotificationsShow = (data) => {
 	try {
 		const parsed = typeof data === 'string' ? JSON.parse(data) : data;
 
@@ -2352,16 +2384,21 @@ mp.events.add('Notifications:Show', (data) => {
 	} catch (e) {
 		console.error(e);
 	}
-});
+};
+
+const handleProgressbarStart = (data) => {
+	startProgress(data);
+};
+
+const handleProgressbarStop = () => {
+	cancelProgress();
+};
+
+mp.events.add('Notifications:Show', handleNotificationsShow);
 
 // Progress Bar Events
-mp.events.add('progressbar:start', (data) => {
-	startProgress(data);
-});
-
-mp.events.add('progressbar:stop', () => {
-	cancelProgress();
-});
+mp.events.add('progressbar:start', handleProgressbarStart);
+mp.events.add('progressbar:stop', handleProgressbarStop);
 // Register ESC key listener
 onMounted(() => {
 	window.addEventListener('keydown', handleKeyDown);
@@ -2377,13 +2414,28 @@ onUnmounted(() => {
 	seatbeltAudioBuckle.pause();
 	seatbeltAudioBuckle.currentTime = 0;
 
+	document.removeEventListener('keydown', handlePublishAdEscapeKeydown);
 	window.removeEventListener('keydown', handleKeyDown);
+	mp.events.remove('Hud:UpdateKeybinds', handleHudUpdateKeybinds);
+	mp.events.remove('Hud:AddCNNAd', handleHudAddCNNAd);
+	mp.events.remove('hud:updateVoiceRange', handleHudVoiceRange);
+	mp.events.remove('Hud:OpenPublishAdMenu', handleOpenPublishAdMenu);
+	mp.events.remove('Hud:ClosePublishAdMenu', handleClosePublishAdMenu);
 	mp.events.remove('Hud:Update', handleHudUpdate);
 	mp.events.remove('Hud:MarkerDistance', handleHudMarkerDistance);
 	mp.events.remove('Hud:ToggleMoney', handleHudToggleMoney);
 	mp.events.remove('Hud:WeaponUpdate', handleWeaponUpdate);
 	mp.events.remove('Hud:CompassUpdate', handleCompassUpdate);
 	mp.events.remove('Hud:OpenCrosshairMenu', openCrosshairMenu);
+	mp.events.remove('client:vehicle:speedometer:hide', handleHide);
+	mp.events.remove('client:vehicle:speedometer', handleSpeedometerEvent);
+	mp.events.remove('client:vehicle:speedometer:update', handleSpeedometerUpdateEvent);
+	mp.events.remove('speedometer', handleSpeedometerHudUpdate);
+	mp.events.remove('speedometerOff', handleSpeedometerOff);
+	mp.events.remove('textui:show', handleTextUIShow);
+	mp.events.remove('Notifications:Show', handleNotificationsShow);
+	mp.events.remove('progressbar:start', handleProgressbarStart);
+	mp.events.remove('progressbar:stop', handleProgressbarStop);
 	mp.events.remove('seatbelt:updatestatus', handleSeatbeltUpdate);
 	mp.events.remove('seatbelt:buckle', handleSeatbeltBuckle);
 });

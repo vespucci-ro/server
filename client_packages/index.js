@@ -273,6 +273,19 @@ var ClientApp = (function (exports) {
         SetFocus: (freezeControls, isVisible)=>{
             NUI.Focus = isVisible;
             mp.gui.cursor.show(freezeControls, isVisible);
+            if (isVisible) {
+                // Keep cursor instantly aligned with center-screen overlays (like Eye menu).
+                try {
+                    mp.gui.cursor.position = [
+                        0.5,
+                        0.5
+                    ];
+                } catch  {}
+                try {
+                    ;
+                    mp.game.controls.setCursorLocation?.(0.5, 0.5);
+                } catch  {}
+            }
         },
         call: (event, ...args)=>{
             browser.call(event, ...args);
@@ -1050,7 +1063,7 @@ var ClientApp = (function (exports) {
     });
 
     const Chat = {
-        commands: [],
+        commands: new Map(),
         Open: ()=>{
             NUI.SetFocus(true, true);
             NUI.call('Chat:Open');
@@ -1067,14 +1080,16 @@ var ClientApp = (function (exports) {
             NUI.call('Chat:Close');
         },
         RegisterCommand: (name, callback, adminlevel)=>{
-            Chat.commands.push({
-                name,
+            const normalized = String(name || '').trim().toLowerCase();
+            if (!normalized) return;
+            Chat.commands.set(normalized, {
+                name: normalized,
                 callback,
                 adminlevel
             });
         },
         DoesCommandExist: (name)=>{
-            return Chat.commands.some((command)=>command.name === name);
+            return Chat.commands.has(String(name || '').trim().toLowerCase());
         }
     };
     mp.keys.bind(Key.T, true, ()=>{
@@ -1085,25 +1100,28 @@ var ClientApp = (function (exports) {
         }
     });
     mp.events.add('Chat:SendMessage', (message)=>{
-        let isCommand = message.startsWith('/');
-        if (isCommand) {
-            let command = message.split(' ')[0].replace('/', '');
-            let args = message.split(' ').slice(1);
-            if (Chat.DoesCommandExist(command)) {
-                let foundCommand = Chat.commands.find((cmd)=>cmd.name === command);
-                if (foundCommand) {
-                    if (foundCommand.adminlevel > PlayerData.admin) {
-                        Chat.AddMessage('Nu ai nivelul necesar pentru a folosi aceasta comanda', 'error');
-                        return;
-                    }
-                    foundCommand.callback(args);
-                }
-            } else {
-                mp.events.callRemote('Server:Chat:SendMessage', message);
-            }
+        const normalizedMessage = String(message || '');
+        const isCommand = normalizedMessage.startsWith('/');
+        if (!isCommand) {
+            mp.events.callRemote('Server:Chat:SendMessage', normalizedMessage);
             return;
         }
-        mp.events.callRemote('Server:Chat:SendMessage', message);
+        const parts = normalizedMessage.slice(1).trim().split(/\s+/).filter(Boolean);
+        const command = String(parts[0] || '').toLowerCase();
+        const args = parts.slice(1);
+        if (!command) {
+            return;
+        }
+        const foundCommand = Chat.commands.get(command);
+        if (!foundCommand) {
+            mp.events.callRemote('Server:Chat:SendMessage', `/${command}${args.length ? ` ${args.join(' ')}` : ''}`);
+            return;
+        }
+        if (foundCommand.adminlevel > PlayerData.admin) {
+            Chat.AddMessage('Nu ai nivelul necesar pentru a folosi aceasta comanda', 'error');
+            return;
+        }
+        foundCommand.callback(args);
     });
     mp.events.add('Client:Chat:AddMessage', (message, type)=>{
         Chat.AddMessage(message, type);
@@ -1362,6 +1380,9 @@ var ClientApp = (function (exports) {
     function playAnim(dict, name, speed = 8.0, speedMultiplier = 8.0, duration = -1, flag = 1, playbackRate = 0.0, lockX = false, lockY = false, lockZ = false) {
         playSyncedAnimation(mp.players.local, dict, name, speed, speedMultiplier, duration, flag, playbackRate, lockX, lockY, lockZ);
     }
+    function playAnimOnPlayer(targetPlayer, dict, name, ...args) {
+        playSyncedAnimation(targetPlayer, dict, name, ...args);
+    }
     function stopAnim() {
         if (!mp.players.local) return;
         mp.events.callRemote('server:stopSyncedAnimation', mp.players.local.remoteId);
@@ -1409,10 +1430,10 @@ var ClientApp = (function (exports) {
         if (scenarioName === 'WORLD_HUMAN_CARRY_BOX') {
             const dict = 'anim@heists@box_carry@';
             const anim = 'idle';
-            // const loadedAnim = await requestAnimDict(dict);
-            // if (!loadedAnim) return;
-            // targetPlayer = mp.players.atRemoteId(targetRemoteId);
-            // if (!targetPlayer || targetPlayer.handle === 0) return;
+            const loadedAnim = await requestAnimDict$1(dict);
+            if (!loadedAnim) return;
+            targetPlayer = mp.players.atRemoteId(targetRemoteId);
+            if (!targetPlayer || targetPlayer.handle === 0) return;
             // Flag breakdown:
             //   1  = Loop
             //   2  = Allow player movement while playing (FIXES can't walk issue)
@@ -1455,6 +1476,7 @@ var ClientApp = (function (exports) {
     }
     function stopCarryBox() {
         stopAnimForPlayer(mp.players.local);
+        if (mp.players.local) mp.players.local.freezePosition(false);
     }
     Chat.RegisterCommand('scenario', (args)=>{
         playSyncedScenario(mp.players.local, args[0]);
@@ -1470,11 +1492,24 @@ var ClientApp = (function (exports) {
         mp.players.local.taskPlayAnim(dict, anim, 8.0, -8.0, -1, Number(flag), 0, false, false, false);
     }, 6);
 
+    var animation = /*#__PURE__*/Object.freeze({
+        __proto__: null,
+        playSyncedAnimation: playSyncedAnimation,
+        playAnim: playAnim,
+        playAnimOnPlayer: playAnimOnPlayer,
+        stopAnim: stopAnim,
+        stopAnimForPlayer: stopAnimForPlayer,
+        playSyncedScenario: playSyncedScenario,
+        startCarryBox: startCarryBox,
+        stopCarryBox: stopCarryBox
+    });
+
     let PlayerData = {};
     let allPlayersData = new Map();
     let player$1 = mp.players.local;
     let isPlayingAnimation = false;
     let alwaysShowTags = false;
+    let lastRagdollAirFixAt = 0;
     function setAlwaysShowTags(state) {
         alwaysShowTags = state;
     }
@@ -1509,15 +1544,22 @@ var ClientApp = (function (exports) {
     mp.events.add('Core:PlayerReady', ()=>{
         refreshAllPlayersData();
     });
-    mp.events.add('Core:SendToAllData', (dataJson)=>{
-        const data = JSON.parse(dataJson);
-        allPlayersData.set(data.id, data);
-    });
     mp.events.add('Core:UpdateData', (data)=>{
         PlayerData = typeof data === 'string' ? JSON.parse(data) : data;
     });
     let delKeyWasUp = true;
     mp.events.add('render', ()=>{
+        const local = mp.players.local;
+        if (local && local.handle && !local.vehicle && local.isRagdoll() && mp.game.entity.isInAir(local.handle)) {
+            const now = Date.now();
+            if (now - lastRagdollAirFixAt > 120) {
+                // Safety watchdog for rare no-gravity/freefall desync while ragdolled in air.
+                local.freezePosition(false);
+                mp.game.entity.detach(local.handle, true, false);
+                mp.game.invoke('0x4A4722448F18EEF5', local.handle, true); // SET_ENTITY_HAS_GRAVITY
+                lastRagdollAirFixAt = now;
+            }
+        }
         const delDown = mp.keys.isDown(Key.DELETE);
         // Refresh data once per key press
         if (delDown && delKeyWasUp) {
@@ -1526,43 +1568,65 @@ var ClientApp = (function (exports) {
         } else if (!delDown) {
             delKeyWasUp = true;
         }
-        if (allPlayersData.size > 0) {
-            if (alwaysShowTags || delDown) {
-                if (delDown && !isPlayingAnimation) {
-                    isPlayingAnimation = true;
-                    Core.Me('Se scarpina la ochi..');
-                    playSyncedAnimation(mp.players.local, 'anim@mp_player_intupperface_palm', 'idle_a', 8.0, 8.0, -1, 50, 0.0, false, false, false);
-                }
-                // OPTIMIZATION: Only iterate through streamed-in players
-                mp.players.forEachInStreamRange((targetPlayer)=>{
-                    const data = allPlayersData.get(targetPlayer.remoteId);
-                    if (data) {
-                        const position = targetPlayer.position;
-                        mp.game.graphics.drawText(`${data.name} (${data.dbid})~n~${data.admin > 0 ? '~p~ADMIN' : ''}`, [
-                            position.x,
-                            position.y,
-                            position.z + 1.2
-                        ], {
-                            font: 0,
-                            scale: [
-                                0.4,
-                                0.4
-                            ],
-                            outline: true,
-                            color: [
-                                255,
-                                255,
-                                255,
-                                255
-                            ]
-                        });
-                    }
-                });
-            } else if (isPlayingAnimation) {
-                isPlayingAnimation = false;
-                stopAnim();
+        const showFullTag = alwaysShowTags || delDown;
+        if (showFullTag) {
+            if (delDown && !isPlayingAnimation) {
+                isPlayingAnimation = true;
+                Core.Me('Se scarpina la ochi..');
+                playSyncedAnimation(mp.players.local, 'anim@mp_player_intupperface_palm', 'idle_a', 8.0, 8.0, -1, 50, 0.0, false, false, false);
             }
+        } else if (isPlayingAnimation) {
+            isPlayingAnimation = false;
+            stopAnim();
         }
+        // OPTIMIZATION: Use getVariable for shared data (synchronized by server)
+        mp.players.forEachInRange(mp.players.local.position, 10, (targetPlayer)=>{
+            const isAduty = targetPlayer.getVariable('aduty') === true;
+            // 1. Render Aduty Tag
+            // if (isAduty) {
+            // 	const position = targetPlayer.position;
+            // 	mp.game.graphics.drawText(`~p~ADMIN`, [position.x, position.y, position.z + 1.2], {
+            // 		font: 0,
+            // 		scale: [0.3, 0.3],
+            // 		outline: true,
+            // 		color: [255, 255, 255, 255]
+            // 	});
+            // }
+            // 2. Render normal player tag if requested
+            if (showFullTag) {
+                const name = targetPlayer.getVariable('name');
+                const dbid = targetPlayer.getVariable('dbid');
+                const admin = targetPlayer.getVariable('admin') || 0;
+                if (name) {
+                    const position = targetPlayer.position;
+                    // If they are on aduty, we draw the name slightly lower or we just don't draw the "ADMIN" part again.
+                    let textBlocks = `${name} (${dbid || '?'})`;
+                    if (admin > 0 && !isAduty) {
+                        textBlocks += `~n~~p~ADMIN`;
+                    }
+                    // Adjust Z so it doesn't overlap the aduty tag
+                    const zOffset = isAduty ? 1.0 : 1.2;
+                    mp.game.graphics.drawText(textBlocks, [
+                        position.x,
+                        position.y,
+                        position.z + zOffset
+                    ], {
+                        font: 0,
+                        scale: [
+                            0.4,
+                            0.4
+                        ],
+                        outline: true,
+                        color: [
+                            255,
+                            255,
+                            255,
+                            255
+                        ]
+                    });
+                }
+            }
+        });
     });
     // Check cuffed state on spawn
     mp.events.add('client:checkCuffedState', ()=>{
@@ -1661,17 +1725,24 @@ var ClientApp = (function (exports) {
         const rawHealth = mp.players.local.getHealth();
         // If HP is low (but alive)
         if (rawHealth <= 30 && rawHealth > 0) {
+            const local = mp.players.local;
+            const isInAnyVehicle = Boolean(mp.game.ped.isInAnyVehicle(local.handle, false));
+            const isEnteringVehicle = Boolean(mp.game.ped.isGettingIntoAVehicle(local.handle));
+            const vehicleBlockedState = isInAnyVehicle || isEnteringVehicle || !!local.vehicle;
             // A. Disable Sprint & Jump
             mp.game.controls.disableControlAction(0, 21, true); // Sprint
             mp.game.controls.disableControlAction(0, 22, true); // Jump
             // B. Ragdoll if Jump (Space) is pressed
-            if (mp.game.controls.isDisabledControlJustPressed(0, 22)) {
-                mp.players.local.setToRagdoll(3000, 3000, 0, true, true, false);
+            if (!vehicleBlockedState && mp.game.controls.isDisabledControlJustPressed(0, 22)) {
+                local.setToRagdoll(3000, 3000, 0, true, true, false);
             }
             // C. Apply Injured Walk Style
-            if (!isInjuredWalkActive && clipsetLoaded) {
-                mp.players.local.setMovementClipset(injuredClipset, 0.5);
+            if (!vehicleBlockedState && !isInjuredWalkActive && clipsetLoaded) {
+                local.setMovementClipset(injuredClipset, 0.5);
                 isInjuredWalkActive = true;
+            } else if (vehicleBlockedState && isInjuredWalkActive) {
+                local.resetMovementClipset(0.5);
+                isInjuredWalkActive = false;
             }
         } else {
             if (isInjuredWalkActive) {
@@ -1866,219 +1937,6 @@ var ClientApp = (function (exports) {
             updateCameraPosition();
         }
     });
-
-    const Config = {
-        InitialSpawn: {
-            x: 198.0115966796875,
-            y: -653.7716064453125,
-            z: 43.14073181152344,
-            heading: 132.82347106933594
-        },
-        Trucking: {
-            jobStartCooldownSeconds: 60
-        },
-        Payday: {
-            defaultSalary: 1000,
-            factionPaychecks: {
-                'Politia Romana': 8000,
-                'Spital': 7000
-            }
-        },
-        Factions: [
-            'Politia Romana',
-            'Spital'
-        ],
-        Medical: {
-            BandageHealAmount: 20,
-            MedkitHealAmount: 50
-        },
-        ThreeDMe: {
-            Distance: 20.0,
-            Duration: 5000 // Duration in milliseconds
-        },
-        ArrestData: {
-            arrest_animations: {
-                dictionary: 'mp_arrest_paired',
-                pairs: [
-                    {
-                        side: 'left',
-                        officer: 'cop_p2_back_left',
-                        suspect: 'crook_p2_back_left'
-                    },
-                    {
-                        side: 'right',
-                        officer: 'cop_p2_back_right',
-                        suspect: 'crook_p2_back_right'
-                    }
-                ],
-                looping_states: {
-                    suspect_cuffed_idle: {
-                        dict: 'mp_arresting',
-                        anim: 'idle'
-                    },
-                    suspect_cuffed_walk: {
-                        dict: 'mp_arresting',
-                        anim: 'walk'
-                    }
-                }
-            }
-        },
-        UnCuff: {
-            uncuff_animations: {
-                officer: {
-                    dict: 'mp_arresting',
-                    anim: 'a_uncuff',
-                    description: 'Officer leaning down/forward to unlock the cuffs.'
-                },
-                suspect: {
-                    dict: 'mp_arrest_paired',
-                    anim: 'exit',
-                    description: "Suspect's hands being released and moving back to sides."
-                },
-                alternative_suspect: {
-                    dict: 'get_out_of_handcuffs',
-                    anim: 'get_out_of_handcuffs_at_m',
-                    description: 'A more fluid release animation if the paired exit looks stiff.'
-                }
-            }
-        },
-        Tax: {
-            vehicleTaxRate: 0.01,
-            quickSellRate: 0.40,
-            defaultGarageSlots: {
-                car: 5,
-                motorcycle: 5,
-                boat: 5,
-                heli: 5,
-                plane: 5,
-                trailer: 5
-            },
-            shopVehiclesCanSell: false
-        },
-        AFK: {
-            defaultMaxMinutes: 120,
-            vipMaxMinutes: {
-                silver: 480,
-                gold: 960,
-                diamond: 1440
-            },
-            checkIntervalSeconds: 1,
-            triggerSeconds: 5 * 60 * 1000
-        },
-        VIP: {
-            silver: {
-                label: 'Silver',
-                chatColor: 'bg-gray-400',
-                taxFree: true,
-                addonGarageSlots: 2,
-                paydayBonus: 500,
-                jobBonus: 0.10
-            },
-            gold: {
-                label: 'Gold',
-                chatColor: 'bg-yellow-500',
-                taxFree: true,
-                addonGarageSlots: 5,
-                paydayBonus: 1500,
-                jobBonus: 0.25
-            },
-            diamond: {
-                label: 'Diamond',
-                chatColor: 'bg-cyan-400',
-                taxFree: true,
-                addonGarageSlots: 10,
-                paydayBonus: 3000,
-                jobBonus: 0.50
-            }
-        },
-        WheelOfFortune: {
-            SpinCostCash: 50000,
-            SpinCostVC: 50,
-            Prizes: [
-                {
-                    id: 'cash_15k',
-                    type: 'cash',
-                    amount: 15000,
-                    label: '15,000',
-                    icon: 'fas fa-dollar-sign',
-                    color: '#10b981',
-                    probability: 20
-                },
-                {
-                    id: 'vc_5',
-                    type: 'vc',
-                    amount: 5,
-                    label: '5 VC',
-                    icon: 'VC',
-                    color: '#ff3251',
-                    probability: 15
-                },
-                {
-                    id: 'cash_30k',
-                    type: 'cash',
-                    amount: 30000,
-                    label: '30,000',
-                    icon: 'fas fa-dollar-sign',
-                    color: '#34d399',
-                    probability: 10
-                },
-                {
-                    id: 'vc_1',
-                    type: 'vc',
-                    amount: 1,
-                    label: '1 VC',
-                    icon: 'VC',
-                    color: '#f43f5e',
-                    probability: 25
-                },
-                {
-                    id: 'cash_10k',
-                    type: 'cash',
-                    amount: 10000,
-                    label: '10,000',
-                    icon: 'fas fa-dollar-sign',
-                    color: '#059669',
-                    probability: 25
-                },
-                {
-                    id: 'car_roma',
-                    type: 'vehicle',
-                    model: 'roma',
-                    name: 'Turismo Roma',
-                    label: 'Turismo Roma',
-                    icon: '/assets/vimages/roma.png',
-                    color: '#fbbf24',
-                    probability: 1
-                },
-                {
-                    id: 'vc_10',
-                    type: 'vc',
-                    amount: 10,
-                    label: '10 VC',
-                    icon: 'VC',
-                    color: '#be123c',
-                    probability: 5
-                },
-                {
-                    id: 'cash_5k',
-                    type: 'cash',
-                    amount: 5000,
-                    label: '5,000',
-                    icon: 'fas fa-dollar-sign',
-                    color: '#047857',
-                    probability: 30
-                }
-            ]
-        },
-        Webhooks: {
-            AdminLogs: 'https://discord.com/api/webhooks/1469818966737293322/590RLjyO4Dey4X3cvN-C1bnSDfhiVgeR2TgE_ATxiTYPBCAwY8BLG5IC9P8azp0QfGTa',
-            BanAttempts: 'https://discord.com/api/webhooks/1469819028091572276/8v190kQ4bcH6DazcOX04AjrQczulWd1WKnhCEWVWBpS3UkJ58e8IFaUoLlmdr7dJ1H8q',
-            PlayerJoin: 'https://discord.com/api/webhooks/1469819065051648196/5ZN7w7jLYnvq6M-2VnpxJoZzWyVTWGhXNMR3qK0ElgfGe8nfgoIjGNsruB3ujPlTkWpk',
-            Transactions: 'https://discord.com/api/webhooks/1469819109083713698/is8DUYpfc0c-PfqSsRH8fF4yaI2Xr_tvMIKZT3uEmPvC5d33-867XSZC8QitYIDaFv2N',
-            VehicleShop: 'https://discord.com/api/webhooks/1469819147230904382/pH3Zi_JqKwqIvXzvNDQfSBsSCGaiNcgD0LiM37br17ESJ1HwgZoTbfjV-5y8YMvLTEzu',
-            Punishments: 'https://discord.com/api/webhooks/1469819186246189230/iSiUBKi-9SnKmXOW2p4LdfPc3YGrhN91uN-IksNqjBwuIIfI10nj-zrOZC7CuhDqpmhT' // All punishments
-        }
-    };
 
     const CHAR_CREATION_POS = new mp.Vector3(985.5306396484375, 58.91606521606445, 116.20152282714844);
     const CHAR_CREATION_HEADING = 4.8189849853515625;
@@ -2405,16 +2263,13 @@ var ClientApp = (function (exports) {
     mp.events.add('cl:setPlayerModel', async (model)=>{
         await loadModel(model);
     });
-    mp.events.add('cl:createCharacter', async (model, nume, prenume, varsta, inaltime, nationality, gender)=>{
-        mp.events.callRemote('sv:createCharacter', model, nume, prenume, varsta, inaltime, nationality, gender);
+    mp.events.add('cl:createCharacter', async (model, nume, prenume, varsta, inaltime, nationality, gender, characterJson = "{}")=>{
+        mp.events.callRemote('sv:createCharacter', model, nume, prenume, varsta, inaltime, nationality, gender, characterJson);
         destroyCamera();
         await fadeOut();
         restorePlayerAfterCreation();
         NUI.call('hideCharacterCreation');
         await mp.game.waitAsync(500);
-        player$1.position = new mp.Vector3(Config.InitialSpawn.x, Config.InitialSpawn.y, Config.InitialSpawn.z);
-        player$1.setHeading(Config.InitialSpawn.heading);
-        mp.events.callRemote('creation:saveClothes');
         await fadeIn();
         NUI.ToggleHud(true);
         creationActive = false;
@@ -2596,6 +2451,1399 @@ var ClientApp = (function (exports) {
         NUI.call('setClothingData', JSON.stringify(categories));
     });
 
+    let PARTICLES_FX = {
+        "core": [
+            "bul_gravel_heli",
+            "ent_dst_concrete_large",
+            "bul_wood_splinter",
+            "fire_wrecked_plane_cockpit",
+            "wheel_fric_water",
+            "proj_flare_trail",
+            "exp_grd_grenade_lod",
+            "ent_amb_fbi_cinder",
+            "muz_smoking_barrel_minigun",
+            "ent_dst_gen_gobstop",
+            "ent_dst_inflate_ball",
+            "water_splash_ped_wade",
+            "exp_grd_plane_post",
+            "ent_ray_paleto_gas_flames",
+            "eject_stungun",
+            "ent_amb_wind_grass_dir",
+            "ent_amb_steam_pipe_lgt",
+            "ped_underwater_disturb_dirt",
+            "water_boat_wash",
+            "water_splash_obj_in",
+            "blood_stab",
+            "ent_brk_metal_frag",
+            "bul_water_heli",
+            "ent_sht_oil",
+            "bul_decal_water_heli",
+            "ent_sht_water_tower",
+            "env_snow_flakes",
+            "bul_hay",
+            "trail_splash_oil",
+            "bul_sand_loose_heli",
+            "ent_sht_beer_barrel",
+            "veh_sub_crush",
+            "ent_anim_paparazzi_flash",
+            "veh_vent_heli_anh",
+            "exp_grd_petrol_pump",
+            "ent_ray_meth_fires",
+            "veh_exhaust_hidden",
+            "exp_air_molotov",
+            "ent_anim_snot_blow",
+            "water_amph_car_rev",
+            "mel_carmetal",
+            "bul_concrete",
+            "ent_anim_cig_exhale_mth_car",
+            "exp_air_rpg_lod",
+            "veh_trailer_petrol_spray",
+            "water_amph_quad_bow",
+            "env_smoke_fbi",
+            "water_splash_vehicle",
+            "blood_shark_attack",
+            "ent_dst_wood_chunky",
+            "td_blood_shotgun",
+            "exp_grd_grenade_smoke",
+            "ent_dst_elec_fire_sp",
+            "ped_foot_decal_oil",
+            "fire_wrecked_train",
+            "exp_hydrant",
+            "ent_amb_wind_leaves",
+            "ent_amb_wind_litter_swirl",
+            "wheel_fric_hard_dusty_Bike",
+            "ent_amb_tap_drip",
+            "exp_air_grenade_lod",
+            "water_splash_sub_wade",
+            "ped_foot_decal_mud",
+            "water_splash_plane_in",
+            "ent_amb_trev1_trailer_sp_s",
+            "td_blood_throat",
+            "blood_melee_punch",
+            "wheel_fric_sandWet_Bike",
+            "ent_dst_polystyrene",
+            "exp_air_molotov_lod",
+            "blood_exit",
+            "eject_minigun",
+            "wheel_fric_grass",
+            "fire_wheel_bike",
+            "fire_petroltank_car",
+            "ent_amb_water_splash_wide",
+            "veh_backfire",
+            "weap_hvy_turbulance_water",
+            "ent_amb_leaves_pine",
+            "ent_amb_fountain_double",
+            "ent_amb_exhaust_thin",
+            "ent_dst_inflate_ring",
+            "eject_auto",
+            "bang_concrete",
+            "ent_amb_wind_leaves_dir",
+            "ent_amb_rapid_dir_splash_wide",
+            "fire_petroltank_car_bullet",
+            "muz_pistol_silencer",
+            "ent_sht_gloopy_liquid",
+            "ent_sht_petrol",
+            "ent_ray_ch2_farm_resi_dble",
+            "blood_chopper",
+            "ent_amb_elec_crackle",
+            "ent_dst_gen_paper",
+            "ent_ray_train_water_wash",
+            "ent_sht_flame",
+            "ent_anim_cig_exhale_nse",
+            "exp_grd_plane_sp",
+            "veh_vent_rc",
+            "veh_vent_heli_skylift",
+            "ent_amb_fbi_smoulder_lg",
+            "ent_amb_fbi_fire_beam",
+            "ent_sht_bush_foliage",
+            "ped_foot_woodchips",
+            "ent_dst_sweet_boxes",
+            "ped_foot_sand_deep",
+            "ped_foot_gravel",
+            "ent_dst_cig_packets",
+            "ent_amb_wind_litter_dust_dir",
+            "ent_dst_wood_splinter",
+            "bul_gravel",
+            "water_amph_prop",
+            "ent_brk_concrete",
+            "ent_sht_steam",
+            "ent_amb_steam_prison",
+            "water_splash_plane_trail",
+            "ent_amb_water_drips_spawned",
+            "veh_exhaust_heli_misfire",
+            "wheel_fric_sand_LOD",
+            "exp_air_rpg_plane",
+            "water_jetski_bow1",
+            "proj_missile_trail",
+            "fire_petroltank_heli",
+            "exp_grd_plane",
+            "ent_amb_water_drips_lg",
+            "ent_amb_smoke_gaswork",
+            "proj_flare_fuse_fp",
+            "ent_amb_smoke_chicken",
+            "water_jetski_entry2",
+            "bang_mud",
+            "exp_air_rpg_plane_sp",
+            "water_boat_entry",
+            "fire_petrol_one",
+            "ent_amb_cold_air_floor",
+            "ent_col_tree_oranges",
+            "ent_amb_fbi_smoke_land_lt",
+            "ent_anim_cig_smoke",
+            "ent_amb_fbi_fire_door",
+            "fire_petroltank_truck",
+            "veh_vent_heli_frogger",
+            "ent_amb_wind_litter_dir",
+            "bul_stungun_metal",
+            "veh_respray_smoke",
+            "ent_amb_foundry_molten_pour",
+            "blood_stab_uw",
+            "veh_downwash",
+            "water_amph_quad_rev",
+            "ent_brk_sparking_wires",
+            "water_amph_car_bow",
+            "veh_panel_open_car",
+            "ent_amb_fountain_rodeo",
+            "wheel_spin_gravel",
+            "ent_amb_fbi_smoke_linger_hvy",
+            "ent_amb_torch_fire",
+            "ent_anim_leaf_blower",
+            "ent_ray_shipwreck_oil",
+            "sp_petrolcan_splash",
+            "ped_parachute_open",
+            "ent_amb_trop_fish_swarm_angel",
+            "ent_anim_street_sweep",
+            "wheel_fric_grass_bike",
+            "water_boat_rev",
+            "ent_ray_shipwreck_bubbles",
+            "bang_wood",
+            "proj_tank_trail",
+            "bul_glass",
+            "water_splash_bike_wade",
+            "ent_amb_wind_hay",
+            "glass_smash",
+            "ent_amb_tnl_bubbles_sml",
+            "ent_amb_sprinkler_crop",
+            "fire_wrecked_tank",
+            "ent_ray_pro1_water_drip",
+            "lens_bug_dirt",
+            "liquid_splash_oil",
+            "ent_amb_smoke_scrap",
+            "blood_animal_maul",
+            "bang_blood",
+            "ent_amb_water_roof_drips_thin",
+            "ent_ray_ch2_farm_fire_u_l",
+            "ent_amb_wind_litter_dust",
+            "ent_brk_gate_smoke",
+            "ent_amb_fbi_smoke_door_med",
+            "veh_prop_sub",
+            "bul_mud_heli",
+            "bul_cardboard",
+            "bul_carmetal_heli",
+            "ped_foot_dirt_dry",
+            "fire_petroltank_plane",
+            "ent_col_rocks",
+            "muz_assault_rifle",
+            "water_splash_veh_out",
+            "weap_veh_turbulance_sand",
+            "ent_amb_wind_rand_litter",
+            "ent_dst_gen_water_spray",
+            "ent_amb_butterflys_swarm",
+            "ent_amb_steam_vent_open_lgt",
+            "veh_vent_heli_cargobob",
+            "veh_light_red",
+            "water_boat_bow",
+            "env_interior_dusty",
+            "ent_amb_rapid_area_spray_hvy",
+            "bul_decal_oil",
+            "trail_splash_blood",
+            "ent_amb_jazuzzi",
+            "ped_underwater_disturb_sand",
+            "ent_dst_gen_food",
+            "water_boat_prop",
+            "ent_anim_dusty_hands",
+            "exp_grd_tankshell_lod",
+            "ent_amb_foundry_fogball",
+            "bul_glass_mini",
+            "veh_exhaust_heli_skylift",
+            "veh_panel_shut_car",
+            "fire_wrecked_heli_cockpit",
+            "ent_amb_fbi_fire_drip",
+            "bul_plastic",
+            "bul_dirt_heli",
+            "ent_amb_beach_campfire",
+            "water_splash_obj_trail",
+            "exp_grd_sticky_sp",
+            "veh_panel_shut_truck",
+            "ent_ray_finale_vault_haze",
+            "ent_amb_trop_fish_swarm_col",
+            "water_amph_car_entry",
+            "bullet_tracer_railgun",
+            "ped_blood_pool_water",
+            "weap_hvy_turbulance_dirt",
+            "fire_wrecked_car",
+            "veh_plane_eject",
+            "ent_ray_prologue_elec_crackle",
+            "exp_grd_petrol_pump_sp",
+            "ent_amb_tnl_bubbles_lge",
+            "td_blood_stab",
+            "exp_sht_flame",
+            "ent_ray_heli_aprtmnt_water",
+            "veh_exhaust_heli",
+            "muz_stungun",
+            "ent_ray_fam3_dust_motes",
+            "wheel_fric_sandWet_Tank",
+            "wheel_decal_slush",
+            "ent_amb_steam",
+            "ent_amb_rapid_rock_drips",
+            "env_wind_debris_countryside",
+            "blood_armour_heavy",
+            "water_splash_ped_out",
+            "ent_dst_rubbish",
+            "ent_amb_fbi_falling_debris_sp",
+            "muz_hunter",
+            "veh_exhaust_plane_start",
+            "muz_buzzard",
+            "veh_air_turbulance_dirt",
+            "wheel_decal_water_Bike_Deep",
+            "ent_dst_glass_bottles",
+            "fire_petrol_two",
+            "wheel_spin_mud",
+            "env_cloud",
+            "exp_grd_boat_lod",
+            "bul_glass_shotgun",
+            "water_jetski_prop",
+            "env_dust_motes_int_recycle",
+            "ent_amb_sewer_drips_lg",
+            "ent_amb_smoke_foundry",
+            "env_dust_devil_urban_sma",
+            "bul_rubber_dust",
+            "exp_grd_plane_lod",
+            "ent_brk_wood_splinter",
+            "lens_rain",
+            "veh_downwash_sand",
+            "wheel_decal_petrol_Bike",
+            "ent_amb_falling_palm_leaves",
+            "lens_noir",
+            "exp_grd_boat_sp",
+            "ent_ray_finale1_fire",
+            "scrape_plastic",
+            "ent_anim_welder",
+            "ent_anim_weed_smoke",
+            "water_splash_bike_out",
+            "veh_exhaust_spacecraft",
+            "veh_exhaust_heli_cargobob_misfire",
+            "ent_brk_steam_burst",
+            "env_gunsmoke",
+            "veh_prop_submersible",
+            "exp_extinguisher",
+            "water_boat_entry2",
+            "veh_exhaust_plane",
+            "water_boat_Tropic_bow",
+            "water_splash_ped_in",
+            "bul_leaves",
+            "ent_amb_fbi_smoke_fogball",
+            "liquid_splash_blood",
+            "weap_veh_turbulance_default",
+            "lens_smoke",
+            "env_wind_debris",
+            "lens_blaze",
+            "exp_air_blimp2_sp",
+            "env_dust_devil_urban_lrg",
+            "exp_water",
+            "ent_ray_finale_vault_sparks",
+            "weap_hvy_turbulance_default",
+            "ent_amb_steam_pipe_hvy",
+            "bul_mud",
+            "ent_amb_fire_ring",
+            "ent_ray_pro1_water_splash_spawn",
+            "ent_amb_drain_splash",
+            "ent_amb_exhaust_thick",
+            "exp_grd_molotov_lod",
+            "ent_amb_sprinkler_golf",
+            "ent_brk_tree_trunk_bark",
+            "ent_amb_rapid_dir_splash_light",
+            "ent_amb_barrel_fire",
+            "ped_foot_water",
+            "eject_auto_fp",
+            "bul_foam",
+            "water_splash_ped_bubbles",
+            "ent_col_bush_leaves",
+            "exp_grd_rpg_post",
+            "fire_map_quick",
+            "blood_mist",
+            "ped_foot_dusty",
+            "ent_amb_trop_fish_swarm_lil",
+            "wtr_rocks_wall_splash",
+            "wheel_fric_sand",
+            "shotgun_water",
+            "bul_concrete_heli",
+            "water_boat_dinghy_bow_mounted",
+            "ent_amb_fbi_fire_wall_lg",
+            "ent_amb_foundry_dust",
+            "scrape_metal",
+            "exp_hydrant_decals_sp",
+            "exp_grd_boat_spawn",
+            "ent_amb_sewer_drips_med",
+            "fire_petrol_script",
+            "ent_amb_stoner_vent_smoke",
+            "muz_alternate_star_fp",
+            "wheel_spin_leaves",
+            "ent_anim_bm_water_scp",
+            "ent_sht_molten_liquid",
+            "bul_concrete_minigun",
+            "exp_bird_crap",
+            "ent_amb_dust_motes",
+            "ent_sht_paint_cans",
+            "veh_light_amber",
+            "ent_dst_paint_cans",
+            "veh_downwash_foliage",
+            "exp_grd_train",
+            "weap_veh_turbulance_foliage",
+            "liquid_splash_gloopy",
+            "exp_air_blimp_sp",
+            "env_interior_chickenfarm",
+            "exp_sht_steam",
+            "ent_amb_falling_leaves_m",
+            "veh_plane_damage",
+            "blood_nose",
+            "muz_smoking_barrel",
+            "scrape_mud",
+            "water_boat_Suntrap_bow",
+            "ent_sht_water",
+            "ent_ray_heli_aprtmnt_l_fire",
+            "fire_wrecked_truck_vent",
+            "proj_missile_underwater",
+            "ent_col_palm_leaves",
+            "wheel_spin_water_deep",
+            "wheel_spin_blood",
+            "ent_dst_gen_liquid_burst",
+            "ent_dst_wood_planks",
+            "ent_amb_steam_vent_round",
+            "ent_brk_tree_leaves",
+            "scrape_veg",
+            "ent_amb_moths_swarm",
+            "exp_air_rpg_plane_lod",
+            "wheel_fric_gravel",
+            "td_blood_hatchet",
+            "ent_amb_peeing",
+            "bul_decal_blood",
+            "exp_air_rpg_sp",
+            "wheel_decal_water_Bike",
+            "bul_grass",
+            "ent_sht_cactus",
+            "blood_entry_head_sniper",
+            "weap_veh_turbulance_dirt",
+            "veh_oil_slick",
+            "ped_scrape_sand_underwater",
+            "ped_foot_decal_water",
+            "lens_snow",
+            "td_blood_hatchet_back",
+            "ent_amb_sprinkler_city_sml",
+            "ent_amb_insect_plane",
+            "water_boat_jetmax_bow",
+            "exp_grd_flare",
+            "wheel_fric_hard",
+            "proj_flare_fuse",
+            "muz_pistol_fp",
+            "veh_exhaust_heli_cargobob",
+            "bul_wood_splinter_heli",
+            "ent_amb_sewer_drips_spawned_lg",
+            "ent_ray_heli_aprtmnt_s_fire",
+            "ent_amb_rapid_area_spray",
+            "wheel_fric_water_Bike",
+            "sp_fbi_fire_drip_trails",
+            "ent_ray_ch2_farm_fire_dble",
+            "veh_vent_boat",
+            "exp_grd_molotov",
+            "veh_exhaust_titan",
+            "ent_amb_fbi_smoulder_sm",
+            "ent_dst_gen_plastic_cont",
+            "exp_grd_vehicle_lod",
+            "wheel_spin_grass",
+            "lens_water_run",
+            "ent_dst_office_paper",
+            "wheel_fric_leaves_Bike",
+            "ent_amb_wind_grass",
+            "liquid_splash_petrol",
+            "veh_train_sparks",
+            "ent_dst_gen_cardboard",
+            "water_splash_whale_wade",
+            "ent_amb_sparking_wires",
+            "scrape_sand_underwater",
+            "ent_dst_plant_leaves",
+            "ent_brk_lamppost_base",
+            "ent_amb_waterfall_splash_p",
+            "liquid_splash_pee",
+            "wheel_fric_gravel_LOD",
+            "muz_smoking_barrel_shotgun",
+            "bul_paper",
+            "muz_rpg",
+            "ped_foot_gravel_deep",
+            "bul_brick",
+            "mel_concrete",
+            "ent_ray_heli_aprtmnt_embers",
+            "bul_glass_tv",
+            "wheel_decal_mud",
+            "liquid_splash_paint",
+            "ent_amb_fbi_light_door",
+            "muz_smoking_barrel_fp",
+            "veh_exhaust_start_bike",
+            "water_splash_veh_in",
+            "fire_wrecked_plane",
+            "ent_ray_tanker_petrol_spray",
+            "ent_amb_wind_hay_dir",
+            "ent_amb_candle_flame",
+            "muz_assault_rifle_fp",
+            "ped_foot_chickenfarm",
+            "exp_grd_grenade",
+            "ent_amb_wfall_splash_sml",
+            "exp_grd_vehicle_spawn",
+            "ent_dst_electrical",
+            "bul_carmetal",
+            "veh_slipstream",
+            "exp_grd_boat",
+            "ent_amb_leaves_oak_g",
+            "wheel_fric_hard_dusty_Tank",
+            "water_jetski_bow1_mounted",
+            "veh_vent_plane_duster",
+            "fire_wrecked_truck",
+            "ent_amb_wind_tree_leaves",
+            "water_cannon_jet",
+            "ent_ray_ch2_farm_smoke_dble",
+            "ent_ray_heli_aprtmnt_exp",
+            "env_dust_devil_rural_sma",
+            "ent_dst_concrete",
+            "ent_ray_heli_aprtmnt_sprk_wrs",
+            "env_wind_debris_city",
+            "ent_sht_blood",
+            "exp_grd_propane",
+            "veh_vent_plane_lazer",
+            "fire_wrecked_bike",
+            "veh_panel_shut_tank",
+            "water_boat_exit",
+            "bang_sand_underwater",
+            "ent_sht_paper_bails",
+            "ent_amb_smoke_general",
+            "blood_entry_shotgun",
+            "ent_dst_upholstery",
+            "veh_exhaust_velum",
+            "ent_amb_elec_crackle_sp",
+            "_fog_plane",
+            "exp_grd_sticky_lod",
+            "blood_entry_sniper",
+            "wheel_decal_mud_Bike",
+            "fire_object",
+            "proj_disturb_dust",
+            "bullet_shotgun_tracer",
+            "ent_ray_ch2_farm_fire_l_l_l",
+            "ent_amb_foundry_heat_haze",
+            "ent_dst_donuts",
+            "wheel_fric_sandWet_LOD",
+            "water_splash_sub_in",
+            "veh_wind_litter_dir",
+            "ent_amb_cig_smoke_linger",
+            "ent_dst_hobo_trolley",
+            "shark_underwater_trails",
+            "ent_anim_pneumatic_drill",
+            "ped_breath_water",
+            "bul_chickenfarm",
+            "proj_grenade_trail",
+            "exp_grd_vehicle_post",
+            "weap_hvy_turbulance_sand",
+            "ent_col_electrical",
+            "veh_exhaust_vulkan",
+            "veh_plane_propeller_destroy",
+            "scr_fbi_falling_dust",
+            "proj_grenade_smoke",
+            "scr_agency3b_sprinkler_off",
+            "ent_brk_blood",
+            "exp_grd_bzgas_smoke",
+            "ent_sht_petrol_fire",
+            "ent_amb_water_drips_spawned_lg",
+            "ent_amb_abattoir_saw_blood",
+            "bul_decal_water",
+            "veh_exhaust_truck_rig",
+            "ent_amb_snow_mist_upper",
+            "wheel_decal_water_Tank",
+            "ent_amb_fbi_falling_debris",
+            "ent_dst_elec_fire",
+            "env_dust_motes_int_hvy",
+            "exp_grd_petrol_pump_spawn",
+            "fire_wrecked_car_vent",
+            "water_splash_shark_wade",
+            "veh_panel_shut_feltzer2010",
+            "wheel_fric_gravel_Bike",
+            "ent_dst_newspaper",
+            "ent_brk_wood_planks",
+            "mel_glass",
+            "blood_headshot",
+            "ent_dst_wet_sand",
+            "blood_throat",
+            "fire_wrecked_boat",
+            "trail_splash_water",
+            "ent_anim_bm_water_mist",
+            "ent_amb_fly_zapped_spawned",
+            "exp_grd_rpg_sp",
+            "env_bar_haze",
+            "exp_grd_sticky",
+            "veh_petrol_leak_bullet",
+            "sp_ent_sparking_wires",
+            "exp_grd_gas_can",
+            "ent_amb_sewer_drips_spawned",
+            "ent_amb_sprinkler_city",
+            "water_splash_sub_out",
+            "ent_amb_fbi_smoke_ramp_lt",
+            "veh_exhaust_tug",
+            "glass_windscreen",
+            "ent_dst_elec_crackle",
+            "proj_molotov_flame_fp",
+            "eject_heli_gun",
+            "ent_sht_extinguisher",
+            "ent_amb_stoner_dust_drop",
+            "ent_anim_gardener_plant",
+            "wheel_fric_hard_tank",
+            "veh_panel_open_carHK",
+            "water_splash_animal_wade",
+            "fire_wheel",
+            "veh_light_red_trail",
+            "ent_amb_falling_cherry_bloss",
+            "ped_foot_decal_petrol",
+            "ent_dst_inflatable",
+            "bang_carmetal",
+            "wtr_sea_pole_splash",
+            "bang_blood_car",
+            "ent_amb_vent_haze_sm",
+            "water_splash_ped",
+            "ent_amb_int_fireplace_sml",
+            "muz_tank",
+            "ent_amb_pro_elec_fires",
+            "wheel_decal_oil_Bike",
+            "veh_wingtip",
+            "ent_sht_cardboard",
+            "exp_grd_vehicle_sp",
+            "proj_laser_player",
+            "ent_amb_river_splash_gen",
+            "exp_grd_tankshell",
+            "ent_amb_foundry_steam",
+            "water_jetski_rev",
+            "ped_parachute_trail",
+            "env_interior_foundry",
+            "ent_amb_water_drips_med",
+            "rim_fric_hard",
+            "wheel_fric_grass_LOD",
+            "ent_brk_coins",
+            "ent_amb_rapid_dir_spray",
+            "veh_sub_dive",
+            "ent_amb_fbi_fire_fogball",
+            "ent_anim_animal_graze",
+            "exp_air_blimp",
+            "muz_minigun_alt",
+            "ent_amb_stoner_falling_wchips",
+            "wheel_decal_water_deep",
+            "exp_grd_rpg_plane_sp",
+            "veh_exhaust_truck",
+            "blood_mist_prop",
+            "env_wind_debris_woodland",
+            "bullet_tracer_jet",
+            "ent_amb_leaves_ficus_g",
+            "veh_overturned_exhaust",
+            "blood_entry",
+            "eject_shotgun",
+            "muz_alternate_star",
+            "sp_fire_trail_heli",
+            "ent_brk_uprooted",
+            "ent_amb_foundry_steam_spawn",
+            "ent_amb_int_waterfall_splash",
+            "exp_grd_barrel",
+            "exp_grd_vehicle",
+            "ent_amb_wind_litter",
+            "muz_shotgun",
+            "ent_ray_heli_aprtmnt_h_fire",
+            "veh_downwash_dirt",
+            "water_jetski_exit",
+            "exp_grd_rpg_lod",
+            "weap_petrol_can",
+            "fire_ped_smoulder",
+            "ent_amb_fly_zapped",
+            "veh_air_debris",
+            "ent_sht_dust",
+            "veh_panel_open_truck",
+            "ent_amb_fbi_fire_dub_door",
+            "wheel_fric_sand_Bike",
+            "wheel_fric_leaves",
+            "env_dust_devil_rural_lrg",
+            "bullet_tracer",
+            "ent_dst_chick_carcass",
+            "ent_amb_sewer_drips_sm",
+            "wheel_burnout",
+            "scrape_sand",
+            "ent_amb_cockroach_swarm",
+            "ent_amb_generator_smoke",
+            "muz_laser",
+            "env_gunsmoke_paper_factory",
+            "veh_vent_heli",
+            "ent_amb_river_mist_gen",
+            "ent_amb_insect_swarm",
+            "bul_tarmac_heli",
+            "muz_smoking_barrel_rocket",
+            "ent_amb_fire_gaswork",
+            "ent_amb_cluckb_steam",
+            "water_amph_quad_entry",
+            "ent_col_tree_leaves",
+            "ent_amb_stoner_woodchip_drop",
+            "water_splash_veh_trail",
+            "ent_dst_inflate_ball_clr",
+            "exp_grd_gren_sp",
+            "wheel_fric_leaves_Tank",
+            "weap_extinguisher",
+            "env_wind_debris_desert",
+            "ent_brk_banknotes",
+            "ent_amb_fountain_mansion2",
+            "ent_amb_stoner_rubble_drop",
+            "ped_foot_bushes",
+            "ent_amb_sol1_plane_wreck",
+            "wheel_fric_mud_Bike",
+            "veh_wheel_burst",
+            "fire_vehicle",
+            "ent_anim_cig_exhale_mth",
+            "ped_water_drips",
+            "ent_ray_paleto_gas_plume_amb_L",
+            "eject_pistol",
+            "glass_side_window_PC",
+            "water_splash_plane_wade",
+            "ent_amb_cockroaches",
+            "ped_bang_sand_underwater",
+            "veh_exhaust_plane_misfire",
+            "ent_dst_pineapple",
+            "ped_foot_water_puddle",
+            "ent_amb_bubble_stream",
+            "ped_wade_mud",
+            "ent_dst_metal_frag",
+            "water_splash_bicycle_out",
+            "ent_amb_fbi_live_wires",
+            "veh_air_turbulance_sand",
+            "eject_shotgun_fp",
+            "exp_grd_plane_spawn",
+            "mp_parachute_smoke",
+            "_fog_foundry",
+            "ent_dst_mail",
+            "weap_hvy_turbulance_foliage",
+            "ent_amb_abattoir_carcass",
+            "ent_anim_hen_flee",
+            "ent_col_falling_snow",
+            "exp_sht_extinguisher",
+            "ent_dst_crispbags",
+            "wheel_spin_sand",
+            "water_boat_LOD",
+            "ent_sht_beer_containers",
+            "veh_exhaust_start",
+            "ent_amb_wfall_splash_lg",
+            "ent_amb_fbi_smoke_creep",
+            "bang_metal",
+            "fire_ped_limb",
+            "water_amph_quad_bow_mounted",
+            "ent_amb_water_drips_dam_med",
+            "veh_air_turbulance_foliage",
+            "ent_amb_trop_fish_swarm",
+            "ent_ray_heli_aprtmnt_s_fire_sq",
+            "ent_anim_cig_exhale_nse_car",
+            "veh_exhaust_misfire",
+            "bullet_tracer_mg",
+            "wheel_fric_gravel_Tank",
+            "ent_amb_fbi_smoke_door_lt",
+            "proj_molotov_trail",
+            "veh_vent_plane",
+            "veh_light_clear",
+            "scrape_dirt_dry",
+            "ent_amb_fbi_smoke_land_hvy",
+            "fire_wrecked_rc",
+            "wheel_decal_petrol",
+            "ent_ray_paleto_gas_plume_amb",
+            "water_cannon_spray",
+            "ent_amb_cold_air_vent",
+            "bul_stungun",
+            "wheel_decal_sand_deep",
+            "blood_mouth",
+            "veh_exhaust_cuban800",
+            "proj_laser_enemy",
+            "water_splash_plane_out",
+            "ent_amb_wfall_splash_med",
+            "ent_amb_falling_leaves_l",
+            "fire_wrecked_heli",
+            "ent_brk_cactus",
+            "liquid_splash_water",
+            "bang_dirt_dry",
+            "proj_rpg_trail",
+            "water_heli_blades",
+            "bul_plaster_brittle",
+            "env_wind_sand_dune",
+            "ent_amb_fbi_fire_lg",
+            "fire_wrecked_tank_cockpit",
+            "eject_sniper_amrifle",
+            "bul_decal_mud",
+            "bul_brick_heli",
+            "scrape_blood_car",
+            "wheel_spin_water",
+            "ent_amb_water_drips_sm",
+            "ent_amb_fbi_smoke_stair_gather",
+            "wheel_decal_oil",
+            "veh_faggio_exhaust",
+            "td_blood_melee_blunt",
+            "wheel_fric_mud",
+            "lens_test",
+            "ent_amb_floating_debris",
+            "ent_col_gen_tree_dust",
+            "weap_heist_flare_trail",
+            "bang_hydraulics",
+            "exp_air_plane_rpg_spawn",
+            "ent_ray_heli_aprtmnt_silt",
+            "ent_amb_smoke_foundry_white",
+            "wheel_decal_blood_Bike",
+            "wheel_decal_mud_Tank",
+            "ent_amb_trev1_trailer_sp_f",
+            "ent_amb_dry_ice_vent",
+            "sp_foundry_sparks",
+            "ent_amb_waterfall_pool",
+            "muz_smg",
+            "eject_pistol_fp",
+            "scr_fbi_ground_debris",
+            "env_stripclub_haze",
+            "blood_stungun",
+            "veh_wingtip_cargo",
+            "bul_bushes",
+            "bang_plastic",
+            "ent_amb_stoner_falling_debris",
+            "ent_sht_extinguisher_water",
+            "fire_map",
+            "ent_amb_fountain_pour",
+            "weap_veh_turbulance_water",
+            "weap_smoke_grenade",
+            "water_splash_generic",
+            "scrape_blood",
+            "ent_amb_moths_cupboard",
+            "bul_glass_heli",
+            "ent_amb_smoke_factory_white",
+            "muz_railgun",
+            "exp_air_rpg",
+            "eject_sniper",
+            "veh_vent_plane_titan",
+            "ent_sht_rubbish",
+            "water_jetmax_exit",
+            "wheel_fric_sand_Tank",
+            "ent_amb_trevor_tap_drip",
+            "veh_exhaust_cargo",
+            "td_blood_pistol",
+            "ent_amb_fbi_smoke_ramp_hvy",
+            "veh_debris_trail",
+            "wtr_rocks_rnd_splash",
+            "ent_ray_fin_petrol_splash",
+            "veh_exhaust_trailer_chimney",
+            "fire_wrecked_bus",
+            "veh_exhaust_afterburner",
+            "ent_amb_fbi_smoke_ramp_med",
+            "exp_grd_rpg_spawn",
+            "ent_dst_snow_tombs",
+            "exp_grd_rpg_plane",
+            "ent_amb_steam_vent_open_hvy",
+            "glass_shards",
+            "ent_sht_telegraph_pole",
+            "ent_dst_rocks",
+            "ent_amb_steam_vent_rnd_hvy",
+            "ent_amb_fbi_smoke_land_med",
+            "ent_amb_smoke_factory",
+            "eject_smg_fp",
+            "ent_dst_box_noodle",
+            "ent_amb_wind_litter_dust_swirl",
+            "exp_air_grenade",
+            "ent_amb_acid_bath",
+            "blood_melee_blunt",
+            "fire_petroltank_boat",
+            "fire_ped_body",
+            "blood_armour",
+            "ent_dst_bread",
+            "water_splash_veh_wade",
+            "ent_amb_fbi_door_smoke",
+            "ent_amb_fbi_smoke_door_hvy",
+            "ped_wade_sand",
+            "exp_air_blimp2",
+            "veh_vent_bike",
+            "veh_rotor_break_tail",
+            "scrape_concrete",
+            "muz_pistol",
+            "water_boat_dinghy_bow",
+            "ent_brk_sparking_wires_sp",
+            "ped_breath",
+            "ent_amb_stoner_landing",
+            "ped_underwater_trails",
+            "bul_sand_loose",
+            "ped_foot_decal_blood",
+            "water_splash_bicycle_in",
+            "lens_water",
+            "veh_wheel_puncture",
+            "veh_wheel_puncture_rc",
+            "wheel_spin_sandWet",
+            "ent_amb_fbi_fire_sm",
+            "water_splash_bike_trail",
+            "ped_breath_scuba",
+            "ent_ray_paleto_gas_window_fire",
+            "water_splash_bicycle_trail",
+            "blood_fall",
+            "env_wind_debris_mountain",
+            "ent_dst_pumpkin",
+            "ent_amb_water_roof_pour_long",
+            "sp_fire_trail_plane",
+            "wheel_fric_dusty_LOD",
+            "ent_amb_waterfall_runoff",
+            "ent_dst_ceramics",
+            "wheel_decal_sand_wet_deep",
+            "veh_sub_leak",
+            "ent_amb_water_roof_pour",
+            "ent_dst_egg_mulch",
+            "wheel_decal_puddle",
+            "wheel_fric_hard_Bike",
+            "ent_dst_gen_choc",
+            "proj_molotov_flame",
+            "env_smoke_fbi_thin",
+            "ent_dst_litter",
+            "water_splash_bicycle_wade",
+            "scr_agency3b_sprinkler_on",
+            "water_amph_car_bow_mounted",
+            "veh_exhaust_boat",
+            "veh_air_turbulance_water",
+            "fire_extinguish",
+            "wheel_fric_hard_dusty",
+            "ped_blood_drips",
+            "veh_air_turbulance_default",
+            "ent_anim_blown_radiator",
+            "bul_grass_heli",
+            "ent_amb_fly_swarm",
+            "exp_grd_rpg",
+            "ent_amb_falling_leaves_s",
+            "ent_anim_bbq",
+            "veh_oil_leak",
+            "ent_amb_rapid_dir_splash",
+            "muz_smg_fp",
+            "bul_dirt",
+            "bul_decal_petrol",
+            "bul_tarmac",
+            "fire_petroltank_bike",
+            "ent_amb_vent_haze_lg",
+            "veh_downwash_water",
+            "ped_foot_sand_wet_deep",
+            "wheel_decal_blood",
+            "env_fog",
+            "blood_wheel",
+            "veh_petrol_leak_bike",
+            "ent_amb_int_waterfall_runoff",
+            "ent_dst_glass_bulb",
+            "env_dust_motes",
+            "ent_sht_electrical_box",
+            "ent_amb_fbi_smoke_edge_lip",
+            "ent_amb_fbi_smoke_linger_lt",
+            "ent_amb_water_roof_drips",
+            "ent_dst_dust",
+            "ent_amb_int_fireplace",
+            "wheel_decal_water",
+            "ent_amb_wind_leaves_swirl",
+            "ent_dst_rocks_small",
+            "fire_map_slow",
+            "ent_amb_waterfall_splash",
+            "ent_amb_dry_ice_area",
+            "fire_petrol_pool",
+            "water_splash_bike_in",
+            "ent_anim_fish_flee_bubbles",
+            "bang_sand",
+            "fire_petrol_half",
+            "ent_anim_cig_smoke_car",
+            "ent_amb_fbi_fire_wall_sm",
+            "veh_petrol_leak",
+            "ent_dst_inflate_lilo",
+            "eject_sniper_heavy",
+            "exp_grd_petrol_pump_post",
+            "env_smoke_grenade",
+            "bul_water",
+            "ent_sht_feathers",
+            "ent_brk_champagne_case",
+            "ent_anim_fish_breath_bubbles",
+            "wheel_fric_grass_Tank",
+            "glass_side_window",
+            "ent_ray_prologue_elec_crackle_sp",
+            "trail_splash_petrol",
+            "muz_minigun",
+            "ped_wade_sand_wet",
+            "wheel_decal_puddle_Bike",
+            "water_boat_Marques_bow",
+            "veh_exhaust_car",
+            "ent_amb_snow_mist_base",
+            "ped_parachute_canopy_trail",
+            "ent_amb_foundry_arc_heat",
+            "veh_rotor_break"
+        ],
+        "core_snow": [
+            "wheel_fric_snow",
+            "cs_mich1_spade_dirt_throw",
+            "scrape_snow",
+            "lens_snow",
+            "bul_snow",
+            "bang_snow",
+            "wheel_fric_snow_Bike",
+            "wheel_fric_snow_loose",
+            "cs_mich1_spade_dirt_impact",
+            "cs_mich1_spade_dirt_trail",
+            "wheel_spin_snow",
+            "veh_roof_snow",
+            "ped_wade_snow",
+            "ped_foot_snow",
+            "wheel_fric_snow_LOD"
+        ],
+        "cut_agencyheist": [
+            "sp_petrolcan_splash_CS",
+            "cs_agency_toaster_smoke",
+            "cs_weap_petrol_can"
+        ],
+        "cut_amb_tv": [
+            "cs_amb_tv_peeing",
+            "liquid_splash_pee",
+            "cs_mich1_lighter_flame",
+            "cs_amb_tv_book_burn",
+            "cs_amb_tv_sauna_steam",
+            "cs_mich1_lighter_sparks"
+        ],
+        "cut_armenian1": [
+            "cs_arm2_muz_smg",
+            "cs_ped_foot_dusty"
+        ],
+        "cut_armenian2": [
+            "eject_minigun",
+            "eject_auto",
+            "muz_assault_rifle",
+            "cs_bike_exhaust",
+            "blood_entry",
+            "eject_pistol",
+            "muz_smg",
+            "muz_pistol",
+            "veh_exhaust_car"
+        ],
+        "cut_bigscore": [
+            "cs_dry_ice_point",
+            "cs_dry_ice_freezer_floor",
+            "cs_dry_ice_freezer_door"
+        ],
+        "cut_carsteal1": [
+            "cs_wheel_fric_sand_Bike",
+            "veh_exhaust_car"
+        ],
+        "cut_carsteal5": [
+            "cs_car2_bang_blood",
+            "veh_exhaust_car"
+        ],
+        "cut_chinese1": [
+            "cs_ch1_bourbon_pour",
+            "cs_dry_ice_point",
+            "cs_ch1_veh_exhaust_car",
+            "cs_head_kick_blood",
+            "cs_cig_exhale_mouth",
+            "cs_cig_smoke",
+            "cs_dry_ice_freezer_floor",
+            "cs_dry_ice_freezer_door",
+            "cs_cig_exhale_nose",
+            "cs_ch1_head_bang_blood"
+        ],
+        "cut_exile1": [
+            "ent_amb_sparking_wires_sm_sp",
+            "cs_ex1_plane_spark_L",
+            "cs_ex1_plane_spark_R",
+            "ent_amb_peeing",
+            "liquid_splash_pee",
+            "bul_carmetal",
+            "bullet_shotgun_tracer",
+            "cs_ex1_plane_debris_trail",
+            "cs_ex1_wing_smoulder",
+            "eject_shotgun",
+            "cs_ex1_plane_break_L",
+            "muz_shotgun",
+            "cs_ex1_plane_impacts",
+            "cs_ex1_sparking_wires_sm",
+            "cs_ex1_plane_break_R",
+            "cs_ex1_elec_malfunction",
+            "muz_pistol",
+            "cs_ex1_cargo_fire"
+        ],
+        "cut_exile2": [
+            "cs_exile2_gas_liquid_pour",
+            "wheel_fric_sand",
+            "cs_fridge_door_cold_mist",
+            "cs_ex2_jeep_crash",
+            "sp_petrolcan_splash_CS",
+            "cs_exile2_iron_steam",
+            "scr_ex2_jeep_engine_fire",
+            "cs_weap_petrol_can"
+        ],
+        "cut_exile3": [
+            "cs_ex3_wheel_spin",
+            "cs_ex1_water_body",
+            "cs_ex1_water_box",
+            "cs_ex3_sand_dust",
+            "cs_ex1_water_arms",
+            "cs_ex3_water_drips"
+        ],
+        "cut_extreme": [
+            "cs_extr_bang_dirt",
+            "cs_ped_foot_dusty"
+        ],
+        "cut_family1": [
+            "cs_cig_smoke_stub_out",
+            "cs_cig_exhale_mouth",
+            "cs_cig_smoke",
+            "cs_fam6_hair_snip",
+            "cs_mich1_lighter_flame",
+            "cs_cig_exhale_nose",
+            "cs_fam1_bourbon_pour",
+            "cs_mich1_lighter_sparks",
+            "veh_exhaust_car"
+        ],
+        "cut_family2": [
+            "cs_cig_smoke_stub_out",
+            "cs_cig_exhale_mouth",
+            "cs_cig_smoke_inhale",
+            "cs_cig_smoke",
+            "cs_fam2_radio_splash",
+            "cs_fam2_foot_sand",
+            "cs_fam2_ped_splash",
+            "ped_water_drips",
+            "cs_cig_exhale_nose",
+            "cs_fam2_ped_water_splash",
+            "cs_water_splash_jetski"
+        ],
+        "cut_family3": [
+            "cs_fam3_drool_drip",
+            "cs_cig_smoke",
+            "cs_fam3_brk_pot_plant",
+            "cs_fam3_cig_exhale_mouth",
+            "cs_mich1_lighter_flame",
+            "cs_cig_exhale_nose",
+            "cs_mich1_lighter_sparks"
+        ],
+        "cut_family4": [
+            "cs_fam4_fridge_door",
+            "cs_fam4_juice_pour",
+            "cs_fam4_water_pour",
+            "cs_fam4_juice_spit",
+            "cs_fam4_juice_splash",
+            "cs_fam4_shot_chandelier",
+            "cs_fam4_whiskey_splash",
+            "wheel_decal_water_deep",
+            "cs_fam4_liquid_broccoli",
+            "cs_fam4_juice_shot",
+            "cs_fam4_whiskey_pour",
+            "water_splash_veh_wade",
+            "muz_pistol"
+        ],
+        "cut_family5": [
+            "cs_fam5_water_splash_ped_out",
+            "cs_fam5_water_splash_ped",
+            "cs_alien_light_bed",
+            "cs_fam5_bourbon_pour",
+            "cs_alien_hand_light",
+            "cs_cig_exhale_mouth",
+            "cs_cig_smoke",
+            "cs_fam5_water_splash_ped_in",
+            "ped_breath_water",
+            "cs_fam4_whiskey_splash",
+            "cs_mich1_lighter_flame",
+            "cs_cig_exhale_nose",
+            "cs_fam5_ped_water_drips",
+            "cs_fam5_water_splash_ped_wade",
+            "ped_underwater_trails",
+            "cs_fam5_michael_pool_splash",
+            "cs_mich1_lighter_sparks"
+        ],
+        "cut_fbi2": [
+            "cs_fib2_blood_hand",
+            "veh_downwash",
+            "ped_foot_dirt_dry"
+        ],
+        "cut_fbi3": [
+            "cs_wheel_fric_sand_Bike",
+            "cs_cig_exhale_mouth",
+            "cs_cig_smoke",
+            "cs_mich1_lighter_flame",
+            "cs_cig_exhale_nose",
+            "cs_mich1_lighter_sparks",
+            "cs_fib3_syringe"
+        ],
+        "cut_fbi4": [
+            "cs_water_stone_throw"
+        ],
+        "cut_fbi5a": [
+            "cs_fbi5a_blood_entry",
+            "wheel_fric_sand",
+            "cs_fbi5a_muz_pistol",
+            "ped_talk_water",
+            "cs_trev1_dusty_kick",
+            "ped_water_drips"
+        ],
+        "cut_fbi5b": [
+            "ped_foot_dusty",
+            "cs_cig_exhale_mouth",
+            "cs_cig_smoke",
+            "cs_cig_exhale_nose"
+        ]
+    };
+    const FLAME_PRESETS = {
+        small: {
+            scale: 0.9,
+            intervalMs: 110,
+            lightRange: 1.8,
+            lightIntensity: 2.1
+        },
+        normal: {
+            scale: 1.4,
+            intervalMs: 95,
+            lightRange: 2.2,
+            lightIntensity: 2.6
+        },
+        big: {
+            scale: 2.1,
+            intervalMs: 85,
+            lightRange: 2.8,
+            lightIntensity: 3.1
+        },
+        huge: {
+            scale: 3.0,
+            intervalMs: 75,
+            lightRange: 3.5,
+            lightIntensity: 3.8
+        },
+        insane: {
+            scale: 4.0,
+            intervalMs: 70,
+            lightRange: 4.2,
+            lightIntensity: 4.6
+        }
+    };
+    const EXHAUST_BONES = [
+        'exhaust',
+        'exhaust_2',
+        'exhaust_3',
+        'exhaust_4',
+        'exhaust_5',
+        'exhaust_6'
+    ];
+    let flameDebugEnabled = false;
+    let flameLastAt = 0;
+    let flamePreset = FLAME_PRESETS.normal;
+    let flameColor = {
+        r: 1.0,
+        g: 0.71,
+        b: 0.2
+    };
+    const clamp$3 = (value, min, max)=>Math.max(min, Math.min(max, value));
+    const randomInRange = (min, max)=>min + Math.random() * (max - min);
+    const ensurePtfxDict$1 = (dict)=>{
+        if (!mp.game.streaming.hasNamedPtfxAssetLoaded(dict)) {
+            mp.game.streaming.requestNamedPtfxAsset(dict);
+            return false;
+        }
+        return true;
+    };
+    const parseHexColorToRgb01 = (hexRaw)=>{
+        const safe = String(hexRaw || '').trim().replace('#', '');
+        if (!/^[0-9A-Fa-f]{6}$/.test(safe)) {
+            return {
+                r: 1,
+                g: 1,
+                b: 1
+            };
+        }
+        const r = parseInt(safe.slice(0, 2), 16) / 255;
+        const g = parseInt(safe.slice(2, 4), 16) / 255;
+        const b = parseInt(safe.slice(4, 6), 16) / 255;
+        return {
+            r: clamp$3(r, 0, 1),
+            g: clamp$3(g, 0, 1),
+            b: clamp$3(b, 0, 1)
+        };
+    };
+    const getSpawnPointInFront = ()=>{
+        const player = mp.players.local;
+        const heading = player.getHeading() * Math.PI / 180;
+        const distance = randomInRange(3, 4);
+        const forwardX = -Math.sin(heading);
+        const forwardY = Math.cos(heading);
+        const pos = player.position;
+        return new mp.Vector3(pos.x + forwardX * distance, pos.y + forwardY * distance, pos.z + 0.35);
+    };
+    const openParticleFxTester = ()=>{
+        NUI.call('ParticleFxTester:Open', JSON.stringify(PARTICLES_FX));
+        NUI.SetFocus(true, true);
+    };
+    let particleFxPreviewHandle = null;
+    const stopParticleFxTesterPreview = ()=>{
+        if (particleFxPreviewHandle === null) return;
+        try {
+            mp.game.graphics.stopParticleFxLooped(Number(particleFxPreviewHandle), false);
+        } catch  {
+        // Ignore stop failures for invalid/expired handles.
+        }
+        particleFxPreviewHandle = null;
+    };
+    const startParticleFxTesterPreview = (dictRaw, effectRaw, scaleRaw, colorHexRaw)=>{
+        const dict = String(dictRaw || '').trim();
+        const effect = String(effectRaw || '').trim();
+        if (!dict || !effect) {
+            stopParticleFxTesterPreview();
+            return;
+        }
+        const dictEffects = PARTICLES_FX[dict] || [];
+        if (!dictEffects.includes(effect)) {
+            stopParticleFxTesterPreview();
+            return;
+        }
+        if (!ensurePtfxDict$1(dict)) {
+            return;
+        }
+        const scaleNum = clamp$3(Number(scaleRaw || 1), 0.05, 20);
+        const color = parseHexColorToRgb01(colorHexRaw);
+        const pos = getSpawnPointInFront();
+        const graphics = mp.game.graphics;
+        stopParticleFxTesterPreview();
+        graphics.setPtfxAssetNextCall(dict);
+        particleFxPreviewHandle = Number(graphics.startParticleFxLoopedAtCoord(effect, pos.x, pos.y, pos.z, 0, 0, 0, scaleNum, false, false, false, false));
+        if (Number.isFinite(particleFxPreviewHandle)) {
+            try {
+                graphics.setParticleFxLoopedColour(particleFxPreviewHandle, color.r, color.g, color.b, false);
+            } catch  {
+            // Some effects do not expose runtime tint support.
+            }
+        } else {
+            particleFxPreviewHandle = null;
+        }
+    };
+    const closeParticleFxTester = ()=>{
+        stopParticleFxTesterPreview();
+        NUI.call('ParticleFxTester:Hide');
+        NUI.SetFocus(false, false);
+    };
+    mp.events.add('ParticleFxTester:Hide', ()=>{
+        closeParticleFxTester();
+    });
+    mp.events.add('ParticleFxTester:PreviewSet', (enabledRaw, dictRaw, effectRaw, scaleRaw, colorHexRaw)=>{
+        const enabled = String(enabledRaw) === 'true' || enabledRaw === true || Number(enabledRaw) === 1;
+        if (!enabled) {
+            stopParticleFxTesterPreview();
+            return;
+        }
+        startParticleFxTesterPreview(dictRaw, effectRaw, scaleRaw, colorHexRaw);
+    });
+    mp.events.add('ParticleFxTester:Spawn', (dictRaw, effectRaw, scaleRaw, colorHexRaw)=>{
+        const dict = String(dictRaw || '').trim();
+        const effect = String(effectRaw || '').trim();
+        if (!dict || !effect) {
+            Chat.AddMessage('ParticleFX tester: select a valid dictionary and effect.', 'error');
+            return;
+        }
+        const dictEffects = PARTICLES_FX[dict] || [];
+        if (!dictEffects.includes(effect)) {
+            Chat.AddMessage(`ParticleFX tester: effect ${effect} was not found in ${dict}.`, 'error');
+            return;
+        }
+        if (!ensurePtfxDict$1(dict)) {
+            Chat.AddMessage(`ParticleFX tester: loading ${dict}, press Spawn again.`, 'info');
+            return;
+        }
+        const scaleNum = clamp$3(Number(scaleRaw || 1), 0.05, 20);
+        const color = parseHexColorToRgb01(colorHexRaw);
+        const pos = getSpawnPointInFront();
+        mp.game.graphics.setPtfxAssetNextCall(dict);
+        mp.game.graphics.setParticleFxNonLoopedColour(color.r, color.g, color.b);
+        mp.game.graphics.startParticleFxNonLoopedAtCoord(effect, pos.x, pos.y, pos.z, 0, 0, 0, scaleNum, false, false, false);
+    });
+    const parseFlameColor = (raw)=>{
+        if (!raw) return null;
+        const normalized = String(raw).trim();
+        if (!normalized.length) return null;
+        const byComma = normalized.split(',').map((x)=>Number(x.trim()));
+        if (byComma.length === 3 && byComma.every((x)=>Number.isFinite(x))) {
+            return {
+                r: clamp$3(byComma[0], 0, 1),
+                g: clamp$3(byComma[1], 0, 1),
+                b: clamp$3(byComma[2], 0, 1)
+            };
+        }
+        return null;
+    };
+    const spawnFlameBurstOnVehicle = (veh)=>{
+        if (!ensurePtfxDict$1('core')) return;
+        let spawned = 0;
+        for (const boneName of EXHAUST_BONES){
+            const boneIndex = veh.getBoneIndexByName(boneName);
+            if (boneIndex < 0) continue;
+            const pos = veh.getWorldPositionOfBone(boneIndex);
+            if (!pos) continue;
+            // Safe vanilla backfire burst (non-damaging visual only).
+            mp.game.graphics.setPtfxAssetNextCall('core');
+            mp.game.graphics.startParticleFxNonLoopedAtCoord('veh_backfire', pos.x, pos.y, pos.z, 0, 0, 0, flamePreset.scale, false, false, false);
+            // RGB color is represented by a short light pulse at the exhaust tip.
+            mp.game.graphics.drawLightWithRange(pos.x, pos.y, pos.z, Math.floor(flameColor.r * 255), Math.floor(flameColor.g * 255), Math.floor(flameColor.b * 255), flamePreset.lightRange, flamePreset.lightIntensity);
+            spawned++;
+            if (spawned >= 4) break;
+        }
+    };
+    Chat.RegisterCommand('flame', (args)=>{
+        const modeRaw = String(args?.[0] || '').trim().toLowerCase();
+        if (!modeRaw || modeRaw === 'help') {
+            Chat.AddMessage('Usage: /flame [type] [r,g,b] with float RGB 0.0-1.0 | types: small, normal, big, huge, insane | /flame off', 'info');
+            return;
+        }
+        if (modeRaw === 'off' || modeRaw === 'stop') {
+            flameDebugEnabled = false;
+            Chat.AddMessage('Flame debug stopped.', 'success');
+            return;
+        }
+        const preset = FLAME_PRESETS[modeRaw];
+        if (!preset) {
+            Chat.AddMessage('Invalid flame type. Use: small, normal, big, huge, insane.', 'error');
+            return;
+        }
+        const parsedColor = parseFlameColor(args?.[1]);
+        if (args?.[1] && !parsedColor) {
+            Chat.AddMessage('Invalid color format. Use float r,g,b in 0.0-1.0 (example: /flame huge 1.0,0.7,0.2).', 'error');
+            return;
+        }
+        flamePreset = preset;
+        if (parsedColor) flameColor = parsedColor;
+        flameDebugEnabled = true;
+        flameLastAt = 0;
+        Chat.AddMessage(`Flame debug: type=${modeRaw} scale=${preset.scale.toFixed(1)} color=${flameColor.r.toFixed(2)},${flameColor.g.toFixed(2)},${flameColor.b.toFixed(2)}`, 'success');
+    }, 0);
+    Chat.RegisterCommand('ptfxtester', (args)=>{
+        const mode = String(args?.[0] || '').trim().toLowerCase();
+        if (mode === 'off' || mode === 'close' || mode === 'hide') {
+            closeParticleFxTester();
+            Chat.AddMessage('ParticleFX tester closed.', 'success');
+            return;
+        }
+        openParticleFxTester();
+        Chat.AddMessage('ParticleFX tester opened. Use the sidebar to pick and spawn effects.', 'success');
+    }, 0);
+    mp.events.add('render', ()=>{
+        if (!flameDebugEnabled) return;
+        const localPlayer = mp.players.local;
+        if (!localPlayer) return;
+        const veh = localPlayer.vehicle;
+        if (!veh) return;
+        try {
+            if (!mp.vehicles.exists(veh)) return;
+        } catch  {
+            return;
+        }
+        const now = Date.now();
+        if (now - flameLastAt < flamePreset.intervalMs) return;
+        flameLastAt = now;
+        spawnFlameBurstOnVehicle(veh);
+    });
     Chat.RegisterCommand('tptow', ()=>{
         const player = mp.players.local;
         // 1. Get the Waypoint Blip (ID 8)
@@ -3607,7 +4855,7 @@ var ClientApp = (function (exports) {
     const ORBIT_FOCUS_Z = 0.62;
     const ORBIT_SENS_X = 7.5;
     const ORBIT_SENS_Y = 5.8;
-    function clamp(value, min, max) {
+    function clamp$2(value, min, max) {
         return Math.min(max, Math.max(min, value));
     }
     function getOrbitCameraPos(target) {
@@ -3722,12 +4970,12 @@ var ClientApp = (function (exports) {
             const scrollUp = mp.game.controls.getDisabledControlNormal(0, 241);
             const scrollDown = mp.game.controls.getDisabledControlNormal(0, 242);
             orbitYawDeg += mouseX * ORBIT_SENS_X;
-            orbitPitchDeg = clamp(orbitPitchDeg + mouseY * ORBIT_SENS_Y, -55, 45);
+            orbitPitchDeg = clamp$2(orbitPitchDeg + mouseY * ORBIT_SENS_Y, -55, 45);
             if (scrollUp > 0.01) {
-                orbitRadius = clamp(orbitRadius - ORBIT_SCROLL_STEP, ORBIT_RADIUS_MIN, ORBIT_RADIUS_MAX);
+                orbitRadius = clamp$2(orbitRadius - ORBIT_SCROLL_STEP, ORBIT_RADIUS_MIN, ORBIT_RADIUS_MAX);
             }
             if (scrollDown > 0.01) {
-                orbitRadius = clamp(orbitRadius + ORBIT_SCROLL_STEP, ORBIT_RADIUS_MIN, ORBIT_RADIUS_MAX);
+                orbitRadius = clamp$2(orbitRadius + ORBIT_SCROLL_STEP, ORBIT_RADIUS_MIN, ORBIT_RADIUS_MAX);
             }
             const camPos = getOrbitCameraPos(target);
             spectateCam.setCoord(camPos.x, camPos.y, camPos.z);
@@ -3782,15 +5030,35 @@ var ClientApp = (function (exports) {
         mp.events.call('Notifications:Show', 'error', 'Spec', 'Tinta s-a deconectat.');
     });
 
+    let isWizardOpen = false;
+    mp.events.add('PlantingWizard:Show', (payload)=>{
+        NUI.ToggleHud(false);
+        NUI.SetFocus(true, true);
+        NUI.call('PlantingWizard:Open', payload);
+        isWizardOpen = true;
+    });
+    mp.events.add('PlantingWizard:Reloaded', (payload)=>{
+        if (!isWizardOpen) return;
+        NUI.call('PlantingWizard:Reloaded', payload);
+    });
+    mp.events.add('PlantingWizard:FieldSnippet', (snippet)=>{
+        if (!isWizardOpen) return;
+        NUI.call('PlantingWizard:FieldSnippet', snippet);
+    });
+    mp.events.add('PlantingWizard:Close', ()=>{
+        NUI.SetFocus(false, false);
+        NUI.ToggleHud(true);
+        isWizardOpen = false;
+    });
+    mp.events.add('PlantingWizard:GenerateFieldSnippet', (payload)=>{
+        mp.events.callRemote('PlantingWizard:GenerateFieldSnippet', payload);
+    });
+    mp.events.add('PlantingWizard:ReloadRequest', ()=>{
+        mp.events.callRemote('PlantingWizard:ReloadRequest');
+    });
+
     mp.events.add('Core:PlayerReady', ()=>{
         mp.events.callRemote('Core:SetClothes');
-        setTimeout(()=>{
-            mp.console.logInfo(`Restoring armor clothing if needed...`);
-            if (PlayerData.armor > 0) {
-                mp.console.logInfo(`Player has armor (${PlayerData.armor}), applying vest clothing...`);
-                mp.events.callRemote('sv:updateComponent', 9, 6, 0);
-            }
-        }, 3000);
     });
     // --- Clothing Toggle Logic ---
     const UndressValues = {
@@ -3799,7 +5067,7 @@ var ClientApp = (function (exports) {
                 value: 0
             },
             1: {
-                value: -1,
+                value: 0,
                 emote: {
                     Dict: "mp_masks@standard_car@ds@",
                     Anim: "put_on_mask",
@@ -3903,7 +5171,7 @@ var ClientApp = (function (exports) {
                 value: 0
             },
             1: {
-                value: -1,
+                value: 0,
                 emote: {
                     Dict: "mp_masks@standard_car@ds@",
                     Anim: "put_on_mask",
@@ -4510,8 +5778,87 @@ var ClientApp = (function (exports) {
         Notifications.show(type, title, message, duration, options);
     });
 
+    let ProgressBarManager = class ProgressBarManager {
+        /**
+         * Start a progress bar
+         * @param title - Title text shown above the progress bar
+         * @param duration - Duration in milliseconds
+         * @param callback - Function to call when progress completes or is cancelled (receives true on success, false on cancel)
+         * @param canCancel - Whether the user can cancel with ESC (default: true)
+         */ start(title, duration, callback, canCancel = true) {
+            if (this.isActive) {
+                mp.console.logWarning('[ProgressBar] Already active, stopping previous one');
+                this.stop();
+            }
+            this.isActive = true;
+            this.currentCallback = callback;
+            this.cancelEnabled = canCancel;
+            // Send to UI
+            NUI.call('progressbar:start', {
+                title,
+                duration,
+                canCancel
+            });
+        }
+        /**
+         * Stop the current progress bar
+         */ stop() {
+            if (!this.isActive) return;
+            this.isActive = false;
+            this.currentCallback = null;
+            this.cancelEnabled = false;
+            NUI.call('progressbar:stop');
+        }
+        isVisible() {
+            return this.isActive;
+        }
+        /**
+         * Called when progress bar completes
+         */ onComplete() {
+            if (!this.isActive) return;
+            const callback = this.currentCallback;
+            // Clean up
+            this.isActive = false;
+            this.currentCallback = null;
+            this.cancelEnabled = false;
+            // Execute callback with success = true
+            if (callback) {
+                callback(true);
+            }
+        }
+        /**
+         * Called when progress bar is cancelled
+         */ onCancel() {
+            if (!this.isActive) return;
+            const callback = this.currentCallback;
+            // Clean up
+            this.isActive = false;
+            this.currentCallback = null;
+            this.cancelEnabled = false;
+            // Execute callback with success = false
+            if (callback) {
+                callback(false);
+            }
+        }
+        constructor(){
+            this.currentCallback = null;
+            this.isActive = false;
+            this.cancelEnabled = false;
+            // Listen for progress bar completion from UI
+            mp.events.add('progressbar:completed', ()=>{
+                this.onComplete();
+            });
+            // Listen for progress bar cancellation from UI
+            mp.events.add('progressbar:cancelled', ()=>{
+                this.onCancel();
+            });
+        }
+    };
+    const ProgressBar = new ProgressBarManager();
+
     let activeChests = [];
     let isChestAdminOpen = false;
+    const CHEST_DRAW_TEXT_RANGE = 8.0;
     // Request sync on load
     mp.events.add('Core:PlayerReady', ()=>{
         mp.events.callRemote('server:chestadmin:requestSync');
@@ -4571,11 +5918,11 @@ var ClientApp = (function (exports) {
         const playerPos = mp.players.local.position;
         if (closestChest) {
             const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, closestChest.position.x, closestChest.position.y, closestChest.position.z);
-            if (dist > 15.0) closestChest = null;
+            if (dist > CHEST_DRAW_TEXT_RANGE) closestChest = null;
         }
         activeChests.forEach((chest)=>{
             const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, chest.position.x, chest.position.y, chest.position.z);
-            if (dist < 15.0) {
+            if (dist < CHEST_DRAW_TEXT_RANGE) {
                 // Draw floating text
                 mp.game.graphics.drawText(`Cufar: ${chest.name}`, [
                     chest.position.x,
@@ -4718,11 +6065,11 @@ var ClientApp = (function (exports) {
         const playerPos = mp.players.local.position;
         if (closestTable) {
             const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, closestTable.position.x, closestTable.position.y, closestTable.position.z);
-            if (dist > 15.0) closestTable = null;
+            if (dist > 2.0) closestTable = null;
         }
         activeTables.forEach((table)=>{
             const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, table.position.x, table.position.y, table.position.z);
-            if (dist < 15.0) {
+            if (dist < 2.0) {
                 // Draw floating text
                 mp.game.graphics.drawText(`Masa de Crafting (${table.type})`, [
                     table.position.x,
@@ -4783,6 +6130,9 @@ var ClientApp = (function (exports) {
     let currentInventory = null;
     let currentSecondaryInventory = null; // Track secondary inventory details
     let activeTrunkVehicle = null;
+    let inventoryBusy = false;
+    let lastInventoryToggleAt = 0;
+    let inventoryRequestToken = 0;
     mp.events.add('Inventory:Toggle', (targetVehicle)=>{
         if (inventoryOpen) {
             closeInventory();
@@ -4794,8 +6144,13 @@ var ClientApp = (function (exports) {
         closeInventory();
     });
     async function openInventory(forcedVehicle) {
-        if (inventoryOpen) return; // Prevent double-opening
+        const now = Date.now();
+        if (inventoryOpen || inventoryBusy) return; // Prevent double-opening or overlapping requests
+        if (now - lastInventoryToggleAt < 250) return; // Simple debounce against key repeat spam
         try {
+            inventoryBusy = true;
+            lastInventoryToggleAt = now;
+            const requestToken = ++inventoryRequestToken;
             // Set state immediately to prevent double keypresses
             inventoryOpen = true;
             NUI.SetFocus(true, true);
@@ -4814,6 +6169,9 @@ var ClientApp = (function (exports) {
                 activeTrunkVehicle = forcedVehicle;
             }
             const inventoryData = await mp.events.callRemoteProc('Inventory:GetInventory', containerType, containerId);
+            if (requestToken !== inventoryRequestToken || !inventoryOpen) {
+                return;
+            }
             console.log('[CLIENT INVENTORY] Received data from server. Type of data:', typeof inventoryData);
             const parsedData = typeof inventoryData === 'string' ? JSON.parse(inventoryData) : inventoryData;
             console.log('[CLIENT INVENTORY] Parsed data successfully. Player items:', parsedData?.player?.items?.length || parsedData?.items?.length);
@@ -4833,12 +6191,17 @@ var ClientApp = (function (exports) {
             if (error.stack) console.error(error.stack);
             inventoryOpen = false;
             NUI.SetFocus(false, false);
+        } finally{
+            inventoryBusy = false;
         }
     }
     function closeInventory() {
+        inventoryRequestToken++;
+        lastInventoryToggleAt = Date.now();
         inventoryOpen = false;
         NUI.SetFocus(false, false);
         NUI.call('raisen');
+        mp.events.callRemote('Inventory:Close');
         // Auto-close trunk logic
         if (activeTrunkVehicle && mp.vehicles.exists(activeTrunkVehicle)) {
             const angle = activeTrunkVehicle.getDoorAngleRatio(5);
@@ -4846,7 +6209,10 @@ var ClientApp = (function (exports) {
                 activeTrunkVehicle.setDoorShut(5, false);
             }
         }
-        mp.events.callRemote('server:stopSyncedAnimation', mp.players.local.remoteId);
+        // Avoid clearing tasks while seated in a vehicle to prevent seat-desync for nearby players.
+        if (!mp.players.local.vehicle) {
+            mp.events.callRemote('server:stopSyncedAnimation', mp.players.local.remoteId);
+        }
         // Clear references
         // currentInventory = null; // Don't clear player inventory cache, needed for fast slots!
         currentSecondaryInventory = null;
@@ -4899,6 +6265,10 @@ var ClientApp = (function (exports) {
         }
     });
     mp.events.add('Inventory:UseItem', (itemId)=>{
+        if (ProgressBar.isVisible()) {
+            Notifications.show('error', 'Eroare', 'Nu poti folosi iteme cat timp ai un progress bar activ.', 2500);
+            return;
+        }
         // Show popup if inventory is closed and we're using from fast slot
         if (!inventoryOpen && currentInventory && currentInventory.items) {
             const item = currentInventory.items.find((i)=>i && i.id === itemId);
@@ -4998,6 +6368,10 @@ var ClientApp = (function (exports) {
             case 'useItem':
                 {
                     const [, itemId] = args;
+                    if (ProgressBar.isVisible()) {
+                        Notifications.show('error', 'Eroare', 'Nu poti folosi iteme cat timp ai un progress bar activ.', 2500);
+                        break;
+                    }
                     mp.events.callRemote('Inventory:UseItem', itemId);
                     break;
                 }
@@ -5061,6 +6435,25 @@ var ClientApp = (function (exports) {
             }
         }, numKeys[i - 1]);
     }
+    mp.events.add('Inventory:PlayAnim', (dict, name, duration, flag)=>{
+        Promise.resolve().then(function () { return animation; }).then(({ playAnim })=>{
+            playAnim(dict, name, 8.0, 8.0, duration, flag);
+        });
+    });
+    mp.events.add('render', ()=>{
+        if (!inventoryOpen) return;
+        // Keep player seated while inventory UI is focused in a vehicle.
+        if (mp.players.local.vehicle) {
+            mp.game.controls.disableControlAction(0, 23, true); // Enter vehicle / seat shuffle
+            mp.game.controls.disableControlAction(0, 75, true); // Exit vehicle
+            mp.game.controls.disableControlAction(0, 71, true); // Vehicle accelerate
+            mp.game.controls.disableControlAction(0, 72, true); // Vehicle brake/reverse
+            mp.game.controls.disableControlAction(0, 59, true); // Vehicle steering left/right
+            mp.game.controls.disableControlAction(0, 60, true); // Vehicle steering up/down
+            mp.game.controls.disableControlAction(0, 63, true); // Vehicle turn left
+            mp.game.controls.disableControlAction(0, 64, true); // Vehicle turn right
+        }
+    });
 
     // Client-side handler for keyring menu
     mp.events.add('client:showKeyringMenu', (itemId, keysJson)=>{
@@ -5074,80 +6467,343 @@ var ClientApp = (function (exports) {
         NUI.SetFocus(false, false);
     });
 
-    let ProgressBarManager = class ProgressBarManager {
-        /**
-         * Start a progress bar
-         * @param title - Title text shown above the progress bar
-         * @param duration - Duration in milliseconds
-         * @param callback - Function to call when progress completes or is cancelled (receives true on success, false on cancel)
-         * @param canCancel - Whether the user can cancel with ESC (default: true)
-         */ start(title, duration, callback, canCancel = true) {
-            if (this.isActive) {
-                mp.console.logWarning('[ProgressBar] Already active, stopping previous one');
-                this.stop();
+    const Config = {
+        InitialSpawn: {
+            x: 198.0115966796875,
+            y: -653.7716064453125,
+            z: 43.14073181152344,
+            heading: 132.82347106933594
+        },
+        Trucking: {
+            jobStartCooldownSeconds: 60
+        },
+        Payday: {
+            defaultSalary: 1000,
+            factionPaychecks: {
+                'Politia Romana': 8000,
+                'Spital': 7000
             }
-            this.isActive = true;
-            this.currentCallback = callback;
-            this.cancelEnabled = canCancel;
-            // Send to UI
-            NUI.call('progressbar:start', {
-                title,
-                duration,
-                canCancel
-            });
-        }
-        /**
-         * Stop the current progress bar
-         */ stop() {
-            if (!this.isActive) return;
-            this.isActive = false;
-            this.currentCallback = null;
-            this.cancelEnabled = false;
-            NUI.call('progressbar:stop');
-        }
-        /**
-         * Called when progress bar completes
-         */ onComplete() {
-            if (!this.isActive) return;
-            const callback = this.currentCallback;
-            // Clean up
-            this.isActive = false;
-            this.currentCallback = null;
-            this.cancelEnabled = false;
-            // Execute callback with success = true
-            if (callback) {
-                callback(true);
+        },
+        Factions: [
+            'Politia Romana',
+            'Spital'
+        ],
+        Medical: {
+            BandageHealAmount: 20,
+            MedkitHealAmount: 50
+        },
+        ThreeDMe: {
+            Distance: 20.0,
+            Duration: 5000 // Duration in milliseconds
+        },
+        ArrestData: {
+            arrest_animations: {
+                dictionary: 'mp_arrest_paired',
+                pairs: [
+                    {
+                        side: 'left',
+                        officer: 'cop_p2_back_left',
+                        suspect: 'crook_p2_back_left'
+                    },
+                    {
+                        side: 'right',
+                        officer: 'cop_p2_back_right',
+                        suspect: 'crook_p2_back_right'
+                    }
+                ],
+                looping_states: {
+                    suspect_cuffed_idle: {
+                        dict: 'mp_arresting',
+                        anim: 'idle'
+                    },
+                    suspect_cuffed_walk: {
+                        dict: 'mp_arresting',
+                        anim: 'walk'
+                    }
+                }
             }
-        }
-        /**
-         * Called when progress bar is cancelled
-         */ onCancel() {
-            if (!this.isActive) return;
-            const callback = this.currentCallback;
-            // Clean up
-            this.isActive = false;
-            this.currentCallback = null;
-            this.cancelEnabled = false;
-            // Execute callback with success = false
-            if (callback) {
-                callback(false);
+        },
+        UnCuff: {
+            uncuff_animations: {
+                officer: {
+                    dict: 'mp_arresting',
+                    anim: 'a_uncuff',
+                    description: 'Officer leaning down/forward to unlock the cuffs.'
+                },
+                suspect: {
+                    dict: 'mp_arrest_paired',
+                    anim: 'exit',
+                    description: "Suspect's hands being released and moving back to sides."
+                },
+                alternative_suspect: {
+                    dict: 'get_out_of_handcuffs',
+                    anim: 'get_out_of_handcuffs_at_m',
+                    description: 'A more fluid release animation if the paired exit looks stiff.'
+                }
             }
-        }
-        constructor(){
-            this.currentCallback = null;
-            this.isActive = false;
-            this.cancelEnabled = false;
-            // Listen for progress bar completion from UI
-            mp.events.add('progressbar:completed', ()=>{
-                this.onComplete();
-            });
-            // Listen for progress bar cancellation from UI
-            mp.events.add('progressbar:cancelled', ()=>{
-                this.onCancel();
-            });
+        },
+        Tax: {
+            vehicleTaxRate: 0.01,
+            quickSellRate: 0.40,
+            defaultGarageSlots: {
+                car: 5,
+                motorcycle: 5,
+                boat: 5,
+                heli: 5,
+                plane: 5,
+                trailer: 5
+            },
+            shopVehiclesCanSell: false
+        },
+        AFK: {
+            defaultMaxMinutes: 120,
+            vipMaxMinutes: {
+                bronze: 240,
+                silver: 480,
+                gold: 960,
+                diamond: 1440
+            },
+            checkIntervalSeconds: 1,
+            triggerSeconds: 5 * 60 * 1000
+        },
+        VIP: {
+            bronze: {
+                label: 'Bronze',
+                chatColor: 'bg-orange-700',
+                taxFree: false,
+                addonGarageSlots: 1,
+                paydayBonus: 250,
+                jobBonus: 0.05
+            },
+            silver: {
+                label: 'Silver',
+                chatColor: 'bg-gray-400',
+                taxFree: true,
+                addonGarageSlots: 2,
+                paydayBonus: 500,
+                jobBonus: 0.10
+            },
+            gold: {
+                label: 'Gold',
+                chatColor: 'bg-yellow-500',
+                taxFree: true,
+                addonGarageSlots: 5,
+                paydayBonus: 1500,
+                jobBonus: 0.25
+            },
+            diamond: {
+                label: 'Diamond',
+                chatColor: 'bg-cyan-400',
+                taxFree: true,
+                addonGarageSlots: 10,
+                paydayBonus: 3000,
+                jobBonus: 0.50
+            }
+        },
+        WheelOfFortune: {
+            SpinCostCash: 50000,
+            SpinCostVC: 50,
+            Prizes: [
+                {
+                    id: 'cash_15k',
+                    type: 'cash',
+                    amount: 15000,
+                    label: '15,000',
+                    icon: 'fas fa-dollar-sign',
+                    color: '#10b981',
+                    probability: 15
+                },
+                {
+                    id: 'vc_5',
+                    type: 'vc',
+                    amount: 5,
+                    label: '5 VC',
+                    icon: 'VC',
+                    color: '#ff3251',
+                    probability: 10
+                },
+                {
+                    id: 'cash_30k',
+                    type: 'cash',
+                    amount: 30000,
+                    label: '30,000',
+                    icon: 'fas fa-dollar-sign',
+                    color: '#34d399',
+                    probability: 8
+                },
+                {
+                    id: 'vc_1',
+                    type: 'vc',
+                    amount: 1,
+                    label: '1 VC',
+                    icon: 'VC',
+                    color: '#f43f5e',
+                    probability: 15
+                },
+                {
+                    id: 'cash_10k',
+                    type: 'cash',
+                    amount: 10000,
+                    label: '10,000',
+                    icon: 'fas fa-dollar-sign',
+                    color: '#059669',
+                    probability: 15
+                },
+                {
+                    id: 'car_roma',
+                    type: 'vehicle',
+                    model: 'roma',
+                    name: 'Turismo Roma',
+                    label: 'Turismo Roma',
+                    icon: '/assets/vimages/roma.png',
+                    color: '#fbbf24',
+                    probability: 0.5
+                },
+                {
+                    id: 'vc_10',
+                    type: 'vc',
+                    amount: 10,
+                    label: '10 VC',
+                    icon: 'VC',
+                    color: '#be123c',
+                    probability: 4
+                },
+                {
+                    id: 'cash_5k',
+                    type: 'cash',
+                    amount: 5000,
+                    label: '5,000',
+                    icon: 'fas fa-dollar-sign',
+                    color: '#047857',
+                    probability: 20
+                },
+                // Tuning Tickets
+                {
+                    id: 'ticket_chameleon',
+                    type: 'item',
+                    itemName: 'chameleon_ticket',
+                    label: 'Vopsea Cameleon',
+                    icon: '/assets/items/chameleon_ticket.webp',
+                    color: '#a855f7',
+                    probability: 1.5
+                },
+                {
+                    id: 'ticket_camber',
+                    type: 'item',
+                    itemName: 'camber_ticket',
+                    label: 'Tichet Camber',
+                    icon: '/assets/items/camber_ticket.webp',
+                    color: '#ec4899',
+                    probability: 1.5
+                },
+                {
+                    id: 'ticket_neon',
+                    type: 'item',
+                    itemName: 'neon_ticket',
+                    label: 'Tichet Neon',
+                    icon: '/assets/items/neon_ticket.webp',
+                    color: '#06b6d4',
+                    probability: 1.5
+                },
+                {
+                    id: 'ticket_xenon',
+                    type: 'item',
+                    itemName: 'xenon_ticket',
+                    label: 'Tichet Xenon',
+                    icon: '/assets/items/xenon_ticket.webp',
+                    color: '#3b82f6',
+                    probability: 1.5
+                },
+                {
+                    id: 'ticket_engine',
+                    type: 'item',
+                    itemName: 'engine_ticket',
+                    label: 'Motor Level 4',
+                    icon: '/assets/items/engine_ticket.webp',
+                    color: '#ef4444',
+                    probability: 1
+                },
+                {
+                    id: 'ticket_wheels',
+                    type: 'item',
+                    itemName: 'wheels_ticket',
+                    label: 'Jante Speciale',
+                    icon: '/assets/items/wheels_ticket.webp',
+                    color: '#f59e0b',
+                    probability: 1.5
+                },
+                // VIP Ranks
+                {
+                    id: 'vip_bronze_7d',
+                    type: 'vip',
+                    vipType: 'bronze',
+                    days: 7,
+                    label: 'Bronze 7 Zile',
+                    icon: '/assets/vipranks/silver.png',
+                    color: '#cd7f32',
+                    probability: 2
+                },
+                {
+                    id: 'vip_bronze_14d',
+                    type: 'vip',
+                    vipType: 'bronze',
+                    days: 14,
+                    label: 'Bronze 14 Zile',
+                    icon: '/assets/vipranks/silver.png',
+                    color: '#cd7f32',
+                    probability: 1
+                },
+                {
+                    id: 'vip_silver_7d',
+                    type: 'vip',
+                    vipType: 'silver',
+                    days: 7,
+                    label: 'Silver 7 Zile',
+                    icon: '/assets/vipranks/silver.png',
+                    color: '#94a3b8',
+                    probability: 1.5
+                },
+                {
+                    id: 'vip_silver_14d',
+                    type: 'vip',
+                    vipType: 'silver',
+                    days: 14,
+                    label: 'Silver 14 Zile',
+                    icon: '/assets/vipranks/silver.png',
+                    color: '#94a3b8',
+                    probability: 0.8
+                },
+                {
+                    id: 'vip_gold_7d',
+                    type: 'vip',
+                    vipType: 'gold',
+                    days: 7,
+                    label: 'Gold 7 Zile',
+                    icon: '/assets/vipranks/gold.png',
+                    color: '#eab308',
+                    probability: 0.5
+                },
+                {
+                    id: 'vip_diamond_7d',
+                    type: 'vip',
+                    vipType: 'diamond',
+                    days: 7,
+                    label: 'Diamond 7 Zile',
+                    icon: '/assets/vipranks/diamond.png',
+                    color: '#22d3ee',
+                    probability: 0.2
+                }
+            ]
+        },
+        Webhooks: {
+            AdminLogs: 'https://discord.com/api/webhooks/1469818966737293322/590RLjyO4Dey4X3cvN-C1bnSDfhiVgeR2TgE_ATxiTYPBCAwY8BLG5IC9P8azp0QfGTa',
+            BanAttempts: 'https://discord.com/api/webhooks/1469819028091572276/8v190kQ4bcH6DazcOX04AjrQczulWd1WKnhCEWVWBpS3UkJ58e8IFaUoLlmdr7dJ1H8q',
+            PlayerJoin: 'https://discord.com/api/webhooks/1469819065051648196/5ZN7w7jLYnvq6M-2VnpxJoZzWyVTWGhXNMR3qK0ElgfGe8nfgoIjGNsruB3ujPlTkWpk',
+            Transactions: 'https://discord.com/api/webhooks/1469819109083713698/is8DUYpfc0c-PfqSsRH8fF4yaI2Xr_tvMIKZT3uEmPvC5d33-867XSZC8QitYIDaFv2N',
+            VehicleShop: 'https://discord.com/api/webhooks/1469819147230904382/pH3Zi_JqKwqIvXzvNDQfSBsSCGaiNcgD0LiM37br17ESJ1HwgZoTbfjV-5y8YMvLTEzu',
+            Punishments: 'https://discord.com/api/webhooks/1469819186246189230/iSiUBKi-9SnKmXOW2p4LdfPc3YGrhN91uN-IksNqjBwuIIfI10nj-zrOZC7CuhDqpmhT' // All punishments
         }
     };
-    const ProgressBar = new ProgressBarManager();
 
     let selectedPlayer = null;
     let currentlyUsing = false;
@@ -5155,6 +6811,7 @@ var ClientApp = (function (exports) {
     let currentTargetIndex = 0;
     let isUncuffing = false;
     let cuffedTargetIds = [];
+    let medicalProgressActive = false;
     const getPlayerByRemoteId$1 = (remoteId)=>{
         const playersAny = mp.players;
         if (playersAny.atRemoteId) {
@@ -5222,6 +6879,10 @@ var ClientApp = (function (exports) {
     }
     // --- Target Selection Render Logic ---
     function selectPlayerRender() {
+        if (!currentlyUsing) {
+            mp.events.remove('render', selectPlayerRender);
+            return;
+        }
         availableTargets = [];
         // Filter Targets
         if (currentlyUsing === 'handcuff_key') {
@@ -5316,6 +6977,7 @@ var ClientApp = (function (exports) {
                     const target = selectedPlayer;
                     const type = currentlyUsing;
                     closeSelectionMode();
+                    medicalProgressActive = true;
                     const isMedkit = type === 'medkit';
                     const duration = isMedkit ? 5000 : 3000;
                     const label = isMedkit ? 'Aplici trusa medicala' : 'Aplici bandajul';
@@ -5325,7 +6987,9 @@ var ClientApp = (function (exports) {
                         playSyncedAnimation(player$1, 'missmic4', 'michael_tux_fidget', 8.0, 8.0, -1, 48, 0, false, false, false);
                     }
                     ProgressBar.start(label, duration, (success)=>{
+                        medicalProgressActive = false;
                         player$1.clearTasks();
+                        stopAnim();
                         if (success) {
                             mp.events.callRemote('medical:use', type, target.remoteId);
                         }
@@ -5353,11 +7017,34 @@ var ClientApp = (function (exports) {
     function closeSelectionMode() {
         currentlyUsing = false;
         selectedPlayer = null;
+        availableTargets = [];
+        currentTargetIndex = 0;
         mp.events.remove('render', selectPlayerRender);
     }
     Keybinds.register('medicalusecancel', true, ()=>{
-        if (currentlyUsing) closeSelectionMode();
+        if (currentlyUsing) {
+            closeSelectionMode();
+            return;
+        }
+        if (medicalProgressActive) {
+            medicalProgressActive = false;
+            ProgressBar.stop();
+            player$1.clearTasks();
+            stopAnim();
+        }
     }, Key.ESCAPE, false);
+    Keybinds.register('medicalusecancelback', true, ()=>{
+        if (currentlyUsing) {
+            closeSelectionMode();
+            return;
+        }
+        if (medicalProgressActive) {
+            medicalProgressActive = false;
+            ProgressBar.stop();
+            player$1.clearTasks();
+            stopAnim();
+        }
+    }, Key.BACKSPACE, false);
     Keybinds.register('medicalswitchright', true, ()=>{
         if (currentlyUsing && availableTargets.length > 0) {
             currentTargetIndex = (currentTargetIndex + 1) % availableTargets.length;
@@ -5591,8 +7278,34 @@ var ClientApp = (function (exports) {
         15
     ];
     let currentRangeIndex = 1;
+    const clamp$1 = (value, min, max)=>{
+        return Math.max(min, Math.min(max, value));
+    };
+    const getMaxVolumeForRange = (range)=>{
+        // 3m -> 1.0, 8m -> 2.66, 15m -> 5.0
+        return clamp$1(range / VoiceRanges[0], 1.0, 5.0);
+    };
+    const getProximityVolume = (distance, range)=>{
+        if (range <= 0 || distance >= range) return 0.0;
+        const maxVolume = getMaxVolumeForRange(range);
+        return clamp$1((1 - distance / range) * maxVolume, 0.0, 5.0);
+    };
     let localIsRadioTransmitting = false;
     let localIsNormalTransmitting = false;
+    let lastEnsureStateAt = 0;
+    const tryEnsureVoiceState = ()=>{
+        const now = Date.now();
+        if (now - lastEnsureStateAt < 2000) return;
+        lastEnsureStateAt = now;
+        mp.events.callRemote('voice.ensureState');
+    };
+    const safeReloadVoiceEngine = ()=>{
+        try {
+            mp.voiceChat.cleanupAndReload(true, true, true);
+        } catch  {
+        // Ignore - not all clients expose cleanupAndReload reliably.
+        }
+    };
     // Keybinds
     Keybinds.register('Voice Talk ON', true, ()=>{
         mp.voiceChat.muted = false;
@@ -5609,6 +7322,11 @@ var ClientApp = (function (exports) {
     // CAPSLOCK for Radio
     Keybinds.register('Radio Talk On', true, ()=>{
         if (!getRadioState().isConnected) return;
+        const state = mp.players.local.getVariable('voiceState');
+        if (!state) {
+            tryEnsureVoiceState();
+        }
+        safeReloadVoiceEngine();
         mp.voiceChat.muted = false;
         localIsRadioTransmitting = true;
         updateVoiceListeners();
@@ -5644,6 +7362,14 @@ var ClientApp = (function (exports) {
         // Update HUD
         NUI.call('hud:updateVoiceRange', currentRangeIndex);
     }, Key.Z, true);
+    Chat.RegisterCommand('reloadvoice', ()=>{
+        try {
+            mp.voiceChat.cleanupAndReload(true, true, true);
+            Chat.AddMessage('Voice chat reloaded.', 'success');
+        } catch (e) {
+            Chat.AddMessage('Failed to reload voice chat.', 'error');
+        }
+    }, 0);
     const talkingPlayers = new Set();
     mp.events.add('playerStartTalking', (player)=>{
         if (player !== mp.players.local) talkingPlayers.add(player);
@@ -5678,10 +7404,12 @@ var ClientApp = (function (exports) {
     mp.events.add('voice:startCall', (partnerRemoteId)=>{
         const partner = mp.players.atRemoteId(partnerRemoteId);
         if (!partner || partner === mp.players.local) return;
+        safeReloadVoiceEngine();
         activeCallPartner = partner;
         partner.voiceAutoVolume = false;
         partner.voice3d = false;
         partner.voiceVolume = 4;
+        updateVoiceListeners();
     });
     mp.events.add('voice:toggleSpeaker', (_partnerRemoteId, state)=>{
         // keep call partner non-3D for personal hearing
@@ -5696,6 +7424,7 @@ var ClientApp = (function (exports) {
             activeCallPartner.voiceVolume = 0.0;
             activeCallPartner = null;
         }
+        updateVoiceListeners();
     });
     mp.events.add('client.phone.addSpeakerVoice', (remoteId, posRemoteId)=>{
         // remoteId = player whose voice should be heard (call partner), posRemoteId = speaker person's location
@@ -5725,7 +7454,10 @@ var ClientApp = (function (exports) {
     function updateVoiceListeners() {
         const local = mp.players.local;
         const state = local.getVariable('voiceState');
-        if (!state) return;
+        if (!state) {
+            tryEnsureVoiceState();
+            return;
+        }
         const desired = [];
         if (state.mode === 'proximity') {
             const r = state.range || VoiceRanges[currentRangeIndex]; // Use local range setting if not synced yet
@@ -5824,8 +7556,7 @@ var ClientApp = (function (exports) {
             const dist = mp.game.system.vdist(local.position.x, local.position.y, local.position.z, remote.position.x, remote.position.y, remote.position.z);
             const r = remoteState.range || 8;
             if (dist < r) {
-                const rangeVolumeScale = Math.min(2.0, r / 8);
-                calculatedVolume = Math.max(0, (1 - dist / r) * rangeVolumeScale);
+                calculatedVolume = getProximityVolume(dist, r);
                 is3d = true;
             }
             // 2. Check Group/Radio Hearing (if they are in stream range)
@@ -5950,6 +7681,33 @@ var ClientApp = (function (exports) {
     let currentFrequency = null;
     let currentVolume = 50;
     let radioPlayers = [];
+    const DEFAULT_FREQUENCY = '32';
+    const normalizeFrequency = (raw)=>{
+        const parsed = Number.parseFloat(String(raw || '').replace(',', '.'));
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 999) return '';
+        const fixed = (Math.round(parsed * 100) / 100).toFixed(2);
+        return fixed.replace(/\.00$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+    };
+    const showRadioError = (message)=>{
+        mp.gui.chat.push(`!{FF4D4D}[RADIO] ${message}`);
+    };
+    const canUseFrequency = async (frequency)=>{
+        try {
+            const resultRaw = await mp.events.callRemoteProc('radio:canUseFrequency', frequency);
+            const parsed = typeof resultRaw === 'string' ? JSON.parse(resultRaw) : resultRaw;
+            return {
+                ok: !!parsed?.ok,
+                reason: parsed?.reason,
+                normalized: parsed?.normalized || normalizeFrequency(frequency)
+            };
+        } catch  {
+            return {
+                ok: false,
+                reason: 'Nu s-a putut valida frecventa.',
+                normalized: normalizeFrequency(frequency)
+            };
+        }
+    };
     /**
      * Event triggered when someone else connects to the same frequency
      */ mp.events.add('radio:playerConnected', ()=>{
@@ -6009,7 +7767,7 @@ var ClientApp = (function (exports) {
         // Load saved presets from server
         mp.events.callRemote('radio:loadPresets');
         NUI.call('radio:open', {
-            frequency: currentFrequency || '32.00',
+            frequency: currentFrequency || DEFAULT_FREQUENCY,
             volume: currentVolume,
             connected: isRadioConnected
         });
@@ -6023,10 +7781,17 @@ var ClientApp = (function (exports) {
     }
     /**
      * Connect to radio frequency
-     */ function connectRadio() {
+     */ async function connectRadio() {
         if (!isRadioOpen) return;
         // Get current frequency from UI and connect
-        const frequencyToConnect = currentFrequency || '32.00';
+        const requestedFrequency = normalizeFrequency(currentFrequency || DEFAULT_FREQUENCY);
+        const permission = await canUseFrequency(requestedFrequency);
+        if (!permission.ok) {
+            showRadioError(permission.reason || 'Nu ai acces la aceasta frecventa.');
+            NUI.call('radio:connected', false);
+            return;
+        }
+        const frequencyToConnect = permission.normalized;
         currentFrequency = frequencyToConnect;
         isRadioConnected = true;
         mp.events.callRemote('radio:setFrequency', frequencyToConnect);
@@ -6084,11 +7849,19 @@ var ClientApp = (function (exports) {
     /**
      * UI sends frequency change
      */ mp.events.add('radio:frequencyChanged', (frequency)=>{
-        if (!frequency || frequency === currentFrequency) return;
-        currentFrequency = frequency;
+        const normalized = normalizeFrequency(frequency);
+        if (!normalized || normalized === currentFrequency) return;
+        currentFrequency = normalized;
         // Join radio frequency (using group voice system) ONLY if already connected
         if (isRadioConnected) {
-            mp.events.callRemote('radio:setFrequency', frequency);
+            canUseFrequency(normalized).then((permission)=>{
+                if (!permission.ok) {
+                    showRadioError(permission.reason || 'Nu ai acces la aceasta frecventa.');
+                    return;
+                }
+                currentFrequency = permission.normalized;
+                mp.events.callRemote('radio:setFrequency', permission.normalized);
+            });
         }
     });
     /**
@@ -6546,6 +8319,70 @@ var ClientApp = (function (exports) {
         handleHandsUp();
     });
 
+    const MOVEMENT_CLIP_SET = 'move_ped_crouched';
+    const STRAFE_CLIP_SET = 'move_ped_crouched_strafing';
+    const CLIP_SET_SWITCH_TIME = 0.25;
+    const INPUT_DUCK = 36;
+    let CrouchManager = class CrouchManager {
+        canCrouchNow() {
+            if (this.localPlayer.vehicle) {
+                return false;
+            }
+            const isDowned = Boolean(this.localPlayer.getVariable('isDowned'));
+            if (isDowned) {
+                return false;
+            }
+            return true;
+        }
+        setCrouch(nextState) {
+            if (this.isCrouched === nextState) {
+                return;
+            }
+            this.isCrouched = nextState;
+            if (nextState) {
+                this.localPlayer.setMovementClipset(MOVEMENT_CLIP_SET, CLIP_SET_SWITCH_TIME);
+                this.localPlayer.setStrafeClipset(STRAFE_CLIP_SET);
+                return;
+            }
+            this.localPlayer.resetMovementClipset(CLIP_SET_SWITCH_TIME);
+            this.localPlayer.resetStrafeClipset();
+        }
+        onToggleCrouchKey() {
+            if (!this.canCrouchNow()) {
+                if (this.isCrouched) {
+                    this.setCrouch(false);
+                }
+                return;
+            }
+            this.setCrouch(!this.isCrouched);
+        }
+        onRenderCheck() {
+            // Block native CTRL stealth so the key only controls custom crouch.
+            mp.game.controls.disableControlAction(0, INPUT_DUCK, true);
+            if (this.isCrouched && !this.canCrouchNow()) {
+                this.setCrouch(false);
+            }
+        }
+        constructor(){
+            this.isCrouched = false;
+            this.localPlayer = mp.players.local;
+            mp.game.streaming.requestClipSet(MOVEMENT_CLIP_SET);
+            mp.game.streaming.requestClipSet(STRAFE_CLIP_SET);
+            Keybinds.register('Toggle Crouch', true, ()=>{
+                this.onToggleCrouchKey();
+            }, Key.LEFT_CTRL, true);
+            mp.events.add('render', ()=>{
+                this.onRenderCheck();
+            });
+            mp.events.add('playerEnterVehicle', ()=>{
+                if (this.isCrouched) {
+                    this.setCrouch(false);
+                }
+            });
+        }
+    };
+    new CrouchManager();
+
     // Client-side Player List handler
     let isPlayerListOpen = false;
     let lastToggleTime = 0;
@@ -6589,6 +8426,693 @@ var ClientApp = (function (exports) {
     // Handle player details response from server
     mp.events.add('playerlist:showDetails', (detailsJson)=>{
         NUI.call('playerlist:showDetails', detailsJson);
+    });
+
+    const DEFAULT_POSITION_MARGIN_DEGREES = 4;
+    const DEFAULT_POSITION_MAX_DISTANCE = 4;
+    const DEFAULT_ENTITY_MAX_DISTANCE = 5;
+    const DEFAULT_ENTITY_RAYCAST_DISTANCE = 7;
+    const NEARBY_MARKER_DISTANCE = 6;
+    const HOVER_SCREEN_RADIUS = 0.025;
+    const PROP_FOCUS_SCREEN_RADIUS = HOVER_SCREEN_RADIUS * 1.8;
+    let nextTargetId = 1;
+    let isAltHeld = false;
+    let menuOpen = false;
+    let activeTargetId = null;
+    let hoveredTargetId = null;
+    let lastUiStateSerialized = '';
+    let lastScreenMarkersSerialized = '';
+    const targets = new Map();
+    const propMatchByTargetId = new Map();
+    function getDistance3D$4(a, b) {
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const dz = a.z - b.z;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    function normalize(v) {
+        const len = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        if (len <= 0.00001) return new mp.Vector3(0, 0, 0);
+        return new mp.Vector3(v.x / len, v.y / len, v.z / len);
+    }
+    function getGameplayCameraForward() {
+        const rot = mp.game.cam.getGameplayCamRot(2);
+        const pitch = rot.x * (Math.PI / 180.0);
+        const yaw = rot.z * (Math.PI / 180.0);
+        const cosPitch = Math.cos(pitch);
+        return new mp.Vector3(-Math.sin(yaw) * cosPitch, Math.cos(yaw) * cosPitch, Math.sin(pitch));
+    }
+    function isEntityValid$1(entity) {
+        if (!entity || typeof entity.handle !== 'number' || entity.handle === 0) return false;
+        return mp.game.entity.doesExist(entity.handle);
+    }
+    function isLookingAtPosition(position, marginDegrees, maxDistance) {
+        const camPos = mp.game.cam.getGameplayCoord();
+        const toTarget = new mp.Vector3(position.x - camPos.x, position.y - camPos.y, position.z - camPos.z);
+        const targetDistance = Math.sqrt(toTarget.x * toTarget.x + toTarget.y * toTarget.y + toTarget.z * toTarget.z);
+        if (targetDistance > maxDistance || targetDistance <= 0.001) return false;
+        const forward = normalize(getGameplayCameraForward());
+        const toTargetDir = normalize(toTarget);
+        const dot = forward.x * toTargetDir.x + forward.y * toTargetDir.y + forward.z * toTargetDir.z;
+        const dotThreshold = Math.cos(marginDegrees * Math.PI / 180.0);
+        if (dot < dotThreshold) return false;
+        const localPlayer = mp.players.local;
+        const hit = mp.raycasting.testPointToPoint(camPos, position, [
+            localPlayer.handle
+        ], -1);
+        if (!hit || !hit.position) return true;
+        const hitDistance = getDistance3D$4(camPos, hit.position);
+        return hitDistance + 0.2 >= targetDistance;
+    }
+    function isLookingAtEntity(entity, maxDistance, raycastDistance) {
+        if (!isEntityValid$1(entity)) return false;
+        const localPlayer = mp.players.local;
+        const camPos = mp.game.cam.getGameplayCoord();
+        const playerPos = localPlayer.position;
+        const entityPos = entity.position;
+        if (getDistance3D$4(playerPos, entityPos) > maxDistance) return false;
+        const forward = normalize(getGameplayCameraForward());
+        const rayEnd = new mp.Vector3(camPos.x + forward.x * raycastDistance, camPos.y + forward.y * raycastDistance, camPos.z + forward.z * raycastDistance);
+        const hit = mp.raycasting.testPointToPoint(camPos, rayEnd, [
+            localPlayer.handle
+        ], -1);
+        if (!hit || !hit.entity) return false;
+        const hitHandle = typeof hit.entity === 'number' ? hit.entity : hit.entity.handle;
+        return hitHandle === entity.handle;
+    }
+    function getRaycastHitEntity(rayDistance) {
+        const localPlayer = mp.players.local;
+        const camPos = mp.game.cam.getGameplayCoord();
+        const forward = normalize(getGameplayCameraForward());
+        const rayEnd = new mp.Vector3(camPos.x + forward.x * rayDistance, camPos.y + forward.y * rayDistance, camPos.z + forward.z * rayDistance);
+        const hit = mp.raycasting.testPointToPoint(camPos, rayEnd, [
+            localPlayer.handle
+        ], -1);
+        if (!hit || !hit.entity) return null;
+        return hit.entity;
+    }
+    function isPropInCameraFocus(prop) {
+        const probePos = new mp.Vector3(prop.position.x, prop.position.y, prop.position.z + 0.35);
+        const screenPos = mp.game.graphics.world3dToScreen2d(probePos);
+        if (!screenPos) return false;
+        const dx = screenPos.x - 0.5;
+        const dy = screenPos.y - 0.5;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        return distance <= PROP_FOCUS_SCREEN_RADIUS;
+    }
+    function getClosestPropForTarget(target) {
+        const localPlayer = mp.players.local;
+        const playerPos = localPlayer.position;
+        let bestProp = null;
+        let bestDistance = Number.MAX_SAFE_INTEGER;
+        target.modelHashes.forEach((modelHash)=>{
+            const closestHandle = mp.game.object.getClosestObjectOfType(playerPos.x, playerPos.y, playerPos.z, target.maxDistance, modelHash, false, true, true);
+            if (!closestHandle || Number(closestHandle) === 0) return;
+            const handle = Number(closestHandle);
+            if (!mp.game.entity.doesExist(handle)) return;
+            const pos = mp.game.entity.getCoords(handle, true);
+            const resolvedMatch = {
+                handle,
+                position: new mp.Vector3(pos.x, pos.y, pos.z),
+                modelHash
+            };
+            const distance = getDistance3D$4(playerPos, resolvedMatch.position);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestProp = resolvedMatch;
+            }
+        });
+        return bestProp;
+    }
+    function resolveLookedPropForTarget(target) {
+        if (!isTargetVisible(target)) return null;
+        const prop = getClosestPropForTarget(target);
+        if (!prop) return null;
+        const localPlayer = mp.players.local;
+        const distance = getDistance3D$4(localPlayer.position, prop.position);
+        if (distance > target.maxDistance) return null;
+        if (target.isPropVisible && !target.isPropVisible(prop)) return null;
+        const hitEntity = getRaycastHitEntity(target.raycastDistance);
+        if (!hitEntity) {
+            if (isPropInCameraFocus(prop)) {
+                return prop;
+            }
+            return null;
+        }
+        const hitHandle = typeof hitEntity === 'number' ? Number(hitEntity) : typeof hitEntity.handle === 'number' ? Number(hitEntity.handle) : 0;
+        if (hitHandle === 0 || hitHandle !== prop.handle) {
+            if (isPropInCameraFocus(prop)) {
+                return prop;
+            }
+            return null;
+        }
+        return prop;
+    }
+    function getTargetById(id) {
+        if (id === null) return null;
+        return targets.get(id) || null;
+    }
+    function isTargetVisible(target) {
+        return target.isTargetVisible ? target.isTargetVisible() : true;
+    }
+    function getTargetWorldPosition(target) {
+        if (target.type === 'position') return target.position;
+        if (target.type === 'propModel') {
+            const matchedProp = propMatchByTargetId.get(target.id);
+            if (matchedProp && mp.game.entity.doesExist(matchedProp.handle)) return matchedProp.position;
+            return mp.players.local.position;
+        }
+        return target.entity.position;
+    }
+    function buildUiMenuItems(target) {
+        if (!target) return [];
+        if (!isTargetVisible(target)) return [];
+        return target.menu.filter((item)=>item.isVisible ? item.isVisible() : true).map((item)=>({
+                id: item.id,
+                name: item.name,
+                icon: item.icon,
+                enabled: item.isEnabled ? item.isEnabled() : true,
+                description: item.description
+            }));
+    }
+    function resolveActiveTargetId() {
+        const localPlayer = mp.players.local;
+        const playerPos = localPlayer.position;
+        let bestId = null;
+        let bestDistance = Number.MAX_SAFE_INTEGER;
+        targets.forEach((target)=>{
+            if (!isTargetVisible(target)) return;
+            if (target.type === 'position') {
+                if (!isLookingAtPosition(target.position, target.marginDegrees, target.maxDistance)) return;
+                const distance = getDistance3D$4(playerPos, target.position);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    bestId = target.id;
+                }
+                return;
+            }
+            if (target.type === 'propModel') {
+                const matchedProp = resolveLookedPropForTarget(target);
+                if (!matchedProp) {
+                    propMatchByTargetId.delete(target.id);
+                    return;
+                }
+                propMatchByTargetId.set(target.id, matchedProp);
+                const distance = getDistance3D$4(playerPos, matchedProp.position);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    bestId = target.id;
+                }
+                return;
+            }
+            if (!isEntityValid$1(target.entity)) return;
+            if (!isLookingAtEntity(target.entity, target.maxDistance, target.raycastDistance)) return;
+            const distance = getDistance3D$4(playerPos, target.entity.position);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestId = target.id;
+            }
+        });
+        return bestId;
+    }
+    function collectNearbyTargetsForUi() {
+        const localPlayer = mp.players.local;
+        const playerPos = localPlayer.position;
+        const nearby = [];
+        targets.forEach((target)=>{
+            if (!isTargetVisible(target)) return;
+            if (target.type === 'propModel') {
+                const matchedProp = resolveLookedPropForTarget(target);
+                if (!matchedProp) {
+                    propMatchByTargetId.delete(target.id);
+                    return;
+                }
+                propMatchByTargetId.set(target.id, matchedProp);
+                const distance = getDistance3D$4(playerPos, matchedProp.position);
+                if (distance > NEARBY_MARKER_DISTANCE) return;
+                nearby.push({
+                    targetId: target.id,
+                    x: matchedProp.position.x,
+                    y: matchedProp.position.y,
+                    z: matchedProp.position.z
+                });
+                return;
+            }
+            if (target.type === 'entity' && !isEntityValid$1(target.entity)) return;
+            const worldPos = getTargetWorldPosition(target);
+            const distance = getDistance3D$4(playerPos, worldPos);
+            if (distance > NEARBY_MARKER_DISTANCE) return;
+            nearby.push({
+                targetId: target.id,
+                x: worldPos.x,
+                y: worldPos.y,
+                z: worldPos.z
+            });
+        });
+        return nearby;
+    }
+    function collectProjectedMarkersForUi() {
+        if (!isAltHeld) return [];
+        const markers = [];
+        const nearby = collectNearbyTargetsForUi();
+        for (const target of nearby){
+            const screenPos = mp.game.graphics.world3dToScreen2d(new mp.Vector3(target.x, target.y, target.z + 0.25));
+            if (!screenPos) continue;
+            markers.push({
+                targetId: target.targetId,
+                screenX: screenPos.x,
+                screenY: screenPos.y
+            });
+        }
+        return markers;
+    }
+    function updateHoveredTargetFromProjectedMarkers(markers) {
+        let nextHovered = null;
+        let bestDistance = Number.MAX_SAFE_INTEGER;
+        for (const marker of markers){
+            const dx = marker.screenX - 0.5;
+            const dy = marker.screenY - 0.5;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+            if (distance <= HOVER_SCREEN_RADIUS && distance < bestDistance) {
+                bestDistance = distance;
+                nextHovered = marker.targetId;
+            }
+        }
+        if (hoveredTargetId !== nextHovered) {
+            hoveredTargetId = nextHovered;
+            pushUiState(true);
+        }
+    }
+    function collectScreenMarkersForUi() {
+        const projected = collectProjectedMarkersForUi();
+        updateHoveredTargetFromProjectedMarkers(projected);
+        return projected.map((marker)=>({
+                targetId: marker.targetId,
+                screenX: marker.screenX,
+                screenY: marker.screenY,
+                hovered: marker.targetId === hoveredTargetId
+            }));
+    }
+    function pushScreenMarkers(force = false) {
+        const payload = collectScreenMarkersForUi();
+        const serialized = JSON.stringify(payload);
+        if (!force && serialized === lastScreenMarkersSerialized) return;
+        lastScreenMarkersSerialized = serialized;
+        NUI.call('Eye:ScreenMarkers', serialized);
+    }
+    function pushUiState(force = false) {
+        const target = getTargetById(activeTargetId);
+        const items = buildUiMenuItems(target);
+        const uiState = {
+            visible: isAltHeld,
+            menuOpen,
+            canOpenMenu: !!target && items.length > 0,
+            targetId: target ? target.id : null,
+            hoveredTargetId,
+            items
+        };
+        const serialized = JSON.stringify(uiState);
+        if (!force && serialized === lastUiStateSerialized) return;
+        lastUiStateSerialized = serialized;
+        NUI.call('Eye:State', serialized);
+    }
+    function setMenuOpen(value) {
+        if (menuOpen === value) return;
+        menuOpen = value;
+        if (menuOpen) {
+            NUI.SetFocus(true, true);
+        } else {
+            NUI.SetFocus(false, false);
+        }
+        pushUiState(true);
+    }
+    function onAltPressed() {
+        if (isAltHeld) return;
+        isAltHeld = true;
+        activeTargetId = resolveActiveTargetId();
+        pushUiState(true);
+        pushScreenMarkers(true);
+    }
+    function onAltReleased() {
+        if (!isAltHeld && !menuOpen) return;
+        isAltHeld = false;
+        activeTargetId = null;
+        hoveredTargetId = null;
+        setMenuOpen(false);
+        pushUiState(true);
+        pushScreenMarkers(true);
+    }
+    function isLeftAltPhysicallyDown() {
+        return mp.keys.isDown(Key.LEFT_ALT) || mp.keys.isDown(Key.ALT);
+    }
+    function handleMenuItemSelected(targetIdRaw, itemIdRaw) {
+        const targetId = Number(targetIdRaw);
+        if (!Number.isFinite(targetId)) return;
+        const target = targets.get(targetId);
+        if (!target) return;
+        const item = target.menu.find((it)=>it.id === itemIdRaw);
+        if (!item) return;
+        const enabled = item.isEnabled ? item.isEnabled() : true;
+        if (!enabled) return;
+        const context = {
+            targetId,
+            itemId: item.id,
+            playerPosition: mp.players.local.position,
+            entity: target.type === 'entity' ? target.entity : undefined,
+            entityHandle: target.type === 'propModel' ? propMatchByTargetId.get(target.id)?.handle : undefined,
+            entityPosition: target.type === 'propModel' ? propMatchByTargetId.get(target.id)?.position : undefined,
+            entityModelHash: target.type === 'propModel' ? propMatchByTargetId.get(target.id)?.modelHash : undefined,
+            position: target.type === 'position' ? target.position : undefined
+        };
+        item.onSelect(context);
+        if (item.closeOnSelect !== false) {
+            setMenuOpen(false);
+        }
+    }
+    function onRenderTick() {
+        if (isAltHeld && !isLeftAltPhysicallyDown()) {
+            onAltReleased();
+            return;
+        }
+        if (!isAltHeld) return;
+        pushScreenMarkers();
+        if (!menuOpen) {
+            const resolved = resolveActiveTargetId();
+            if (activeTargetId !== resolved) {
+                activeTargetId = resolved;
+                pushUiState();
+            }
+            const isRightClick = mp.game.controls.isControlJustPressed(0, 25);
+            if (isRightClick && hoveredTargetId !== null) {
+                activeTargetId = hoveredTargetId;
+                setMenuOpen(true);
+            }
+        }
+    }
+    /**
+     * Eye targeting API.
+     *
+     * Usage:
+     * 1) register targets in client modules;
+     * 2) define menu callbacks as normal TS functions;
+     * 3) hold LEFTALT and look at target;
+     * 4) right click to focus/open the menu.
+     */ const Eye = {
+        /**
+         * Registers a world-position target.
+         * The target is active only while camera direction is inside `marginDegrees` and in `maxDistance`.
+         */ RegisterTargetPosition (position, options) {
+            const id = nextTargetId++;
+            const target = {
+                id,
+                type: 'position',
+                position,
+                menu: options.menu,
+                marginDegrees: options.marginDegrees ?? DEFAULT_POSITION_MARGIN_DEGREES,
+                maxDistance: options.maxDistance ?? DEFAULT_POSITION_MAX_DISTANCE,
+                isTargetVisible: options.isTargetVisible
+            };
+            targets.set(id, target);
+            return id;
+        },
+        /**
+         * Registers an entity target (EntityMp, PedMp, VehicleMp).
+         * Detection uses camera raycast each frame.
+         */ RegisterTargetEntity (entity, options) {
+            const id = nextTargetId++;
+            const target = {
+                id,
+                type: 'entity',
+                entity,
+                menu: options.menu,
+                maxDistance: options.maxDistance ?? DEFAULT_ENTITY_MAX_DISTANCE,
+                raycastDistance: options.raycastDistance ?? DEFAULT_ENTITY_RAYCAST_DISTANCE,
+                isTargetVisible: options.isTargetVisible
+            };
+            targets.set(id, target);
+            return id;
+        },
+        /**
+         * Registers one or more prop models as a raycast-driven target.
+         * The target becomes active only when looking directly at a matching prop model.
+         */ RegisterTargetPropModel (models, options) {
+            const id = nextTargetId++;
+            const modelList = Array.isArray(models) ? models : [
+                models
+            ];
+            const modelHashes = new Set();
+            modelList.forEach((model)=>{
+                const hash = typeof model === 'number' ? Number(model) : Number(mp.game.joaat(String(model)));
+                modelHashes.add(hash >>> 0);
+            });
+            const target = {
+                id,
+                type: 'propModel',
+                modelHashes,
+                menu: options.menu,
+                maxDistance: options.maxDistance ?? DEFAULT_ENTITY_MAX_DISTANCE,
+                raycastDistance: options.raycastDistance ?? DEFAULT_ENTITY_RAYCAST_DISTANCE,
+                isTargetVisible: options.isTargetVisible,
+                isPropVisible: options.isPropVisible
+            };
+            targets.set(id, target);
+            return id;
+        },
+        /** Remove a single target by id. */ UnregisterTarget (targetId) {
+            targets.delete(targetId);
+            propMatchByTargetId.delete(targetId);
+            if (activeTargetId === targetId) {
+                activeTargetId = null;
+                setMenuOpen(false);
+                pushUiState(true);
+            }
+            pushScreenMarkers(true);
+        },
+        /** Replace menu items for an existing target. */ SetTargetMenu (targetId, menu) {
+            const target = targets.get(targetId);
+            if (!target) return;
+            target.menu = menu;
+            pushUiState(true);
+        },
+        /** Remove all targets and close eye UI if open. */ ClearTargets () {
+            targets.clear();
+            propMatchByTargetId.clear();
+            activeTargetId = null;
+            setMenuOpen(false);
+            pushUiState(true);
+            pushScreenMarkers(true);
+        },
+        /** Programmatically close the eye menu and cursor focus. */ CloseMenu () {
+            setMenuOpen(false);
+        },
+        /** Returns whether eye mode is currently active by LEFTALT hold. */ IsHoldingEyeKey () {
+            return isAltHeld;
+        },
+        /** Returns current active target id or null if none is looked at. */ GetActiveTargetId () {
+            return activeTargetId;
+        }
+    };
+    // LEFTALT hold lifecycle via existing keybinds API.
+    Keybinds.register('Eye Target Hold', true, onAltPressed, Key.LEFT_ALT, false, false);
+    Keybinds.register('Eye Target Hold', false, onAltReleased, undefined, false, false);
+    // CEF -> client callback for menu item clicks.
+    mp.events.add('Eye:UI:SelectItem', handleMenuItemSelected);
+    // Keep eye state synchronized with look direction and key release.
+    mp.events.add('render', onRenderTick);
+    // Ensure UI starts hidden.
+    pushUiState(true);
+
+    const BLANE_POSITIONS = [
+        new mp.Vector3(-514.71484375, -1698.0618896484375, 19.36800193786621),
+        new mp.Vector3(-511.2789001464844, -1700.172607421875, 19.318782806396484),
+        new mp.Vector3(-532.8548583984375, -1697.0609130859375, 19.272409439086914),
+        new mp.Vector3(-531.8573608398438, -1694.6275634765625, 19.214231491088867),
+        new mp.Vector3(-530.8462524414062, -1700.721435546875, 19.29697608947754),
+        new mp.Vector3(-468.0525817871094, -1665.440185546875, 18.955568313598633),
+        new mp.Vector3(-447.25604248046875, -1679.1505126953125, 19.02906036376953),
+        new mp.Vector3(-452.454833984375, -1676.6943359375, 19.022846221923828),
+        new mp.Vector3(-447.1894836425781, -1721.0760498046875, 18.637479782104492),
+        new mp.Vector3(-426.7979431152344, -1701.468505859375, 19.076305389404297),
+        new mp.Vector3(-421.6709289550781, -1696.7506103515625, 19.028533935546875),
+        new mp.Vector3(-585.6148681640625, -1678.5625, 19.7230281829834),
+        new mp.Vector3(-564.9339599609375, -1665.885498046875, 19.188840866088867),
+        new mp.Vector3(-555.706787109375, -1640.9544677734375, 19.069486618041992),
+        new mp.Vector3(-555.7548217773438, -1645.6912841796875, 19.12392234802246),
+        new mp.Vector3(-537.3764038085938, -1621.6419677734375, 17.797834396362305),
+        new mp.Vector3(-541.2214965820312, -1622.348388671875, 17.797840118408203),
+        new mp.Vector3(-503.1019287109375, -1638.4146728515625, 17.797637939453125),
+        new mp.Vector3(-500.879150390625, -1636.9091796875, 17.797773361206055),
+        new mp.Vector3(-497.6068420410156, -1635.1453857421875, 17.797773361206055),
+        new mp.Vector3(-503.42498779296875, -1631.6051025390625, 17.797780990600586)
+    ];
+    const LOOT_ANIMATION_MS = 5000;
+    const REQUIRED_INTERACT_DISTANCE$1 = 1.1;
+    const lootedCooldownByTarget = new Map();
+    const targetPositionById = new Map();
+    let pendingLootTargetId = null;
+    let pendingLootTimeout$1 = null;
+    function getDistance3D$3(a, b) {
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const dz = a.z - b.z;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    function clearPendingLootTimeout$1() {
+        if (pendingLootTimeout$1 === null) return;
+        try {
+            clearTimeout(pendingLootTimeout$1);
+        } catch  {
+        // Ignore invalid/expired timer handles in RageMP runtime.
+        }
+        pendingLootTimeout$1 = null;
+    }
+    function isOnCooldown$1(targetId) {
+        const until = lootedCooldownByTarget.get(targetId) || 0;
+        return until > Date.now();
+    }
+    function handleRupeDezmembreaza(targetId) {
+        if (pendingLootTargetId !== null) return;
+        if (isOnCooldown$1(targetId)) return;
+        const targetPosition = targetPositionById.get(targetId);
+        if (!targetPosition) return;
+        const playerPosition = mp.players.local.position;
+        const distance = getDistance3D$3(playerPosition, targetPosition);
+        if (distance >= REQUIRED_INTERACT_DISTANCE$1) {
+            mp.events.call('Notifications:Show', 'error', 'Loot', 'Trebuie sa fii mai aproape pentru a rupe/dezmembra.');
+            return;
+        }
+        pendingLootTargetId = targetId;
+        playSyncedAnimation(mp.players.local, 'mini@repair', 'fixing_a_player', 8.0, 8.0, LOOT_ANIMATION_MS, 1, 0.0, false, false, false);
+        pendingLootTimeout$1 = setTimeout(()=>{
+            // Mark as consumed before remote callback so response handler won't clear an expired handle.
+            pendingLootTimeout$1 = null;
+            stopAnim();
+            mp.events.callRemote('Eye:Blane:TryLoot', targetId);
+        }, LOOT_ANIMATION_MS);
+    }
+    for (const position of BLANE_POSITIONS){
+        let registeredTargetId = -1;
+        registeredTargetId = Eye.RegisterTargetPosition(position, {
+            maxDistance: 2.5,
+            marginDegrees: 8,
+            isTargetVisible: ()=>!isOnCooldown$1(registeredTargetId),
+            menu: [
+                {
+                    id: 'blane_rupe_dezmembreaza',
+                    name: 'Rupe/Dezmembreaza',
+                    icon: 'fas fa-hand-back-fist',
+                    onSelect: ()=>handleRupeDezmembreaza(registeredTargetId),
+                    isEnabled: ()=>pendingLootTargetId === null && !isOnCooldown$1(registeredTargetId)
+                }
+            ]
+        });
+        targetPositionById.set(registeredTargetId, position);
+    }
+    mp.events.add('Eye:Blane:LootResult', (successRaw, targetIdRaw, cooldownUntilRaw)=>{
+        const success = Boolean(successRaw);
+        const targetId = Number(targetIdRaw);
+        const cooldownUntil = Number(cooldownUntilRaw || 0);
+        clearPendingLootTimeout$1();
+        if (pendingLootTargetId === targetId) {
+            pendingLootTargetId = null;
+        }
+        if (!success || !Number.isFinite(targetId)) return;
+        lootedCooldownByTarget.set(targetId, cooldownUntil);
+    });
+
+    const DUMPSTER_MODELS = [
+        'prop_dumpster_01a',
+        'prop_dumpster_02a',
+        'prop_dumpster_02b',
+        'prop_dumpster_3a',
+        'prop_dumpster_4a',
+        'prop_dumpster_4b'
+    ];
+    const SEARCH_ANIMATION_MS = 5000;
+    const REQUIRED_INTERACT_DISTANCE = 1.5;
+    const lootedCooldownByDumpsterKey = new Map();
+    let pendingDumpsterKey = null;
+    let pendingLootTimeout = null;
+    function getDistance3D$2(a, b) {
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const dz = a.z - b.z;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    function getDumpsterKey(modelHash, position) {
+        const x = Number(position.x).toFixed(2);
+        const y = Number(position.y).toFixed(2);
+        const z = Number(position.z).toFixed(2);
+        return `${modelHash}:${x}:${y}:${z}`;
+    }
+    function isOnCooldown(dumpsterKey) {
+        const until = lootedCooldownByDumpsterKey.get(dumpsterKey) || 0;
+        return until > Date.now();
+    }
+    function clearPendingLootTimeout() {
+        if (pendingLootTimeout === null) return;
+        try {
+            clearTimeout(pendingLootTimeout);
+        } catch  {
+        // Ignore invalid/expired timer handles in RageMP runtime.
+        }
+        pendingLootTimeout = null;
+    }
+    function handleSearchTrash(modelHash, propPosition) {
+        const dumpsterKey = getDumpsterKey(modelHash, propPosition);
+        if (pendingDumpsterKey !== null) return;
+        if (isOnCooldown(dumpsterKey)) {
+            mp.events.call('Notifications:Show', 'info', 'Gunoi', 'Nu mai ai nimic de luat de aici momentan..');
+            return;
+        }
+        const playerPos = mp.players.local.position;
+        const distance = getDistance3D$2(playerPos, propPosition);
+        if (distance >= REQUIRED_INTERACT_DISTANCE) {
+            mp.events.call('Notifications:Show', 'error', 'Gunoi', 'Trebuie sa fii mai aproape de tomberon.');
+            return;
+        }
+        pendingDumpsterKey = dumpsterKey;
+        playSyncedAnimation(mp.players.local, 'mini@repair', 'fixing_a_player', 8.0, 8.0, SEARCH_ANIMATION_MS, 1, 0.0, false, false, false);
+        pendingLootTimeout = setTimeout(()=>{
+            pendingLootTimeout = null;
+            stopAnim();
+            mp.events.callRemote('Eye:Dumpster:TryLoot', dumpsterKey);
+        }, SEARCH_ANIMATION_MS);
+    }
+    Eye.RegisterTargetPropModel(DUMPSTER_MODELS, {
+        maxDistance: 2.5,
+        raycastDistance: 4,
+        isPropVisible: (prop)=>{
+            const key = getDumpsterKey(prop.modelHash, prop.position);
+            return !isOnCooldown(key);
+        },
+        menu: [
+            {
+                id: 'dumpster_search',
+                name: 'Cauta in gunoi',
+                icon: 'fas fa-hand-back-fist',
+                onSelect: (ctx)=>{
+                    if (!Number.isFinite(ctx.entityHandle)) return;
+                    if (!ctx.entityPosition) return;
+                    if (!Number.isFinite(ctx.entityModelHash)) return;
+                    const handle = Number(ctx.entityHandle);
+                    if (!mp.game.entity.doesExist(handle)) return;
+                    handleSearchTrash(Number(ctx.entityModelHash), ctx.entityPosition);
+                },
+                isEnabled: ()=>pendingDumpsterKey === null
+            }
+        ]
+    });
+    mp.events.add('Eye:Dumpster:LootResult', (successRaw, dumpsterKeyRaw, cooldownUntilRaw)=>{
+        const success = Boolean(successRaw);
+        const dumpsterKey = String(dumpsterKeyRaw || '');
+        const cooldownUntil = Number(cooldownUntilRaw || 0);
+        clearPendingLootTimeout();
+        if (pendingDumpsterKey === dumpsterKey) {
+            pendingDumpsterKey = null;
+        }
+        if (!success || !dumpsterKey) return;
+        lootedCooldownByDumpsterKey.set(dumpsterKey, cooldownUntil);
     });
 
     // Client-side Keybinds Menu handler
@@ -6647,6 +9171,1583 @@ var ClientApp = (function (exports) {
     mp.events.add('keybinds:resetAll', ()=>{
         Keybinds.reset();
     });
+
+    const activeNetworkedSounds = new Map();
+    const currentlyPlayingNetworked = new Set();
+    const attachedLocalSounds = new Map();
+    const localSoundState = new Map();
+    const lastEnvironmentSyncAtBySound = new Map();
+    const attachmentMissingSinceBySound = new Map();
+    const outOfRangeSinceBySound = new Map();
+    const lastPositionSyncBySound = new Map();
+    const mutedByDistanceBySound = new Set();
+    const smoothedDistanceRatioBySound = new Map();
+    const iTubeSourceStateBySound = new Map();
+    let localCounter = 0;
+    let pendingSyncRequest = false;
+    let lastListenerSyncAt = 0;
+    let isCefAudioReady = false;
+    const ITUBE_SOUND_ID_PREFIX = 'itube:phone';
+    let iTubeTrackUrl = '';
+    let iTubeVolume = 0.3;
+    let iTubeStartedAt = 0;
+    let iTubeElapsedMs = 0;
+    let iTubeIsPlaying = false;
+    let iTubeWantsPlayback = false;
+    let iTubeSoundId = `${ITUBE_SOUND_ID_PREFIX}:local`;
+    let iTubeAttachmentKey = '';
+    let lastITubeAttachmentSyncAt = 0;
+    let iTubeAttachToCarPlay = false;
+    let iTubePinnedVehicleRemoteId = null;
+    const iTubeDebugState = {
+        visible: false,
+        localSoundId: '',
+        trackedSoundId: '',
+        isOwner: false,
+        ownerRemoteId: -1,
+        myRemoteId: -1,
+        attachmentType: '-',
+        attachmentRemoteId: -1,
+        myVehicleRemoteId: -1,
+        inSameVehicle: false,
+        windowsOpenOrBroken: false,
+        anyWindowVarDown: false,
+        anyWindowBroken: false,
+        anyDoorOpen: false,
+        sameSourceCandidate: false,
+        stableSameSource: false,
+        forceMuffled: false,
+        bypassEffects: false,
+        iTubeIsPlaying: false,
+        iTubeAttachToCarPlay: false,
+        iTubePinnedVehicleRemoteId: -1,
+        iTubeVolume: 0
+    };
+    const clamp = (value, min, max)=>Math.max(min, Math.min(max, value));
+    const normalizeName = (name)=>String(name || '').trim();
+    const AUDIO_CONFIG = {
+        debugOverlayEnabled: false,
+        sync: {
+            listenerIntervalMs: 33,
+            environmentIntervalMs: 75,
+            networkSnapshotIntervalMs: 750
+        },
+        range: {
+            outOfRadiusStopGraceMs: 1400,
+            radiusExitHysteresis: 1.2,
+            sameVehicleToleranceMeters: 2.25,
+            nearOpenVehicleUnmuffleMeters: 4.0,
+            attachmentMissingGraceMs: 1500,
+            attachmentMissingHardClearMs: 3000,
+            itubeAttachmentStreamGraceMs: 12000
+        },
+        itubeRadius: {
+            vehicle: {
+                min: 1.5,
+                max: 60,
+                exponent: 1.5,
+                lowVolumeFloor: 6.5
+            },
+            foot: {
+                min: 1.5,
+                max: 7,
+                exponent: 2.2
+            }
+        },
+        effects: {
+            itubeConcertHallStartMeters: 55
+        },
+        attenuation: {
+            itubeMinVolumeAtMaxDistance: 0.006
+        }
+    };
+    const normalizePosition = (position)=>({
+            x: Number(position?.x || 0),
+            y: Number(position?.y || 0),
+            z: Number(position?.z || 0)
+        });
+    const normalizeAttachment = (raw)=>{
+        const entityType = String(raw?.entityType || '').toLowerCase();
+        const remoteId = Number(raw?.remoteId);
+        if (!Number.isFinite(remoteId)) return undefined;
+        if (entityType !== 'player' && entityType !== 'vehicle' && entityType !== 'ped') return undefined;
+        return {
+            entityType: entityType,
+            remoteId: Math.floor(remoteId)
+        };
+    };
+    const isITubeSoundId = (soundId)=>{
+        const id = String(soundId || '').trim();
+        return id === ITUBE_SOUND_ID_PREFIX || id.startsWith(`${ITUBE_SOUND_ID_PREFIX}:`);
+    };
+    const getLocalITubeSoundId = ()=>{
+        const localPlayer = mp.players.local;
+        if (!localPlayer) return iTubeSoundId;
+        const candidates = [
+            Number(localPlayer.remoteId),
+            Number(localPlayer.id)
+        ];
+        for (const candidate of candidates){
+            if (Number.isFinite(candidate) && candidate >= 0) {
+                iTubeSoundId = `${ITUBE_SOUND_ID_PREFIX}:${Math.floor(candidate)}`;
+                return iTubeSoundId;
+            }
+        }
+        return iTubeSoundId;
+    };
+    const distanceBetween = (a, b)=>{
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const dz = a.z - b.z;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    };
+    const toForwardVector = (rot)=>{
+        const radX = rot.x * Math.PI / 180;
+        const radZ = rot.z * Math.PI / 180;
+        const cosX = Math.abs(Math.cos(radX));
+        return {
+            x: -Math.sin(radZ) * cosX,
+            y: Math.cos(radZ) * cosX,
+            z: Math.sin(radX)
+        };
+    };
+    const resolveAttachmentFromEntity = (entity)=>{
+        if (!entity) return null;
+        try {
+            if (mp.players.exists(entity)) {
+                return {
+                    entityType: 'player',
+                    remoteId: Number(entity.remoteId)
+                };
+            }
+        } catch  {}
+        try {
+            if (mp.vehicles.exists(entity)) {
+                return {
+                    entityType: 'vehicle',
+                    remoteId: Number(entity.remoteId)
+                };
+            }
+        } catch  {}
+        try {
+            if (mp.peds.exists(entity)) {
+                return {
+                    entityType: 'ped',
+                    remoteId: Number(entity.remoteId)
+                };
+            }
+        } catch  {}
+        return null;
+    };
+    const getAttachmentPosition = (attachment)=>{
+        let entity = null;
+        if (attachment.entityType === 'player') {
+            entity = mp.players.atRemoteId(attachment.remoteId);
+        } else if (attachment.entityType === 'vehicle') {
+            entity = mp.vehicles.atRemoteId(attachment.remoteId);
+        } else if (attachment.entityType === 'ped') {
+            entity = mp.peds.atRemoteId(attachment.remoteId);
+        }
+        if (!entity) return null;
+        try {
+            if (attachment.entityType === 'player' && !mp.players.exists(entity)) return null;
+            if (attachment.entityType === 'vehicle' && !mp.vehicles.exists(entity)) return null;
+            if (attachment.entityType === 'ped' && !mp.peds.exists(entity)) return null;
+        } catch  {
+            return null;
+        }
+        return normalizePosition(entity.position);
+    };
+    const getITubePlaybackEntity = ()=>{
+        const localPlayer = mp.players.local;
+        if (!localPlayer) return null;
+        if (iTubeAttachToCarPlay) {
+            if (Number.isFinite(Number(iTubePinnedVehicleRemoteId)) && iTubePinnedVehicleRemoteId !== null) {
+                const pinnedVehicle = mp.vehicles.atRemoteId(iTubePinnedVehicleRemoteId);
+                if (pinnedVehicle) {
+                    try {
+                        if (mp.vehicles.exists(pinnedVehicle)) {
+                            return pinnedVehicle;
+                        }
+                    } catch  {
+                    // fallback below
+                    }
+                }
+            }
+            // Pin once from current vehicle if not pinned yet.
+            const currentVehicle = localPlayer.vehicle;
+            if (currentVehicle) {
+                try {
+                    if (mp.vehicles.exists(currentVehicle)) {
+                        iTubePinnedVehicleRemoteId = Number(currentVehicle.remoteId);
+                        return currentVehicle;
+                    }
+                } catch  {
+                // fallback below
+                }
+            }
+            return null;
+        }
+        const vehicle = localPlayer.vehicle;
+        if (vehicle) {
+            try {
+                if (mp.vehicles.exists(vehicle)) {
+                    return vehicle;
+                }
+            } catch  {
+            // fallback to local player
+            }
+        }
+        return localPlayer;
+    };
+    const getVehicleOpenState = (vehicle)=>{
+        const toBool = (value)=>{
+            if (typeof value === 'boolean') return value;
+            if (typeof value === 'number') return value !== 0;
+            if (typeof value === 'string') {
+                const normalized = value.trim().toLowerCase();
+                if (!normalized.length) return false;
+                if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
+                if (normalized === 'false' || normalized === '0' || normalized === 'no') return false;
+            }
+            return Boolean(value);
+        };
+        let anyWindowVarDown = false;
+        let anyWindowBroken = false;
+        let anyDoorOpen = false;
+        try {
+            for(let i = 0; i < 4; i++){
+                if (toBool(vehicle.getVariable(`window_${i}_down`))) {
+                    anyWindowVarDown = true;
+                    break;
+                }
+            }
+        } catch  {
+        // continue with door checks
+        }
+        try {
+            for(let i = 0; i < 6; i++){
+                const angle = Number(mp.game.vehicle.getDoorAngleRatio(vehicle.handle, i) || 0);
+                if (angle > 0.08) {
+                    anyDoorOpen = true;
+                    break;
+                }
+            }
+        } catch  {
+        // ignore door native failures
+        }
+        try {
+            for(let i = 0; i < 4; i++){
+                const hardFlag = toBool(vehicle.getVariable(`window_${i}_broken`));
+                const softFlag = toBool(vehicle.getVariable(`window_${i}_smashed`));
+                if (hardFlag || softFlag) {
+                    anyWindowBroken = true;
+                    break;
+                }
+            }
+        } catch  {
+        // ignore missing window metadata
+        }
+        return {
+            anyWindowVarDown,
+            anyWindowBroken,
+            anyDoorOpen,
+            anyOpen: anyWindowVarDown || anyWindowBroken || anyDoorOpen
+        };
+    };
+    const drawITubeDebugOverlay = ()=>{
+        if (!iTubeDebugState.visible) return;
+        const lines = [
+            '~y~[iTube Debug Overlay]',
+            `localId=${iTubeDebugState.localSoundId} tracked=${iTubeDebugState.trackedSoundId}`,
+            `owner=${iTubeDebugState.isOwner} ownerRid=${iTubeDebugState.ownerRemoteId} myRid=${iTubeDebugState.myRemoteId}`,
+            `attach=${iTubeDebugState.attachmentType}:${iTubeDebugState.attachmentRemoteId} myVehRid=${iTubeDebugState.myVehicleRemoteId}`,
+            `sameVeh=${iTubeDebugState.inSameVehicle} windowsOpen=${iTubeDebugState.windowsOpenOrBroken}`,
+            `windowVarDown=${iTubeDebugState.anyWindowVarDown} broken=${iTubeDebugState.anyWindowBroken} doorOpen=${iTubeDebugState.anyDoorOpen}`,
+            `candidateSame=${iTubeDebugState.sameSourceCandidate} stableSame=${iTubeDebugState.stableSameSource}`,
+            `forceMuffled=${iTubeDebugState.forceMuffled} bypass=${iTubeDebugState.bypassEffects}`,
+            `playing=${iTubeDebugState.iTubeIsPlaying} carPlay=${iTubeDebugState.iTubeAttachToCarPlay} pinnedVeh=${iTubeDebugState.iTubePinnedVehicleRemoteId}`,
+            `volume=${Math.round(iTubeDebugState.iTubeVolume * 100)}%`
+        ];
+        const baseX = 0.015;
+        const baseY = 0.22;
+        const stepY = 0.022;
+        for(let i = 0; i < lines.length; i++){
+            mp.game.graphics.drawText(lines[i], [
+                baseX,
+                baseY + i * stepY
+            ], {
+                font: 4,
+                color: [
+                    255,
+                    255,
+                    255,
+                    215
+                ],
+                scale: [
+                    0.3,
+                    0.3
+                ],
+                outline: true
+            });
+        }
+    };
+    const isLocalPlayerSongOwner = (sound, localPlayer)=>{
+        const ownerRemoteId = Number(sound.ownerRemoteId);
+        if (!Number.isFinite(ownerRemoteId) || ownerRemoteId < 0) return false;
+        const localRemoteId = Number(localPlayer.remoteId);
+        if (Number.isFinite(localRemoteId) && localRemoteId === ownerRemoteId) {
+            return true;
+        }
+        return false;
+    };
+    const getITubeAttachmentKey = (entity)=>{
+        const attachment = resolveAttachmentFromEntity(entity);
+        if (!attachment) return '';
+        return `${attachment.entityType}:${attachment.remoteId}`;
+    };
+    const getITubeRadiusFromVolume = (volume, attachmentType)=>{
+        const v = clamp(Number(volume || 0), 0, 1);
+        // Vehicle speakers still project at low volume, but should not broadcast unrealistically far.
+        if (attachmentType === 'vehicle') {
+            const minRadius = AUDIO_CONFIG.itubeRadius.vehicle.min;
+            const maxRadius = AUDIO_CONFIG.itubeRadius.vehicle.max;
+            const lowVolumeFloor = clamp(AUDIO_CONFIG.itubeRadius.vehicle.lowVolumeFloor, minRadius, maxRadius);
+            const normalized = Math.pow(v, AUDIO_CONFIG.itubeRadius.vehicle.exponent);
+            return clamp(lowVolumeFloor + normalized * (maxRadius - lowVolumeFloor), minRadius, maxRadius);
+        }
+        // On-foot source remains local and intimate.
+        const minRadius = AUDIO_CONFIG.itubeRadius.foot.min;
+        const maxRadius = AUDIO_CONFIG.itubeRadius.foot.max;
+        return clamp(minRadius + Math.pow(v, AUDIO_CONFIG.itubeRadius.foot.exponent) * (maxRadius - minRadius), minRadius, maxRadius);
+    };
+    const playITubeFromOffset = (offsetMs)=>{
+        if (!iTubeTrackUrl.length) return;
+        const entity = getITubePlaybackEntity();
+        if (!entity) {
+            iTubeElapsedMs = Math.max(0, Math.floor(offsetMs));
+            iTubeIsPlaying = false;
+            return;
+        }
+        const attachment = resolveAttachmentFromEntity(entity);
+        if (!attachment) return;
+        if (attachment.entityType === 'vehicle') {
+            iTubePinnedVehicleRemoteId = attachment.remoteId;
+        } else if (!iTubeAttachToCarPlay) {
+            iTubePinnedVehicleRemoteId = null;
+        }
+        const attachmentKey = getITubeAttachmentKey(entity);
+        if (!attachmentKey.length) return;
+        const radius = getITubeRadiusFromVolume(iTubeVolume, attachment.entityType);
+        const soundId = getLocalITubeSoundId();
+        Sounds.playAttachedToEntityNetworkedById(soundId, iTubeTrackUrl, entity, iTubeVolume, radius, 0, true, Math.max(0, Math.floor(offsetMs)));
+        iTubeAttachmentKey = attachmentKey;
+        iTubeElapsedMs = Math.max(0, Math.floor(offsetMs));
+        iTubeStartedAt = Date.now() - iTubeElapsedMs;
+        iTubeIsPlaying = true;
+    };
+    const pauseITube = ()=>{
+        if (!iTubeIsPlaying) return;
+        iTubeWantsPlayback = false;
+        iTubeElapsedMs = Math.max(0, Date.now() - iTubeStartedAt);
+        iTubeIsPlaying = false;
+        Sounds.stopNetworked(getLocalITubeSoundId());
+    };
+    const stopITube = ()=>{
+        iTubeWantsPlayback = false;
+        iTubeIsPlaying = false;
+        iTubeElapsedMs = 0;
+        iTubeStartedAt = 0;
+        iTubeTrackUrl = '';
+        iTubeAttachmentKey = '';
+        iTubePinnedVehicleRemoteId = null;
+        Sounds.stopNetworked(getLocalITubeSoundId());
+    };
+    const updateITubeVolumeWithoutRestart = ()=>{
+        const soundId = getLocalITubeSoundId();
+        const entity = getITubePlaybackEntity();
+        const attachment = resolveAttachmentFromEntity(entity);
+        const radius = getITubeRadiusFromVolume(iTubeVolume, attachment?.entityType || 'player');
+        mp.events.callRemote('Sounds:SetNetworkedVolume', soundId, clamp(iTubeVolume, 0, 1), radius);
+    };
+    const shouldSyncPosition = (soundId, position)=>{
+        const now = Date.now();
+        const previous = lastPositionSyncBySound.get(soundId);
+        if (!previous) {
+            lastPositionSyncBySound.set(soundId, {
+                ...position,
+                at: now
+            });
+            return true;
+        }
+        const elapsed = now - previous.at;
+        const dx = position.x - previous.x;
+        const dy = position.y - previous.y;
+        const dz = position.z - previous.z;
+        const moved = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (elapsed < 16 && moved < 0.04) {
+            return false;
+        }
+        lastPositionSyncBySound.set(soundId, {
+            ...position,
+            at: now
+        });
+        return true;
+    };
+    let batchedPositions = {};
+    let batchedEnvironments = {};
+    let hasBatchedUpdates = false;
+    const updateCefSoundPosition = (soundId, position)=>{
+        if (!shouldSyncPosition(soundId, position)) return;
+        batchedPositions[soundId] = position;
+        hasBatchedUpdates = true;
+    };
+    const getInteriorAt = (position)=>{
+        try {
+            return Math.floor(Number(mp.game.interior.getInteriorAtCoords(position.x, position.y, position.z)) || 0);
+        } catch  {
+            return 0;
+        }
+    };
+    const updateCefSoundEnvironment = (soundId, sourcePosition, radius, listenerPosition, listenerInterior, overrides)=>{
+        const now = Date.now();
+        const lastSyncAt = lastEnvironmentSyncAtBySound.get(soundId) || 0;
+        if (now - lastSyncAt < AUDIO_CONFIG.sync.environmentIntervalMs) return;
+        const sourceInterior = getInteriorAt(sourcePosition);
+        const isInteriorSource = sourceInterior !== 0;
+        const isInteriorListener = listenerInterior !== 0;
+        const interiorMismatch = sourceInterior !== listenerInterior;
+        const baseMuffled = interiorMismatch && (isInteriorSource || isInteriorListener);
+        const muffled = overrides?.forceMuffled === true ? true : baseMuffled;
+        const distance = distanceBetween(sourcePosition, listenerPosition);
+        const hallStartMeters = Number(overrides?.concertHallAfterMeters ?? -1);
+        const hallActive = hallStartMeters > 0 && distance >= hallStartMeters;
+        const hallDistanceBlend = hallActive ? clamp((distance - hallStartMeters) / Math.max(1, Math.max(1, Number(radius || 1)) - hallStartMeters), 0, 1) : 0;
+        const hallOnRamp = hallActive ? clamp((distance - hallStartMeters) / 35, 0, 1) : 0;
+        const concertHallBoost = hallActive ? clamp(hallDistanceBlend * hallOnRamp, 0, 1) : 0;
+        const disableReverb = hallActive ? false : Boolean(overrides?.disableReverb);
+        const rawDistanceRatio = clamp(distance / Math.max(1, Number(radius || 1)), 0, 1);
+        const previousRatio = smoothedDistanceRatioBySound.get(soundId);
+        const distanceRatio = typeof previousRatio === 'number' ? clamp(previousRatio + (rawDistanceRatio - previousRatio) * 0.18, 0, 1) : rawDistanceRatio;
+        const farEffectIntensity = clamp(Number(overrides?.farEffectIntensity ?? Math.max(0, Math.pow((distanceRatio - 0.5) / 0.5, 1.6))), 0, 1);
+        smoothedDistanceRatioBySound.set(soundId, distanceRatio);
+        batchedEnvironments[soundId] = {
+            distanceRatio,
+            muffled,
+            isInteriorSource,
+            isInteriorListener,
+            interiorMismatch,
+            bypassEffects: Boolean(overrides?.bypassEffects),
+            disableReverb,
+            distanceFadeEnabled: overrides?.distanceFadeEnabled !== false,
+            farEffectIntensity,
+            concertHallBoost,
+            distanceMinVolume: clamp(Number(overrides?.distanceMinVolume ?? 0), 0, 1),
+            muffleAmount: clamp(Number(overrides?.muffleAmount ?? 0), 0, 1),
+            muffleVolumeFactor: clamp(Number(overrides?.muffleVolumeFactor ?? 1), 0, 1)
+        };
+        hasBatchedUpdates = true;
+        lastEnvironmentSyncAtBySound.set(soundId, now);
+    };
+    const getStableITubeSameSourceState = (soundId, candidateSameSource)=>{
+        const now = Date.now();
+        const state = iTubeSourceStateBySound.get(soundId);
+        if (!state) {
+            iTubeSourceStateBySound.set(soundId, {
+                sameSource: candidateSameSource,
+                candidateSameSource,
+                candidateSince: now
+            });
+            return candidateSameSource;
+        }
+        if (state.sameSource === candidateSameSource) {
+            state.candidateSameSource = candidateSameSource;
+            state.candidateSince = now;
+            iTubeSourceStateBySound.set(soundId, state);
+            return state.sameSource;
+        }
+        // Promote to same-source immediately to avoid hearing muffled audio in the source car.
+        if (candidateSameSource) {
+            state.sameSource = true;
+            state.candidateSameSource = true;
+            state.candidateSince = now;
+            iTubeSourceStateBySound.set(soundId, state);
+            return true;
+        }
+        if (state.candidateSameSource !== candidateSameSource) {
+            state.candidateSameSource = candidateSameSource;
+            state.candidateSince = now;
+            iTubeSourceStateBySound.set(soundId, state);
+            return state.sameSource;
+        }
+        if (now - state.candidateSince >= 650) {
+            state.sameSource = candidateSameSource;
+            state.candidateSince = now;
+            iTubeSourceStateBySound.set(soundId, state);
+            return state.sameSource;
+        }
+        iTubeSourceStateBySound.set(soundId, state);
+        return state.sameSource;
+    };
+    const isListenerInSameVehicleAsSound = (sound, localPlayer)=>{
+        if (sound.attachment?.entityType !== 'vehicle') return false;
+        const myVehicle = localPlayer.vehicle;
+        if (!myVehicle) return false;
+        try {
+            if (mp.vehicles.exists(myVehicle) && Number(myVehicle.remoteId) === sound.attachment.remoteId) {
+                return true;
+            }
+        } catch  {
+        // fallback checks below
+        }
+        const attachedVehicle = mp.vehicles.atRemoteId(sound.attachment.remoteId);
+        if (!attachedVehicle) return false;
+        try {
+            if (mp.vehicles.exists(myVehicle) && mp.vehicles.exists(attachedVehicle) && myVehicle.handle === attachedVehicle.handle) {
+                return true;
+            }
+        } catch  {
+        // fallback checks below
+        }
+        try {
+            if (mp.vehicles.exists(myVehicle) && mp.vehicles.exists(attachedVehicle)) {
+                const myVehiclePos = normalizePosition(myVehicle.position);
+                const attachedPos = normalizePosition(attachedVehicle.position);
+                return distanceBetween(myVehiclePos, attachedPos) <= AUDIO_CONFIG.range.sameVehicleToleranceMeters;
+            }
+        } catch  {
+            return false;
+        }
+        return false;
+    };
+    const getITubeEnvironmentOverrides = (sound, localPlayer)=>{
+        if (!isITubeSoundId(sound.id)) return undefined;
+        iTubeDebugState.visible = AUDIO_CONFIG.debugOverlayEnabled;
+        iTubeDebugState.localSoundId = getLocalITubeSoundId();
+        iTubeDebugState.trackedSoundId = sound.id;
+        iTubeDebugState.ownerRemoteId = Number(sound.ownerRemoteId ?? -1);
+        iTubeDebugState.myRemoteId = Number(localPlayer.remoteId ?? -1);
+        iTubeDebugState.attachmentType = String(sound.attachment?.entityType || '-');
+        iTubeDebugState.attachmentRemoteId = Number(sound.attachment?.remoteId ?? -1);
+        iTubeDebugState.iTubeIsPlaying = iTubeIsPlaying;
+        iTubeDebugState.iTubeAttachToCarPlay = iTubeAttachToCarPlay;
+        iTubeDebugState.iTubePinnedVehicleRemoteId = Number(iTubePinnedVehicleRemoteId ?? -1);
+        iTubeDebugState.iTubeVolume = iTubeVolume;
+        if (!sound.attachment) {
+            const isOwner = isLocalPlayerSongOwner(sound, localPlayer);
+            iTubeDebugState.isOwner = isOwner;
+            iTubeDebugState.inSameVehicle = false;
+            iTubeDebugState.windowsOpenOrBroken = false;
+            iTubeDebugState.anyWindowVarDown = false;
+            iTubeDebugState.anyWindowBroken = false;
+            iTubeDebugState.anyDoorOpen = false;
+            iTubeDebugState.sameSourceCandidate = false;
+            iTubeDebugState.stableSameSource = isOwner;
+            iTubeDebugState.forceMuffled = !isOwner;
+            iTubeDebugState.bypassEffects = isOwner;
+            return {
+                forceMuffled: !isOwner,
+                bypassEffects: isOwner,
+                disableReverb: true,
+                distanceFadeEnabled: !isOwner,
+                farEffectIntensity: 0,
+                concertHallAfterMeters: AUDIO_CONFIG.effects.itubeConcertHallStartMeters,
+                distanceMinVolume: AUDIO_CONFIG.attenuation.itubeMinVolumeAtMaxDistance,
+                muffleAmount: isOwner ? 0 : 0.35,
+                muffleVolumeFactor: isOwner ? 1 : 0.82
+            };
+        }
+        let sameSourceCandidate = false;
+        if (sound.attachment.entityType === 'vehicle') {
+            const attachedVehicle = mp.vehicles.atRemoteId(sound.attachment.remoteId);
+            const myVehicle = localPlayer.vehicle;
+            const isOwner = isLocalPlayerSongOwner(sound, localPlayer);
+            iTubeDebugState.isOwner = isOwner;
+            let windowState = {
+                anyWindowVarDown: false,
+                anyWindowBroken: false,
+                anyDoorOpen: false,
+                anyOpen: false
+            };
+            if (isListenerInSameVehicleAsSound(sound, localPlayer)) {
+                sameSourceCandidate = true;
+            }
+            iTubeDebugState.inSameVehicle = sameSourceCandidate;
+            if (attachedVehicle) {
+                try {
+                    if (mp.vehicles.exists(attachedVehicle)) {
+                        windowState = getVehicleOpenState(attachedVehicle);
+                    }
+                } catch  {
+                // keep standard checks
+                }
+            }
+            iTubeDebugState.windowsOpenOrBroken = windowState.anyOpen;
+            iTubeDebugState.anyWindowVarDown = windowState.anyWindowVarDown;
+            iTubeDebugState.anyWindowBroken = windowState.anyWindowBroken;
+            iTubeDebugState.anyDoorOpen = windowState.anyDoorOpen;
+            try {
+                iTubeDebugState.myVehicleRemoteId = myVehicle && mp.vehicles.exists(myVehicle) ? Number(myVehicle.remoteId ?? -1) : -1;
+            } catch  {
+                iTubeDebugState.myVehicleRemoteId = -1;
+            }
+            if (myVehicle && attachedVehicle && !sameSourceCandidate) {
+                try {
+                    if (mp.vehicles.exists(myVehicle) && mp.vehicles.exists(attachedVehicle) && myVehicle.handle === attachedVehicle.handle) {
+                        sameSourceCandidate = true;
+                    }
+                } catch  {
+                // fallthrough to muffled behavior
+                }
+            }
+            // Fallback for stream timing edge-cases where one entity handle is temporarily unavailable.
+            if (myVehicle && !sameSourceCandidate) {
+                try {
+                    if (mp.vehicles.exists(myVehicle) && Number(myVehicle.remoteId) === sound.attachment.remoteId) {
+                        sameSourceCandidate = true;
+                    }
+                } catch  {
+                // keep muffled fallback
+                }
+                try {
+                    if (mp.vehicles.exists(myVehicle)) {
+                        const myVehiclePos = normalizePosition(myVehicle.position);
+                        if (distanceBetween(myVehiclePos, sound.position) <= AUDIO_CONFIG.range.sameVehicleToleranceMeters) {
+                            sameSourceCandidate = true;
+                        }
+                    }
+                } catch  {
+                // keep muffled fallback
+                }
+            }
+            const stableSameSource = getStableITubeSameSourceState(sound.id, sameSourceCandidate);
+            const distanceFadeEnabled = !stableSameSource;
+            let cabinTransmission = 0;
+            if (!stableSameSource && attachedVehicle) {
+                try {
+                    if (mp.vehicles.exists(attachedVehicle)) {
+                        const listenerPos = normalizePosition(localPlayer.position);
+                        const vehiclePos = normalizePosition(attachedVehicle.position);
+                        const exteriorDistance = distanceBetween(listenerPos, vehiclePos);
+                        const nearLeak = clamp(1 - exteriorDistance / 12, 0, 1);
+                        const openness = clamp((windowState.anyWindowVarDown ? 0.45 : 0) + (windowState.anyDoorOpen ? 0.7 : 0) + (windowState.anyWindowBroken ? 0.85 : 0), 0, 1);
+                        cabinTransmission = clamp(openness * nearLeak, 0, 1);
+                    }
+                } catch  {
+                    cabinTransmission = 0;
+                }
+            }
+            const exteriorMuffleAmount = clamp(0.96 - cabinTransmission * 0.9, 0.2, 0.98);
+            const muffleAmount = stableSameSource ? 0 : exteriorMuffleAmount;
+            const muffleVolumeFactor = stableSameSource ? 1 : clamp(1 - Math.pow(muffleAmount, 0.9) * 0.62, 0.32, 0.95);
+            iTubeDebugState.sameSourceCandidate = sameSourceCandidate;
+            iTubeDebugState.stableSameSource = stableSameSource;
+            iTubeDebugState.forceMuffled = muffleAmount >= 0.2;
+            iTubeDebugState.bypassEffects = stableSameSource;
+            return stableSameSource ? {
+                forceMuffled: false,
+                bypassEffects: true,
+                disableReverb: true,
+                distanceFadeEnabled,
+                farEffectIntensity: 0,
+                concertHallAfterMeters: AUDIO_CONFIG.effects.itubeConcertHallStartMeters,
+                distanceMinVolume: AUDIO_CONFIG.attenuation.itubeMinVolumeAtMaxDistance,
+                muffleAmount,
+                muffleVolumeFactor
+            } : {
+                forceMuffled: muffleAmount >= 0.2,
+                bypassEffects: false,
+                disableReverb: true,
+                distanceFadeEnabled,
+                farEffectIntensity: 0,
+                concertHallAfterMeters: AUDIO_CONFIG.effects.itubeConcertHallStartMeters,
+                distanceMinVolume: AUDIO_CONFIG.attenuation.itubeMinVolumeAtMaxDistance,
+                muffleAmount,
+                muffleVolumeFactor
+            };
+        }
+        if (sound.attachment.entityType === 'player') {
+            const attachedPlayer = mp.players.atRemoteId(sound.attachment.remoteId);
+            const isOwner = isLocalPlayerSongOwner(sound, localPlayer);
+            // Player-attached music should only bypass when this listener is the source owner/player.
+            sameSourceCandidate = isOwner;
+            try {
+                if (attachedPlayer && mp.players.exists(attachedPlayer) && attachedPlayer.handle === localPlayer.handle) {
+                    sameSourceCandidate = true;
+                }
+            } catch  {
+            // fallthrough to muffled behavior
+            }
+            const stableSameSource = getStableITubeSameSourceState(sound.id, sameSourceCandidate);
+            const distanceFadeEnabled = !stableSameSource;
+            iTubeDebugState.isOwner = isOwner;
+            iTubeDebugState.myVehicleRemoteId = -1;
+            iTubeDebugState.inSameVehicle = false;
+            iTubeDebugState.windowsOpenOrBroken = false;
+            iTubeDebugState.anyWindowVarDown = false;
+            iTubeDebugState.anyWindowBroken = false;
+            iTubeDebugState.anyDoorOpen = false;
+            iTubeDebugState.sameSourceCandidate = sameSourceCandidate;
+            iTubeDebugState.stableSameSource = stableSameSource;
+            iTubeDebugState.forceMuffled = false;
+            iTubeDebugState.bypassEffects = false;
+            return {
+                forceMuffled: false,
+                bypassEffects: false,
+                disableReverb: true,
+                distanceFadeEnabled,
+                farEffectIntensity: 0,
+                concertHallAfterMeters: AUDIO_CONFIG.effects.itubeConcertHallStartMeters,
+                distanceMinVolume: AUDIO_CONFIG.attenuation.itubeMinVolumeAtMaxDistance,
+                muffleAmount: 0,
+                muffleVolumeFactor: 1
+            };
+        }
+        const stableSameSource = getStableITubeSameSourceState(sound.id, sameSourceCandidate);
+        const isOwner = isLocalPlayerSongOwner(sound, localPlayer);
+        const distanceFadeEnabled = !(stableSameSource || isOwner);
+        iTubeDebugState.isOwner = isLocalPlayerSongOwner(sound, localPlayer);
+        iTubeDebugState.myVehicleRemoteId = -1;
+        iTubeDebugState.inSameVehicle = false;
+        iTubeDebugState.windowsOpenOrBroken = false;
+        iTubeDebugState.anyWindowVarDown = false;
+        iTubeDebugState.anyWindowBroken = false;
+        iTubeDebugState.anyDoorOpen = false;
+        iTubeDebugState.sameSourceCandidate = sameSourceCandidate;
+        iTubeDebugState.stableSameSource = stableSameSource;
+        iTubeDebugState.forceMuffled = !stableSameSource;
+        iTubeDebugState.bypassEffects = stableSameSource;
+        return stableSameSource ? {
+            forceMuffled: false,
+            bypassEffects: true,
+            disableReverb: true,
+            distanceFadeEnabled,
+            farEffectIntensity: 0,
+            concertHallAfterMeters: AUDIO_CONFIG.effects.itubeConcertHallStartMeters,
+            distanceMinVolume: AUDIO_CONFIG.attenuation.itubeMinVolumeAtMaxDistance,
+            muffleAmount: 0,
+            muffleVolumeFactor: 1
+        } : {
+            forceMuffled: true,
+            bypassEffects: false,
+            disableReverb: true,
+            distanceFadeEnabled,
+            farEffectIntensity: 0,
+            concertHallAfterMeters: AUDIO_CONFIG.effects.itubeConcertHallStartMeters,
+            distanceMinVolume: AUDIO_CONFIG.attenuation.itubeMinVolumeAtMaxDistance,
+            muffleAmount: 0.35,
+            muffleVolumeFactor: 0.82
+        };
+    };
+    const stopNetworkedCefSound = (networkedId)=>{
+        const fadeOutMs = undefined;
+        NUI.call('Sounds:Stop', `net:${networkedId}`, fadeOutMs);
+        currentlyPlayingNetworked.delete(networkedId);
+        lastEnvironmentSyncAtBySound.delete(`net:${networkedId}`);
+        smoothedDistanceRatioBySound.delete(`net:${networkedId}`);
+        iTubeSourceStateBySound.delete(networkedId);
+        outOfRangeSinceBySound.delete(networkedId);
+        lastPositionSyncBySound.delete(`net:${networkedId}`);
+        mutedByDistanceBySound.delete(networkedId);
+    };
+    const getEffectiveNetworkedRadius = (sound)=>{
+        if (isITubeSoundId(sound.id) && sound.attachment?.entityType === 'player') {
+            return Math.min(AUDIO_CONFIG.itubeRadius.foot.max, Math.max(1, Number(sound.radius || 1)));
+        }
+        return Math.max(1, Number(sound.radius || 1));
+    };
+    const startNetworkedCefSound = (sound)=>{
+        if (!isCefAudioReady) return false;
+        const elapsedMs = Math.max(0, Date.now() - Number(sound.startTime || 0));
+        if (sound.duration > 0 && elapsedMs >= sound.duration) {
+            activeNetworkedSounds.delete(sound.id);
+            stopNetworkedCefSound(sound.id);
+            return false;
+        }
+        const effectiveRadius = getEffectiveNetworkedRadius(sound);
+        NUI.call('Sounds:Play', JSON.stringify({
+            id: `net:${sound.id}`,
+            name: sound.name,
+            position: sound.position,
+            volume: clamp(Number(sound.volume || 0), 0, 1),
+            radius: effectiveRadius,
+            duration: Math.max(0, Math.floor(Number(sound.duration || 0))),
+            loop: Boolean(sound.loop),
+            offsetMs: elapsedMs,
+            fadeInMs: undefined,
+            fadeOutMs: undefined
+        }));
+        currentlyPlayingNetworked.add(sound.id);
+        return true;
+    };
+    const reconcileAttachedLocalPlayback = ()=>{
+        const localPlayer = mp.players.local;
+        if (!localPlayer) return;
+        const listenerPosition = normalizePosition(localPlayer.position);
+        const listenerInterior = getInteriorAt(listenerPosition);
+        for (const [soundId, attachment] of attachedLocalSounds.entries()){
+            const attachedPos = getAttachmentPosition(attachment);
+            if (!attachedPos) continue;
+            const state = localSoundState.get(soundId);
+            if (state) {
+                state.position = attachedPos;
+                localSoundState.set(soundId, state);
+            }
+            updateCefSoundPosition(soundId, attachedPos);
+            updateCefSoundEnvironment(soundId, attachedPos, state?.radius || 25, listenerPosition, listenerInterior);
+        }
+        for (const [soundId, state] of localSoundState.entries()){
+            if (attachedLocalSounds.has(soundId)) continue;
+            updateCefSoundEnvironment(soundId, state.position, state.radius, listenerPosition, listenerInterior);
+        }
+    };
+    const reconcileNetworkedPlayback = ()=>{
+        const localPlayer = mp.players.local;
+        if (!localPlayer) return;
+        const myPos = normalizePosition(localPlayer.position);
+        const listenerInterior = getInteriorAt(myPos);
+        const now = Date.now();
+        for (const [soundId, sound] of activeNetworkedSounds.entries()){
+            const sameVehicleForITube = isITubeSoundId(sound.id) && isListenerInSameVehicleAsSound(sound, localPlayer);
+            if (sound.attachment) {
+                const attachedPos = getAttachmentPosition(sound.attachment);
+                if (attachedPos) {
+                    attachmentMissingSinceBySound.delete(soundId);
+                    sound.position = attachedPos;
+                    if (currentlyPlayingNetworked.has(soundId)) {
+                        updateCefSoundPosition(`net:${soundId}`, attachedPos);
+                    }
+                } else {
+                    const missingSince = attachmentMissingSinceBySound.get(soundId) || Date.now();
+                    attachmentMissingSinceBySound.set(soundId, missingSince);
+                    if (sameVehicleForITube) {
+                        const myVehicle = localPlayer.vehicle;
+                        if (myVehicle) {
+                            try {
+                                if (mp.vehicles.exists(myVehicle)) {
+                                    const myVehiclePos = normalizePosition(myVehicle.position);
+                                    sound.position = myVehiclePos;
+                                    if (currentlyPlayingNetworked.has(soundId)) {
+                                        updateCefSoundPosition(`net:${soundId}`, myVehiclePos);
+                                    }
+                                }
+                            } catch  {
+                            // keep fallback behavior
+                            }
+                        }
+                        continue;
+                    }
+                    if (isITubeSoundId(soundId) && currentlyPlayingNetworked.has(soundId) && Date.now() - missingSince < AUDIO_CONFIG.range.itubeAttachmentStreamGraceMs) {
+                        continue;
+                    }
+                    if (currentlyPlayingNetworked.has(soundId) && Date.now() - missingSince < AUDIO_CONFIG.range.attachmentMissingGraceMs) {
+                        continue;
+                    }
+                    if (Date.now() - missingSince >= AUDIO_CONFIG.range.attachmentMissingHardClearMs) {
+                        // Hard-clear local playback if attachment appears gone for too long.
+                        activeNetworkedSounds.delete(soundId);
+                        stopNetworkedCefSound(soundId);
+                        attachmentMissingSinceBySound.delete(soundId);
+                        continue;
+                    }
+                }
+            }
+            if (sound.duration > 0 && now >= sound.startTime + sound.duration) {
+                activeNetworkedSounds.delete(soundId);
+                stopNetworkedCefSound(soundId);
+                attachmentMissingSinceBySound.delete(soundId);
+                continue;
+            }
+            const effectiveRadius = getEffectiveNetworkedRadius(sound);
+            const dist = distanceBetween(sound.position, myPos);
+            const isPlayingNow = currentlyPlayingNetworked.has(soundId);
+            const enterRadius = dist <= effectiveRadius;
+            const keepPlayingRadius = dist <= effectiveRadius * AUDIO_CONFIG.range.radiusExitHysteresis;
+            const inRadius = sameVehicleForITube ? true : isPlayingNow ? keepPlayingRadius : enterRadius;
+            const environmentOverrides = getITubeEnvironmentOverrides(sound, localPlayer);
+            if (inRadius && !isPlayingNow) {
+                outOfRangeSinceBySound.delete(soundId);
+                const started = startNetworkedCefSound(sound);
+                if (!started) {
+                    continue;
+                }
+                updateCefSoundEnvironment(`net:${soundId}`, sound.position, effectiveRadius, myPos, listenerInterior, environmentOverrides);
+                mutedByDistanceBySound.delete(soundId);
+                NUI.call('Sounds:SetPlayback', `net:${soundId}`, JSON.stringify({
+                    volume: sound.volume,
+                    radius: effectiveRadius
+                }));
+                continue;
+            }
+            if (inRadius && isPlayingNow) {
+                outOfRangeSinceBySound.delete(soundId);
+                updateCefSoundEnvironment(`net:${soundId}`, sound.position, effectiveRadius, myPos, listenerInterior, environmentOverrides);
+                if (mutedByDistanceBySound.has(soundId)) {
+                    mutedByDistanceBySound.delete(soundId);
+                    NUI.call('Sounds:SetPlayback', `net:${soundId}`, JSON.stringify({
+                        volume: sound.volume,
+                        radius: effectiveRadius
+                    }));
+                }
+            }
+            if (!inRadius && isPlayingNow) {
+                const outSince = outOfRangeSinceBySound.get(soundId) || now;
+                outOfRangeSinceBySound.set(soundId, outSince);
+                if (now - outSince < AUDIO_CONFIG.range.outOfRadiusStopGraceMs) {
+                    continue;
+                }
+                if (!mutedByDistanceBySound.has(soundId)) {
+                    mutedByDistanceBySound.add(soundId);
+                    NUI.call('Sounds:SetPlayback', `net:${soundId}`, JSON.stringify({
+                        volume: 0,
+                        radius: effectiveRadius
+                    }));
+                }
+                continue;
+            }
+        }
+    };
+    const syncListenerForCef = ()=>{
+        const now = Date.now();
+        if (now - lastListenerSyncAt < AUDIO_CONFIG.sync.listenerIntervalMs) return;
+        const camPos = mp.game.cam.getGameplayCoord();
+        const camRot = mp.game.cam.getGameplayCamRot(2);
+        const forward = toForwardVector(camRot);
+        NUI.call('Sounds:SetListener', JSON.stringify({
+            position: {
+                x: camPos.x,
+                y: camPos.y,
+                z: camPos.z
+            },
+            forward,
+            up: {
+                x: 0,
+                y: 0,
+                z: 1
+            }
+        }));
+        lastListenerSyncAt = now;
+    };
+    const applySnapshot = (snapshotJson)=>{
+        let parsed = [];
+        try {
+            const data = JSON.parse(String(snapshotJson || '[]'));
+            if (Array.isArray(data)) parsed = data;
+        } catch  {
+            parsed = [];
+        }
+        const nextIds = new Set();
+        for (const raw of parsed){
+            if (!raw || typeof raw.id !== 'string' || !raw.id.length) continue;
+            nextIds.add(raw.id);
+            activeNetworkedSounds.set(raw.id, {
+                id: raw.id,
+                name: normalizeName(raw.name),
+                position: normalizePosition(raw.position),
+                volume: clamp(Number(raw.volume || 0), 0, 1),
+                radius: Math.max(1, Number(raw.radius || 1)),
+                duration: Math.max(0, Math.floor(Number(raw.duration || 0))),
+                loop: Boolean(raw.loop),
+                startTime: Number(raw.startTime || Date.now()),
+                ownerRemoteId: Number(raw.ownerRemoteId ?? -1),
+                attachment: normalizeAttachment(raw.attachment)
+            });
+        }
+        for (const existingId of Array.from(activeNetworkedSounds.keys())){
+            if (!nextIds.has(existingId)) {
+                activeNetworkedSounds.delete(existingId);
+                stopNetworkedCefSound(existingId);
+                attachmentMissingSinceBySound.delete(existingId);
+                outOfRangeSinceBySound.delete(existingId);
+                mutedByDistanceBySound.delete(existingId);
+            }
+        }
+        reconcileNetworkedPlayback();
+    };
+    const fetchActiveNetworkedSounds = async ()=>{
+        if (pendingSyncRequest) return;
+        pendingSyncRequest = true;
+        try {
+            const snapshot = await mp.events.callRemoteProc('Sounds:GetActive');
+            if (typeof snapshot === 'string') {
+                applySnapshot(snapshot);
+            }
+        } catch  {
+        // Ignore transient RPC failures during loading/reconnect windows.
+        } finally{
+            pendingSyncRequest = false;
+        }
+    };
+    const Sounds = {
+        playLocal (name, position, volume = 1, radius = 25, duration = 0, loop = false) {
+            const normalizedName = normalizeName(name);
+            if (!normalizedName.length) return null;
+            const id = `local:${++localCounter}`;
+            const normalizedPosition = normalizePosition(position);
+            const normalizedRadius = Math.max(1, Number(radius || 1));
+            NUI.call('Sounds:Play', JSON.stringify({
+                id,
+                name: normalizedName,
+                position: normalizedPosition,
+                volume: clamp(Number(volume || 0), 0, 1),
+                radius: normalizedRadius,
+                duration: Math.max(0, Math.floor(Number(duration || 0))),
+                loop: Boolean(loop),
+                offsetMs: 0
+            }));
+            localSoundState.set(id, {
+                position: normalizedPosition,
+                radius: normalizedRadius
+            });
+            return id;
+        },
+        playAttachedToEntity (name, entity, volume = 1, radius = 25, duration = 0, loop = false) {
+            const attachment = resolveAttachmentFromEntity(entity);
+            if (!attachment) return null;
+            const attachedPos = getAttachmentPosition(attachment);
+            if (!attachedPos) return null;
+            const soundId = Sounds.playLocal(name, attachedPos, volume, radius, duration, loop);
+            if (!soundId) return null;
+            attachedLocalSounds.set(soundId, attachment);
+            return soundId;
+        },
+        playNetworked (name, position, volume = 1, radius = 25, duration = 0, loop = false) {
+            const normalizedName = normalizeName(name);
+            if (!normalizedName.length) return;
+            const p = normalizePosition(position);
+            mp.events.callRemote('Sounds:PlayNetworked', normalizedName, p.x, p.y, p.z, clamp(Number(volume || 0), 0, 1), Math.max(1, Number(radius || 1)), Math.max(0, Math.floor(Number(duration || 0))), Boolean(loop));
+        },
+        playAttachedToEntityNetworked (name, entity, volume = 1, radius = 25, duration = 0, loop = false) {
+            const normalizedName = normalizeName(name);
+            if (!normalizedName.length) return;
+            const attachment = resolveAttachmentFromEntity(entity);
+            if (!attachment) return;
+            const attachedPos = getAttachmentPosition(attachment);
+            if (!attachedPos) return;
+            mp.events.callRemote('Sounds:PlayNetworkedAttached', normalizedName, attachment.entityType, attachment.remoteId, attachedPos.x, attachedPos.y, attachedPos.z, clamp(Number(volume || 0), 0, 1), Math.max(1, Number(radius || 1)), Math.max(0, Math.floor(Number(duration || 0))), Boolean(loop));
+        },
+        playAttachedToEntityNetworkedById (soundId, name, entity, volume = 1, radius = 25, duration = 0, loop = false, startOffsetMs = 0) {
+            const normalizedSoundId = String(soundId || '').trim();
+            const normalizedName = normalizeName(name);
+            if (!normalizedSoundId.length || !normalizedName.length) return;
+            const attachment = resolveAttachmentFromEntity(entity);
+            if (!attachment) return;
+            const attachedPos = getAttachmentPosition(attachment);
+            if (!attachedPos) return;
+            mp.events.callRemote('Sounds:PlayNetworkedAttachedById', normalizedSoundId, normalizedName, attachment.entityType, attachment.remoteId, attachedPos.x, attachedPos.y, attachedPos.z, clamp(Number(volume || 0), 0, 1), Math.max(1, Number(radius || 1)), Math.max(0, Math.floor(Number(duration || 0))), Boolean(loop), Math.max(0, Math.floor(Number(startOffsetMs || 0))));
+        },
+        stopLocal (id) {
+            const key = String(id || '');
+            attachedLocalSounds.delete(key);
+            localSoundState.delete(key);
+            lastEnvironmentSyncAtBySound.delete(key);
+            lastPositionSyncBySound.delete(key);
+            NUI.call('Sounds:Stop', key);
+        },
+        stopNetworked (networkedId) {
+            if (!networkedId) return;
+            mp.events.callRemote('Sounds:StopNetworked', networkedId);
+        },
+        setNetworkedPlayback (networkedId, volume, radius) {
+            if (!networkedId) return;
+            mp.events.callRemote('Sounds:SetNetworkedVolume', networkedId, volume, radius);
+        },
+        stopAll () {
+            NUI.call('Sounds:StopAll');
+            currentlyPlayingNetworked.clear();
+            attachedLocalSounds.clear();
+            localSoundState.clear();
+            lastEnvironmentSyncAtBySound.clear();
+            lastPositionSyncBySound.clear();
+            mutedByDistanceBySound.clear();
+        }
+    };
+    globalThis.Sounds = Sounds;
+    mp.events.add('render', ()=>{
+        syncListenerForCef();
+        reconcileAttachedLocalPlayback();
+        reconcileNetworkedPlayback();
+        drawITubeDebugOverlay();
+        if (hasBatchedUpdates) {
+            if (Object.keys(batchedPositions).length > 0 || Object.keys(batchedEnvironments).length > 0) {
+                NUI.call('Sounds:SyncMultiple', JSON.stringify({
+                    positions: batchedPositions,
+                    environments: batchedEnvironments
+                }));
+                batchedPositions = {};
+                batchedEnvironments = {};
+            }
+            hasBatchedUpdates = false;
+        }
+    });
+    mp.events.add('Sounds:NetworkedStart', (soundJson)=>{
+        try {
+            const parsed = JSON.parse(String(soundJson || '{}'));
+            if (!parsed || typeof parsed.id !== 'string' || !parsed.id.length) return;
+            activeNetworkedSounds.set(parsed.id, {
+                id: parsed.id,
+                name: normalizeName(parsed.name),
+                position: normalizePosition(parsed.position),
+                volume: clamp(Number(parsed.volume || 0), 0, 1),
+                radius: Math.max(1, Number(parsed.radius || 1)),
+                duration: Math.max(0, Math.floor(Number(parsed.duration || 0))),
+                loop: Boolean(parsed.loop),
+                startTime: Number(parsed.startTime || Date.now()),
+                ownerRemoteId: Number(parsed.ownerRemoteId ?? -1),
+                attachment: normalizeAttachment(parsed.attachment)
+            });
+            reconcileNetworkedPlayback();
+        } catch  {
+        // Ignore malformed payload.
+        }
+    });
+    mp.events.add('Sounds:NetworkedStop', (soundId)=>{
+        if (!soundId) return;
+        activeNetworkedSounds.delete(soundId);
+        stopNetworkedCefSound(soundId);
+        attachmentMissingSinceBySound.delete(soundId);
+        outOfRangeSinceBySound.delete(soundId);
+        mutedByDistanceBySound.delete(soundId);
+    });
+    mp.events.add('Sounds:NetworkedPatch', (patchJson)=>{
+        try {
+            const patch = JSON.parse(String(patchJson || '{}'));
+            const soundId = String(patch?.id || '').trim();
+            if (!soundId.length) return;
+            const existing = activeNetworkedSounds.get(soundId);
+            if (!existing) return;
+            if (typeof patch?.volume !== 'undefined') {
+                existing.volume = clamp(Number(patch.volume || 0), 0, 1);
+            }
+            if (typeof patch?.radius !== 'undefined') {
+                existing.radius = Math.max(1, Number(patch.radius || 1));
+            }
+            if (isITubeSoundId(soundId) && existing.attachment?.entityType === 'player') {
+                existing.radius = Math.min(AUDIO_CONFIG.itubeRadius.foot.max, existing.radius);
+            }
+            activeNetworkedSounds.set(soundId, existing);
+            if (currentlyPlayingNetworked.has(soundId)) {
+                NUI.call('Sounds:SetPlayback', `net:${soundId}`, JSON.stringify({
+                    volume: existing.volume,
+                    radius: existing.radius
+                }));
+            }
+        } catch  {
+        // ignore malformed payload
+        }
+    });
+    mp.events.add('Sounds:DurationResolved', (cefSoundId, durationMs)=>{
+        if (typeof cefSoundId !== 'string' || !cefSoundId.startsWith('net:')) return;
+        const networkedId = cefSoundId.slice(4);
+        if (!networkedId.length) return;
+        mp.events.callRemote('Sounds:ResolveDuration', networkedId, Math.max(0, Math.floor(Number(durationMs || 0))));
+    });
+    mp.events.add('iTube:Play', (payloadJson)=>{
+        try {
+            const payload = JSON.parse(String(payloadJson || '{}'));
+            const streamUrl = normalizeName(String(payload?.streamUrl || ''));
+            const volume = clamp(Number(payload?.volume || 0), 0, 1);
+            const startOffsetMs = Math.max(0, Math.floor(Number(payload?.startOffsetMs || 0)));
+            iTubeAttachToCarPlay = Boolean(payload?.attachToCarPlay);
+            if (!streamUrl.length) return;
+            iTubeTrackUrl = streamUrl;
+            iTubeVolume = volume;
+            iTubeElapsedMs = startOffsetMs;
+            iTubeWantsPlayback = true;
+            playITubeFromOffset(startOffsetMs);
+        } catch  {
+        // ignore malformed payload
+        }
+    });
+    mp.events.add('iTube:Pause', ()=>{
+        pauseITube();
+    });
+    mp.events.add('iTube:Resume', ()=>{
+        if (!iTubeTrackUrl.length) return;
+        iTubeWantsPlayback = true;
+        playITubeFromOffset(iTubeElapsedMs);
+    });
+    mp.events.add('iTube:Stop', ()=>{
+        stopITube();
+    });
+    mp.events.add('iTube:SetAttachToCarPlay', (enabledRaw)=>{
+        const enabled = Boolean(enabledRaw);
+        if (iTubeAttachToCarPlay === enabled) return;
+        iTubeAttachToCarPlay = enabled;
+        if (!enabled) {
+            iTubePinnedVehicleRemoteId = null;
+        } else {
+            const localPlayer = mp.players.local;
+            const vehicle = localPlayer ? localPlayer.vehicle : null;
+            if (vehicle) {
+                try {
+                    if (mp.vehicles.exists(vehicle)) {
+                        iTubePinnedVehicleRemoteId = Number(vehicle.remoteId);
+                    }
+                } catch  {
+                // no-op
+                }
+            }
+        }
+        if (!iTubeTrackUrl.length || !iTubeWantsPlayback) return;
+        const elapsed = iTubeIsPlaying ? Math.max(0, Date.now() - iTubeStartedAt) : Math.max(0, iTubeElapsedMs);
+        playITubeFromOffset(elapsed);
+    });
+    mp.events.add('iTube:SetVolume', (volumeRaw)=>{
+        iTubeVolume = clamp(Number(volumeRaw || 0), 0, 1);
+        iTubeDebugState.iTubeVolume = iTubeVolume;
+        if (!iTubeIsPlaying || !iTubeTrackUrl.length) return;
+        updateITubeVolumeWithoutRestart();
+    });
+    fetchActiveNetworkedSounds();
+    setInterval(fetchActiveNetworkedSounds, AUDIO_CONFIG.sync.networkSnapshotIntervalMs);
+    mp.events.add('cef:hud:ready', ()=>{
+        isCefAudioReady = true;
+        currentlyPlayingNetworked.clear();
+        fetchActiveNetworkedSounds();
+        reconcileNetworkedPlayback();
+    });
+    mp.events.add('entityStreamIn', ()=>{
+        fetchActiveNetworkedSounds();
+    });
+    setInterval(()=>{
+        if (!iTubeWantsPlayback || !iTubeTrackUrl.length) return;
+        const now = Date.now();
+        if (now - lastITubeAttachmentSyncAt < 250) return;
+        lastITubeAttachmentSyncAt = now;
+        const entity = getITubePlaybackEntity();
+        if (!entity) return;
+        if (!iTubeIsPlaying) {
+            playITubeFromOffset(iTubeElapsedMs);
+            return;
+        }
+        const desiredKey = getITubeAttachmentKey(entity);
+        if (!desiredKey.length || desiredKey === iTubeAttachmentKey) return;
+        const elapsed = Math.max(0, Date.now() - iTubeStartedAt);
+        playITubeFromOffset(elapsed);
+    }, 120);
+
+    const CAYO_REQUESTED_IPLS = [
+        'h4_mph4_terrain_01_grass_0',
+        'h4_mph4_terrain_01_grass_1',
+        'h4_mph4_terrain_02_grass_0',
+        'h4_mph4_terrain_02_grass_1',
+        'h4_mph4_terrain_02_grass_2',
+        'h4_mph4_terrain_02_grass_3',
+        'h4_mph4_terrain_04_grass_0',
+        'h4_mph4_terrain_04_grass_1',
+        'h4_mph4_terrain_05_grass_0',
+        'h4_mph4_terrain_06_grass_0',
+        'h4_islandx_terrain_01',
+        'h4_islandx_terrain_01_lod',
+        'h4_islandx_terrain_01_slod',
+        'h4_islandx_terrain_02',
+        'h4_islandx_terrain_02_lod',
+        'h4_islandx_terrain_02_slod',
+        'h4_islandx_terrain_03',
+        'h4_islandx_terrain_03_lod',
+        'h4_islandx_terrain_04',
+        'h4_islandx_terrain_04_lod',
+        'h4_islandx_terrain_04_slod',
+        'h4_islandx_terrain_05',
+        'h4_islandx_terrain_05_lod',
+        'h4_islandx_terrain_05_slod',
+        'h4_islandx_terrain_06',
+        'h4_islandx_terrain_06_lod',
+        'h4_islandx_terrain_06_slod',
+        'h4_islandx_terrain_props_05_a',
+        'h4_islandx_terrain_props_05_a_lod',
+        'h4_islandx_terrain_props_05_b',
+        'h4_islandx_terrain_props_05_b_lod',
+        'h4_islandx_terrain_props_05_c',
+        'h4_islandx_terrain_props_05_c_lod',
+        'h4_islandx_terrain_props_05_d',
+        'h4_islandx_terrain_props_05_d_lod',
+        'h4_islandx_terrain_props_05_d_slod',
+        'h4_islandx_terrain_props_05_e',
+        'h4_islandx_terrain_props_05_e_lod',
+        'h4_islandx_terrain_props_05_e_slod',
+        'h4_islandx_terrain_props_05_f',
+        'h4_islandx_terrain_props_05_f_lod',
+        'h4_islandx_terrain_props_05_f_slod',
+        'h4_islandx_terrain_props_06_a',
+        'h4_islandx_terrain_props_06_a_lod',
+        'h4_islandx_terrain_props_06_a_slod',
+        'h4_islandx_terrain_props_06_b',
+        'h4_islandx_terrain_props_06_b_lod',
+        'h4_islandx_terrain_props_06_b_slod',
+        'h4_islandx_terrain_props_06_c',
+        'h4_islandx_terrain_props_06_c_lod',
+        'h4_islandx_terrain_props_06_c_slod',
+        'h4_mph4_terrain_01',
+        'h4_mph4_terrain_01_long_0',
+        'h4_mph4_terrain_02',
+        'h4_mph4_terrain_03',
+        'h4_mph4_terrain_04',
+        'h4_mph4_terrain_05',
+        'h4_mph4_terrain_06',
+        'h4_mph4_terrain_06_strm_0',
+        'h4_mph4_terrain_lod',
+        'h4_mph4_terrain_occ_00',
+        'h4_mph4_terrain_occ_01',
+        'h4_mph4_terrain_occ_02',
+        'h4_mph4_terrain_occ_03',
+        'h4_mph4_terrain_occ_04',
+        'h4_mph4_terrain_occ_05',
+        'h4_mph4_terrain_occ_06',
+        'h4_mph4_terrain_occ_07',
+        'h4_mph4_terrain_occ_08',
+        'h4_mph4_terrain_occ_09',
+        'h4_boatblockers',
+        'h4_islandx',
+        'h4_islandx_disc_strandedshark',
+        'h4_islandx_disc_strandedshark_lod',
+        'h4_islandx_disc_strandedwhale',
+        'h4_islandx_disc_strandedwhale_lod',
+        'h4_islandx_props',
+        'h4_islandx_props_lod',
+        'h4_islandx_sea_mines',
+        'h4_mph4_island',
+        'h4_mph4_island_long_0',
+        'h4_mph4_island_strm_0',
+        'h4_aa_guns',
+        'h4_aa_guns_lod',
+        'h4_beach',
+        'h4_beach_bar_props',
+        'h4_beach_lod',
+        'h4_beach_party',
+        'h4_beach_party_lod',
+        'h4_beach_props',
+        'h4_beach_props_lod',
+        'h4_beach_props_party',
+        'h4_beach_props_slod',
+        'h4_beach_slod',
+        'h4_islandairstrip',
+        'h4_islandairstrip_doorsclosed',
+        'h4_islandairstrip_doorsclosed_lod',
+        'h4_islandairstrip_doorsopen',
+        'h4_islandairstrip_doorsopen_lod',
+        'h4_islandairstrip_hangar_props',
+        'h4_islandairstrip_hangar_props_lod',
+        'h4_islandairstrip_hangar_props_slod',
+        'h4_islandairstrip_lod',
+        'h4_islandairstrip_props',
+        'h4_islandairstrip_propsb',
+        'h4_islandairstrip_propsb_lod',
+        'h4_islandairstrip_propsb_slod',
+        'h4_islandairstrip_props_lod',
+        'h4_islandairstrip_props_slod',
+        'h4_islandairstrip_slod',
+        'h4_islandxcanal_props',
+        'h4_islandxcanal_props_lod',
+        'h4_islandxcanal_props_slod',
+        'h4_islandxdock',
+        'h4_islandxdock_lod',
+        'h4_islandxdock_props',
+        'h4_islandxdock_props_2',
+        'h4_islandxdock_props_2_lod',
+        'h4_islandxdock_props_2_slod',
+        'h4_islandxdock_props_lod',
+        'h4_islandxdock_props_slod',
+        'h4_islandxdock_slod',
+        'h4_islandxdock_water_hatch',
+        'h4_islandxtower',
+        'h4_islandxtower_lod',
+        'h4_islandxtower_slod',
+        'h4_islandxtower_veg',
+        'h4_islandxtower_veg_lod',
+        'h4_islandxtower_veg_slod',
+        'h4_islandx_barrack_hatch',
+        'h4_islandx_barrack_props',
+        'h4_islandx_barrack_props_lod',
+        'h4_islandx_barrack_props_slod',
+        'h4_islandx_checkpoint',
+        'h4_islandx_checkpoint_lod',
+        'h4_islandx_checkpoint_props',
+        'h4_islandx_checkpoint_props_lod',
+        'h4_islandx_checkpoint_props_slod',
+        'h4_islandx_maindock',
+        'h4_islandx_maindock_lod',
+        'h4_islandx_maindock_props',
+        'h4_islandx_maindock_props_2',
+        'h4_islandx_maindock_props_2_lod',
+        'h4_islandx_maindock_props_2_slod',
+        'h4_islandx_maindock_props_lod',
+        'h4_islandx_maindock_props_slod',
+        'h4_islandx_maindock_slod',
+        'h4_islandx_mansion',
+        'h4_islandx_mansion_b',
+        'h4_islandx_mansion_b_lod',
+        'h4_islandx_mansion_b_side_fence',
+        'h4_islandx_mansion_b_slod',
+        'h4_islandx_mansion_entrance_fence',
+        'h4_islandx_mansion_guardfence',
+        'h4_islandx_mansion_lights',
+        'h4_islandx_mansion_lockup_01',
+        'h4_islandx_mansion_lockup_01_lod',
+        'h4_islandx_mansion_lockup_02',
+        'h4_islandx_mansion_lockup_02_lod',
+        'h4_islandx_mansion_lockup_03',
+        'h4_islandx_mansion_lockup_03_lod',
+        'h4_islandx_mansion_lod',
+        'h4_islandx_mansion_office',
+        'h4_islandx_mansion_office_lod',
+        'h4_islandx_mansion_props',
+        'h4_islandx_mansion_props_lod',
+        'h4_islandx_mansion_props_slod',
+        'h4_islandx_mansion_slod',
+        'h4_islandx_mansion_vault',
+        'h4_islandx_mansion_vault_lod',
+        'h4_island_padlock_props',
+        'h4_mansion_gate_closed',
+        'h4_mansion_remains_cage',
+        'h4_mph4_airstrip',
+        'h4_mph4_airstrip_interior_0_airstrip_hanger',
+        'h4_mph4_beach',
+        'h4_mph4_dock',
+        'h4_mph4_island_lod',
+        'h4_mph4_island_ne_placement',
+        'h4_mph4_island_nw_placement',
+        'h4_mph4_island_se_placement',
+        'h4_mph4_island_sw_placement',
+        'h4_mph4_mansion',
+        'h4_mph4_mansion_b',
+        'h4_mph4_mansion_b_strm_0',
+        'h4_mph4_mansion_strm_0',
+        'h4_mph4_wtowers',
+        'h4_ne_ipl_00',
+        'h4_ne_ipl_00_lod',
+        'h4_ne_ipl_00_slod',
+        'h4_ne_ipl_01',
+        'h4_ne_ipl_01_lod',
+        'h4_ne_ipl_01_slod',
+        'h4_ne_ipl_02',
+        'h4_ne_ipl_02_lod',
+        'h4_ne_ipl_02_slod',
+        'h4_ne_ipl_03',
+        'h4_ne_ipl_03_lod',
+        'h4_ne_ipl_03_slod',
+        'h4_ne_ipl_04',
+        'h4_ne_ipl_04_lod',
+        'h4_ne_ipl_04_slod',
+        'h4_ne_ipl_05',
+        'h4_ne_ipl_05_lod',
+        'h4_ne_ipl_05_slod',
+        'h4_ne_ipl_06',
+        'h4_ne_ipl_06_lod',
+        'h4_ne_ipl_06_slod',
+        'h4_ne_ipl_07',
+        'h4_ne_ipl_07_lod',
+        'h4_ne_ipl_07_slod',
+        'h4_ne_ipl_08',
+        'h4_ne_ipl_08_lod',
+        'h4_ne_ipl_08_slod',
+        'h4_ne_ipl_09',
+        'h4_ne_ipl_09_lod',
+        'h4_ne_ipl_09_slod',
+        'h4_nw_ipl_00',
+        'h4_nw_ipl_00_lod',
+        'h4_nw_ipl_00_slod',
+        'h4_nw_ipl_01',
+        'h4_nw_ipl_01_lod',
+        'h4_nw_ipl_01_slod',
+        'h4_nw_ipl_02',
+        'h4_nw_ipl_02_lod',
+        'h4_nw_ipl_02_slod',
+        'h4_nw_ipl_03',
+        'h4_nw_ipl_03_lod',
+        'h4_nw_ipl_03_slod',
+        'h4_nw_ipl_04',
+        'h4_nw_ipl_04_lod',
+        'h4_nw_ipl_04_slod',
+        'h4_nw_ipl_05',
+        'h4_nw_ipl_05_lod',
+        'h4_nw_ipl_05_slod',
+        'h4_nw_ipl_06',
+        'h4_nw_ipl_06_lod',
+        'h4_nw_ipl_06_slod',
+        'h4_nw_ipl_07',
+        'h4_nw_ipl_07_lod',
+        'h4_nw_ipl_07_slod',
+        'h4_nw_ipl_08',
+        'h4_nw_ipl_08_lod',
+        'h4_nw_ipl_08_slod',
+        'h4_nw_ipl_09',
+        'h4_nw_ipl_09_lod',
+        'h4_nw_ipl_09_slod',
+        'h4_se_ipl_00',
+        'h4_se_ipl_00_lod',
+        'h4_se_ipl_00_slod',
+        'h4_se_ipl_01',
+        'h4_se_ipl_01_lod',
+        'h4_se_ipl_01_slod',
+        'h4_se_ipl_02',
+        'h4_se_ipl_02_lod',
+        'h4_se_ipl_02_slod',
+        'h4_se_ipl_03',
+        'h4_se_ipl_03_lod',
+        'h4_se_ipl_03_slod',
+        'h4_se_ipl_04',
+        'h4_se_ipl_04_lod',
+        'h4_se_ipl_04_slod',
+        'h4_se_ipl_05',
+        'h4_se_ipl_05_lod',
+        'h4_se_ipl_05_slod',
+        'h4_se_ipl_06',
+        'h4_se_ipl_06_lod',
+        'h4_se_ipl_06_slod',
+        'h4_se_ipl_07',
+        'h4_se_ipl_07_lod',
+        'h4_se_ipl_07_slod',
+        'h4_se_ipl_08',
+        'h4_se_ipl_08_lod',
+        'h4_se_ipl_08_slod',
+        'h4_se_ipl_09',
+        'h4_se_ipl_09_lod',
+        'h4_se_ipl_09_slod',
+        'h4_sw_ipl_00',
+        'h4_sw_ipl_00_lod',
+        'h4_sw_ipl_00_slod',
+        'h4_sw_ipl_01',
+        'h4_sw_ipl_01_lod',
+        'h4_sw_ipl_01_slod',
+        'h4_sw_ipl_02',
+        'h4_sw_ipl_02_lod',
+        'h4_sw_ipl_02_slod',
+        'h4_sw_ipl_03',
+        'h4_sw_ipl_03_lod',
+        'h4_sw_ipl_03_slod',
+        'h4_sw_ipl_04',
+        'h4_sw_ipl_04_lod',
+        'h4_sw_ipl_04_slod',
+        'h4_sw_ipl_05',
+        'h4_sw_ipl_05_lod',
+        'h4_sw_ipl_05_slod',
+        'h4_sw_ipl_06',
+        'h4_sw_ipl_06_lod',
+        'h4_sw_ipl_06_slod',
+        'h4_sw_ipl_07',
+        'h4_sw_ipl_07_lod',
+        'h4_sw_ipl_07_slod',
+        'h4_sw_ipl_08',
+        'h4_sw_ipl_08_lod',
+        'h4_sw_ipl_08_slod',
+        'h4_sw_ipl_09',
+        'h4_sw_ipl_09_lod',
+        'h4_sw_ipl_09_slod',
+        'h4_underwater_gate_closed',
+        'h4_islandx_placement_01',
+        'h4_islandx_placement_02',
+        'h4_islandx_placement_03',
+        'h4_islandx_placement_04',
+        'h4_islandx_placement_05',
+        'h4_islandx_placement_06',
+        'h4_islandx_placement_07',
+        'h4_islandx_placement_08',
+        'h4_islandx_placement_09',
+        'h4_islandx_placement_10',
+        'h4_mph4_island_placement'
+    ];
 
     const hudComponents = {
         HUD: 0,
@@ -7180,7 +11281,59 @@ var ClientApp = (function (exports) {
     // Optional: Destroy ped? User didn't explicitly ask, but for cleanup it's good practice.
     // However, user might want to see the ped after closing tool. Leaving it for now.
     });
-    new mp.Vector3(4840.571, -5174.425, 2.0);
+    let cayoPericoLoaded = false;
+    let cayoIplsRequested = false;
+    const CAYO_FAKE_MAP_HASH = mp.game.joaat('h4_fake_islandx');
+    const CAYO_MAP_CENTER_X = 4700.0;
+    const CAYO_MAP_CENTER_Y = -5145.0;
+    const CAYO_WORLD_CENTER = new mp.Vector3(4840.571, -5174.425, 2.0);
+    const CAYO_LOAD_DISTANCE = 2000;
+    const CAYO_UNLOAD_DISTANCE = 2000;
+    function requestCayoIpls() {
+        if (cayoIplsRequested) return;
+        cayoIplsRequested = true;
+        for(let i = CAYO_REQUESTED_IPLS.length - 1; i >= 0; i--){
+            mp.game.streaming.requestIpl(CAYO_REQUESTED_IPLS[i]);
+        }
+        // Mirror FiveM script behavior to reduce ocean clipping around island.
+        mp.game.invoke('0xA51C4B86B71652AE', 0.0);
+    }
+    function setCayoWorldState(enabled) {
+        if (cayoPericoLoaded === enabled) return;
+        cayoPericoLoaded = enabled;
+        mp.game.invoke('0x9A9D1BA639675CF1', 'HeistIsland', enabled ? 1 : 0);
+        mp.game.invoke('0xF74B1FFA4A15FBEA', enabled ? 1 : 0);
+        mp.game.audio.setAmbientZoneListStatePersistent('AZL_DLC_Hei4_Island_Zones', enabled, enabled);
+        mp.game.audio.setAmbientZoneListStatePersistent('AZL_DLC_Hei4_Island_Disabled_Zones', !enabled, enabled);
+    }
+    function updateCayoWorldStreaming() {
+        requestCayoIpls();
+        const playerPos = mp.players.local.position;
+        const distance = playerPos.subtract(CAYO_WORLD_CENTER).length();
+        if (!cayoPericoLoaded && distance <= CAYO_LOAD_DISTANCE) {
+            setCayoWorldState(true);
+            return;
+        }
+        if (cayoPericoLoaded && distance >= CAYO_UNLOAD_DISTANCE) {
+            setCayoWorldState(false);
+        }
+    }
+    function applyCayoPericoMapOverrideThisFrame() {
+        // Keep Los Santos pause-map active so city never disappears.
+        mp.game.invoke('0x5E1460624D194A38', false);
+        if (!cayoPericoLoaded) return;
+        mp.game.ui.setRadarAsExteriorThisFrame();
+        mp.game.ui.setRadarAsInteriorThisFrame(CAYO_FAKE_MAP_HASH, CAYO_MAP_CENTER_X, CAYO_MAP_CENTER_Y, 0, 0);
+    }
+    mp.events.add('render', ()=>{
+        applyCayoPericoMapOverrideThisFrame();
+    });
+    updateCayoWorldStreaming();
+    setInterval(updateCayoWorldStreaming, 5000);
+    mp.events.add('playerReady', ()=>{
+        requestCayoIpls();
+        updateCayoWorldStreaming();
+    });
     Chat.RegisterCommand('ped', (args)=>{
         let model = args[0] || 'ig_barry';
         mp.peds.new(mp.game.joaat(model), mp.players.local.position, 0, mp.players.local.dimension);
@@ -7603,6 +11756,614 @@ var ClientApp = (function (exports) {
         }, 500);
     }, 0 // Permission level
     );
+    const wait$1 = (ms)=>new Promise((resolve)=>setTimeout(resolve, ms));
+    const ROBBERY_DURATION_MS = 20000;
+    const ROBBERY_ALARM_CHANCE = 1;
+    const ROBBERY_ALARM_SOUND_NAME = 'STORE_ALARM.mp3';
+    async function playStoreAlarmSequenceAt(ped, durationMs = 9000) {
+        if (!ped || !mp.peds.exists(ped)) return;
+        const pos = ped.position;
+        Sounds.playNetworked(ROBBERY_ALARM_SOUND_NAME, {
+            x: pos.x,
+            y: pos.y,
+            z: pos.z
+        }, 0.3, 50, 0, true);
+    }
+    async function setClerkHandsUpState(ped) {
+        if (!ped || !mp.peds.exists(ped)) return;
+        const dict = 'mp_am_hold_up';
+        mp.game.streaming.requestAnimDict(dict);
+        while(!mp.game.streaming.hasAnimDictLoaded(dict)){
+            await wait$1(10);
+            if (!ped || !mp.peds.exists(ped)) return;
+        }
+        mp.game.invoke('0x9F8AA94D6D97DBF4', ped.handle, true); // SET_BLOCKING_OF_NON_TEMPORARY_EVENTS
+        mp.game.invoke('0x971D38760FBC02EF', ped.handle, true); // SET_PED_KEEP_TASK
+        ped.taskPlayAnim(dict, 'handsup_base', 2.0, -2.0, -1, 1, 1.0, false, false, false);
+    }
+    function playClerkRobberyVoice(ped) {
+        if (!ped || !mp.peds.exists(ped)) return;
+        // Typical frightened store-clerk voice style during hold-ups.
+        mp.game.audio.playPedAmbientSpeechNative(ped.handle, 'SHOP_SCARED', 'SPEECH_PARAMS_FORCE_SHOUTED', 0);
+        // Fallback style line shortly after, in case this model voice pack lacks SHOP_SCARED.
+        setTimeout(()=>{
+            if (!ped || !mp.peds.exists(ped)) return;
+            mp.game.audio.playPedAmbientSpeechNative(ped.handle, 'GENERIC_FRIGHTENED_HIGH', 'SPEECH_PARAMS_FORCE_SHOUTED', 0);
+        }, 1200);
+    }
+    function isLocalPlayerFreeAimingAtPed$1(ped) {
+        if (!ped || !mp.peds.exists(ped)) return false;
+        const isFreeAiming = Boolean(mp.game.invoke('0x2E397FD2ECD37C87', 0)); // IS_PLAYER_FREE_AIMING (local player)
+        if (!isFreeAiming) return false;
+        return Boolean(mp.game.invoke('0x3C06B5C839B38F7B', 0, ped.handle)); // IS_PLAYER_FREE_AIMING_AT_ENTITY
+    }
+    async function waitForAimAtPed(ped, holdMs = 300, timeoutMs = 30000) {
+        const startAt = Date.now();
+        let aimingSince = 0;
+        while(Date.now() - startAt < timeoutMs){
+            if (!ped || !mp.peds.exists(ped)) return false;
+            if (isLocalPlayerFreeAimingAtPed$1(ped)) {
+                if (aimingSince === 0) aimingSince = Date.now();
+                if (Date.now() - aimingSince >= holdMs) {
+                    return true;
+                }
+            } else {
+                aimingSince = 0;
+            }
+            await wait$1(50);
+        }
+        return false;
+    }
+    async function executeRobberySequence(clerkPed) {
+        const baseDict = "mp_am_hold_up";
+        const finalDict = "oddjobs@shop_robbery@rob_till";
+        // 1. Încărcăm dicționarele
+        mp.game.streaming.requestAnimDict(baseDict);
+        mp.game.streaming.requestAnimDict(finalDict);
+        while(!mp.game.streaming.hasAnimDictLoaded(baseDict) || !mp.game.streaming.hasAnimDictLoaded(finalDict)){
+            await wait$1(10);
+        }
+        if (!clerkPed || !mp.peds.exists(clerkPed)) return;
+        // Keep the ped locked in scripted behavior so ambient AI does not cancel animations.
+        mp.game.invoke('0x9F8AA94D6D97DBF4', clerkPed.handle, true); // SET_BLOCKING_OF_NON_TEMPORARY_EVENTS
+        mp.game.invoke('0x971D38760FBC02EF', clerkPed.handle, true); // SET_PED_KEEP_TASK
+        mp.game.ai.clearPedTasksImmediately(clerkPed.handle);
+        const playSequenceAnim = async (dict, name, duration, flag, rate = 1.0)=>{
+            if (!clerkPed || !mp.peds.exists(clerkPed)) return false;
+            // Use slower blend to make transitions smoother and less forced.
+            clerkPed.taskPlayAnim(dict, name, 2.0, -2.0, -1, flag, rate, false, false, false);
+            // Wait a short time for task scheduler to start the animation.
+            for(let i = 0; i < 8; i++){
+                if (!clerkPed || !mp.peds.exists(clerkPed)) return false;
+                const isPlaying = Boolean(mp.game.invoke('0x1F0B79228E461EC9', clerkPed.handle, dict, name, 3)); // IS_ENTITY_PLAYING_ANIM
+                if (isPlaying) {
+                    break;
+                }
+                await wait$1(50);
+            }
+            await wait$1(duration);
+            return true;
+        };
+        // 20s total to match progressbar duration.
+        const panicSequence = [
+            {
+                dict: baseDict,
+                name: "handsup_base",
+                flag: 1,
+                duration: 5000,
+                rate: 1.0
+            },
+            {
+                dict: baseDict,
+                name: "cower_loop",
+                flag: 1,
+                duration: 5000,
+                rate: 1.0
+            },
+            {
+                dict: baseDict,
+                name: "wary_loop",
+                flag: 1,
+                duration: 2000,
+                rate: 1.0
+            },
+            {
+                dict: finalDict,
+                name: "loop",
+                flag: 1,
+                duration: 8000,
+                rate: 1.0
+            }
+        ];
+        // 3. Execute animations sequentially for a synced robbery timeline.
+        let checkedAlarmChance = false;
+        for (const anim of panicSequence){
+            if (!checkedAlarmChance && anim.name === 'cower_loop') {
+                checkedAlarmChance = true;
+                if (Math.random() < ROBBERY_ALARM_CHANCE) {
+                    mp.gui.chat.push('!{ff5555}Casierul a apasat butonul de alarma!');
+                    playStoreAlarmSequenceAt(clerkPed, 9000);
+                }
+            }
+            const ok = await playSequenceAnim(anim.dict, anim.name, anim.duration, anim.flag, anim.rate);
+            if (!ok) return;
+        }
+    }
+    Chat.RegisterCommand('spawnrobped', async (args)=>{
+        const player = mp.players.local;
+        const pos = player.position;
+        const heading = player.getHeading();
+        // Poziție la 2 metri în fața ta
+        const x = pos.x + Math.sin(-heading * Math.PI / 180.0) * 2.0;
+        const y = pos.y + Math.cos(-heading * Math.PI / 180.0) * 2.0;
+        const z = pos.z;
+        // Spawnăm un casier de magazin pentru comportament apropiat de robbery-urile GTA.
+        const clerkModel = mp.game.joaat("mp_m_shopkeep_01");
+        mp.game.streaming.requestModel(clerkModel);
+        while(!mp.game.streaming.hasModelLoaded(clerkModel)){
+            await wait$1(10);
+        }
+        const clerkPed = mp.peds.new(clerkModel, new mp.Vector3(x, y, z), heading, mp.players.local.dimension);
+        await wait$1(500);
+        mp.gui.chat.push('!{ffaa00}Tintește casierul pentru a începe jaful...');
+        const started = await waitForAimAtPed(clerkPed, 300, 30000);
+        if (!started) {
+            mp.gui.chat.push('!{ff4444}Jaful a fost anulat: nu ai țintit casierul la timp.');
+            return;
+        }
+        ProgressBar.start('Robbing Register', ROBBERY_DURATION_MS, (success)=>{
+            if (!clerkPed || !mp.peds.exists(clerkPed)) return;
+            if (!success) {
+                mp.game.ai.clearPedTasksImmediately(clerkPed.handle);
+                mp.gui.chat.push('!{ff4444}Jaful a fost anulat.');
+                return;
+            }
+            setClerkHandsUpState(clerkPed);
+            mp.gui.chat.push('!{00ff88}Jaful s-a încheiat.');
+        }, true);
+        playClerkRobberyVoice(clerkPed);
+        executeRobberySequence(clerkPed);
+    }, 5);
+
+    class Vector4 {
+        constructor(x = 0, y = 0, z = 0, heading = 0){
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.heading = heading;
+        }
+    }
+    const NPC = {
+        list: new Array(),
+        nextId: 0,
+        create: async (name, model, pos, description, tag, buttons, scenario)=>{
+            // request model
+            while(!mp.game.streaming.hasModelLoaded(mp.game.joaat(model))){
+                mp.game.streaming.requestModel(mp.game.joaat(model));
+                //await 100ms
+                await new Promise((resolve)=>setTimeout(resolve, 100));
+            }
+            const npc = {
+                id: NPC.nextId++,
+                name,
+                description,
+                tag,
+                pos,
+                model,
+                entity: mp.peds.new(mp.game.joaat(model), new mp.Vector3(pos.x, pos.y, pos.z), pos.heading),
+                buttons,
+                scenario
+            };
+            if (npc.scenario) {
+                npc.entity.taskStartScenarioInPlace(npc.scenario, 0, true);
+            }
+            //put entity on ground properly ( z index)
+            NPC.list.push(npc);
+            return npc;
+        }
+    };
+    let closestNPC = null;
+    // main render loop
+    mp.events.add('render', ()=>{
+        let playerPos = mp.players.local.position;
+        let minDist = 3;
+        let tempClosest = null;
+        for (let npc of NPC.list){
+            let dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, npc.pos.x, npc.pos.y, npc.pos.z);
+            if (dist < minDist) {
+                minDist = 3;
+                tempClosest = npc;
+            }
+        // Draw name above NPC head
+        }
+        if (closestNPC && !tempClosest) {
+            TextUI.Hide();
+        }
+        closestNPC = tempClosest;
+        if (closestNPC) {
+            let dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, closestNPC.pos.x, closestNPC.pos.y, closestNPC.pos.z);
+            if (dist < 3) {
+                TextUI.Show('E', `Vorbeste cu ${closestNPC.name}`);
+                const headPos = new mp.Vector3(closestNPC.pos.x, closestNPC.pos.y, closestNPC.pos.z + 1.0);
+                const screen = mp.game.graphics.world3dToScreen2d(headPos);
+                if (screen) {
+                    mp.game.graphics.drawText(closestNPC.name, [
+                        screen.x,
+                        screen.y
+                    ], {
+                        font: 0,
+                        color: [
+                            255,
+                            255,
+                            255,
+                            255
+                        ],
+                        scale: [
+                            0.25,
+                            0.25
+                        ],
+                        outline: false,
+                        centre: true
+                    });
+                }
+            } else {
+                TextUI.Hide();
+                closestNPC = null;
+                tempClosest = null;
+            }
+        }
+    });
+    // --- camera handling ---
+    let npcCam = null;
+    Keybinds.register('Interact NPC', true, ()=>{
+        if (!closestNPC) return;
+        // toggle camera off if already active
+        if (npcCam) {
+            mp.events.call('client::npc:detachCamera');
+            NUI.call('talktonpc:hide');
+            return;
+        }
+        const npc = closestNPC;
+        const position = {
+            x: npc.pos.x,
+            y: npc.pos.y,
+            z: npc.pos.z,
+            heading: npc.pos.heading
+        };
+        mp.events.call('client::npc:attachCamera', JSON.stringify(position));
+        NUI.SetFocus(true, true);
+        NUI.call('talktonpc:show', npc.id, npc.name, npc.description, npc.tag, JSON.stringify(npc.buttons.map((btn)=>({
+                id: btn.id,
+                text: btn.text
+            }))));
+    }, Key.E);
+    // attach/detach camera events
+    mp.events.add({
+        'client::npc:attachCamera': (position)=>{
+            position = JSON.parse(position);
+            mp.players.local.setAlpha(0);
+            npcCam = mp.cameras.new('default', getCameraOffset(new mp.Vector3(position.x, position.y, position.z + 0.6), position.heading + 90, 1.4), new mp.Vector3(0, 0, 0), 50);
+            npcCam.pointAtCoord(position.x, position.y, position.z + 0.6);
+            npcCam.setActive(true);
+            mp.game.cam.renderScriptCams(true, true, 700, true, false);
+        },
+        'client::npc:detachCamera': ()=>{
+            if (!npcCam) return;
+            mp.game.cam.renderScriptCams(false, false, 0, true, false);
+            npcCam.destroy();
+            npcCam = null;
+            mp.players.local.setAlpha(255);
+        }
+    });
+    function getCameraOffset(pos, angle, dist) {
+        angle = angle * 0.0174533;
+        pos.y = pos.y + dist * Math.sin(angle);
+        pos.x = pos.x + dist * Math.cos(angle);
+        return pos;
+    }
+    // Example NPC
+    // close UI / camera when ESC or UI closes
+    mp.events.add('talktonpc:close', ()=>{
+        mp.events.call('client::npc:detachCamera');
+        NUI.SetFocus(false, false);
+    });
+    // button click
+    mp.events.add('talktonpc:buttonClick', (npcId, buttonId)=>{
+        const npc = NPC.list.find((n)=>n.id === npcId);
+        if (npc) {
+            const button = npc.buttons.find((b)=>b.id === buttonId);
+            if (button && button.callback) {
+                button.callback();
+            }
+        }
+        mp.events.call('client::npc:detachCamera');
+        NUI.call('talktonpc:hide');
+        NUI.SetFocus(false, false);
+    });
+    // Driving School NPC
+    NPC.create('Instructor Auto', 'a_m_m_prolhost_01', new Vector4(214.5923, -1400.2769, 30.5835, -42.7307), 'Salut! Ești pregătit să obții permisul de conducere?', 'DRIVING_SCHOOL', [
+        {
+            id: 1,
+            text: 'Deschide meniu examinare',
+            callback: ()=>{
+                NUI.call('DrivingSchool:Show');
+                NUI.SetFocus(true, true);
+            }
+        },
+        {
+            id: 2,
+            text: 'Nu acum, mulțumesc.',
+            callback: ()=>{}
+        }
+    ], 'WORLD_HUMAN_CLIPBOARD');
+
+    const stores = new Map();
+    const states = new Map();
+    const lastStabilizedAtByPed = new Map();
+    let aimingStoreId = null;
+    let aimingSince = 0;
+    let pendingAttempt = false;
+    let currentProgressStoreId = null;
+    let fetchingStates = false;
+    const runningSequenceByStore = new Map();
+    let localStoreCounter = 100000;
+    const cancelCurrentRobberyProgress = (reason)=>{
+        if (currentProgressStoreId === null) return;
+        const failedStoreId = currentProgressStoreId;
+        currentProgressStoreId = null;
+        ProgressBar.stop();
+        mp.events.callRemote('Robbery:Fail', failedStoreId, reason);
+    };
+    const CreateRobbablePed = (model, position, reward, id)=>{
+        const resolvedId = typeof id === 'number' ? id : localStoreCounter++;
+        stores.set(resolvedId, {
+            id: resolvedId,
+            model,
+            position,
+            reward
+        });
+    };
+    const drawWorldText$3 = (text, x, y, z)=>{
+        mp.game.graphics.drawText(text, [
+            x,
+            y,
+            z
+        ], {
+            font: 0,
+            color: [
+                255,
+                255,
+                255,
+                255
+            ],
+            scale: [
+                0.3,
+                0.3
+            ],
+            outline: false,
+            centre: true
+        });
+    };
+    const isLocalPlayerFreeAimingAtPed = (ped)=>{
+        const isFreeAiming = Boolean(mp.game.invoke('0x2E397FD2ECD37C87', 0));
+        if (!isFreeAiming) return false;
+        return Boolean(mp.game.invoke('0x3C06B5C839B38F7B', 0, ped.handle));
+    };
+    const formatCooldownText = (cooldownUntil)=>{
+        const remainingSeconds = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+        const minutes = Math.floor(remainingSeconds / 60);
+        const seconds = remainingSeconds % 60;
+        return `Acest magazin poate fi jefuit dinnou in ${minutes} minut(e), sau in ${seconds} secunda(e)`;
+    };
+    const resolvePedFromState = (state)=>{
+        if (state.pedRemoteId < 0) return null;
+        const ped = mp.peds.atRemoteId(state.pedRemoteId);
+        if (!ped || !mp.peds.exists(ped)) return null;
+        return ped;
+    };
+    const stabilizePedBehavior = (ped)=>{
+        if (!ped || !mp.peds.exists(ped)) return;
+        const pedId = Number(ped.remoteId);
+        const now = Date.now();
+        const lastAppliedAt = lastStabilizedAtByPed.get(pedId) || 0;
+        if (now - lastAppliedAt < 1500) return;
+        // Apply persistent non-reactive behavior (no task clears, so robbery anims stay intact).
+        mp.game.invoke('0x9F8AA94D6D97DBF4', ped.handle, true); // SET_BLOCKING_OF_NON_TEMPORARY_EVENTS
+        mp.game.invoke('0x971D38760FBC02EF', ped.handle, true); // SET_PED_KEEP_TASK
+        mp.game.invoke('0x70A2D1137C8ED7C9', ped.handle, 0, false); // SET_PED_FLEE_ATTRIBUTES
+        // Disable reaction systems so weapon aiming cannot push clerk into flee/combat states.
+        mp.game.invoke('0x9F7794730795E019', ped.handle, 46, true); // SET_PED_COMBAT_ATTRIBUTES (AlwaysFight disabled reaction profile)
+        mp.game.invoke('0x6B7A646C242A7059', ped.handle, false); // SET_PED_CAN_EVASIVE_DIVE
+        mp.game.invoke('0xB128377056A54E2A', ped.handle, false); // SET_PED_CAN_RAGDOLL
+        mp.game.invoke('0xEBD76F2359F190AC', ped.handle, false); // SET_PED_SUFFERS_CRITICAL_HITS
+        mp.game.invoke('0x5BA7919BED300023', ped.handle, false); // SET_PED_DIES_WHEN_INJURED
+        mp.game.invoke('0xDBA71115ED9941A6', ped.handle, 0); // SET_PED_ALERTNESS
+        mp.game.invoke('0xC7622C0D36B2FDA8', ped.handle, 0); // SET_PED_COMBAT_ABILITY
+        mp.game.invoke('0x4D9CA1009AFBD057', ped.handle, 0); // SET_PED_COMBAT_MOVEMENT
+        mp.game.invoke('0x3C606747B23E497B', ped.handle, 0); // SET_PED_COMBAT_RANGE
+        lastStabilizedAtByPed.set(pedId, now);
+    };
+    const requestStartRobbery = async (storeId)=>{
+        pendingAttempt = true;
+        try {
+            const raw = await mp.events.callRemoteProc('Robbery:AttemptStart', storeId);
+            const response = JSON.parse(String(raw || '{}'));
+            if (!response.success && response.message) {
+                mp.events.call('Notifications:Show', 'error', 'Jaf', response.message);
+            }
+        } catch  {
+            mp.events.call('Notifications:Show', 'error', 'Jaf', 'Nu s-a putut porni jaful.');
+        } finally{
+            pendingAttempt = false;
+            aimingStoreId = null;
+            aimingSince = 0;
+        }
+    };
+    const playSyncedSequence = async (ped, sequenceStartedAt)=>{
+        const wait = (ms)=>new Promise((resolve)=>setTimeout(resolve, ms));
+        const baseDict = 'mp_am_hold_up';
+        const finalDict = 'oddjobs@shop_robbery@rob_till';
+        mp.game.streaming.requestAnimDict(baseDict);
+        mp.game.streaming.requestAnimDict(finalDict);
+        while(!mp.game.streaming.hasAnimDictLoaded(baseDict) || !mp.game.streaming.hasAnimDictLoaded(finalDict)){
+            await wait(10);
+            if (!ped || !mp.peds.exists(ped)) return;
+        }
+        const sequence = [
+            {
+                dict: baseDict,
+                name: 'handsup_base',
+                duration: 5000
+            },
+            {
+                dict: baseDict,
+                name: 'cower_loop',
+                duration: 5000
+            },
+            {
+                dict: baseDict,
+                name: 'wary_loop',
+                duration: 2000
+            },
+            {
+                dict: finalDict,
+                name: 'loop',
+                duration: 8000
+            }
+        ];
+        let elapsed = Math.max(0, Date.now() - sequenceStartedAt);
+        let index = 0;
+        while(index < sequence.length && elapsed >= sequence[index].duration){
+            elapsed -= sequence[index].duration;
+            index++;
+        }
+        for(let i = index; i < sequence.length; i++){
+            if (!ped || !mp.peds.exists(ped)) return;
+            const phase = sequence[i];
+            ped.taskPlayAnim(phase.dict, phase.name, 2.0, -2.0, -1, 1, 1.0, false, false, false);
+            if (i === index && elapsed > 0) {
+                const progress = Math.min(0.999, Math.max(0, elapsed / phase.duration));
+                mp.game.invoke('0x4487C259F0F70977', ped.handle, phase.dict, phase.name, progress);
+                await wait(phase.duration - elapsed);
+            } else {
+                await wait(phase.duration);
+            }
+            elapsed = 0;
+        }
+    };
+    const loadStates = async ()=>{
+        if (fetchingStates) return;
+        fetchingStates = true;
+        try {
+            const raw = await mp.events.callRemoteProc('Robbery:GetStoresState');
+            const parsed = JSON.parse(String(raw || '[]'));
+            if (!Array.isArray(parsed)) return;
+            for (const state of parsed){
+                states.set(state.id, state);
+                if (!stores.has(state.id)) {
+                    CreateRobbablePed(state.model, new Vector4(state.position.x, state.position.y, state.position.z, state.position.heading), state.reward, state.id);
+                }
+                const ped = resolvePedFromState(state);
+                if (ped) {
+                    stabilizePedBehavior(ped);
+                }
+                if (!state.isActive) {
+                    runningSequenceByStore.delete(state.id);
+                    continue;
+                }
+                const alreadyRunningAt = runningSequenceByStore.get(state.id);
+                if (alreadyRunningAt === state.activeStartedAt) continue;
+                if (!ped) continue;
+                runningSequenceByStore.set(state.id, state.activeStartedAt);
+                playSyncedSequence(ped, state.activeStartedAt);
+            }
+        } catch  {
+        // ignore transient fetch errors
+        } finally{
+            fetchingStates = false;
+        }
+    };
+    mp.events.add('Robbery:Client:StartProgress', (storeId, duration)=>{
+        currentProgressStoreId = Number(storeId);
+        ProgressBar.start('Robbing Register', duration, (success)=>{
+            if (currentProgressStoreId === null) return;
+            mp.events.callRemote('Robbery:Complete', currentProgressStoreId, success);
+            currentProgressStoreId = null;
+        }, true);
+    });
+    mp.events.add('Robbery:Client:SequenceStart', (storeId, pedRemoteId, startedAt)=>{
+        const state = states.get(Number(storeId));
+        if (state) {
+            state.pedRemoteId = Number(pedRemoteId);
+            state.isActive = true;
+            state.activeStartedAt = Number(startedAt);
+        }
+        const ped = mp.peds.atRemoteId(Number(pedRemoteId));
+        if (!ped || !mp.peds.exists(ped)) return;
+        stabilizePedBehavior(ped);
+        runningSequenceByStore.set(Number(storeId), Number(startedAt));
+        playSyncedSequence(ped, Number(startedAt));
+    });
+    mp.events.add('Robbery:Client:SequenceAbort', (storeId)=>{
+        const state = states.get(Number(storeId));
+        if (state) {
+            state.isActive = false;
+            state.activeStartedAt = 0;
+        }
+        runningSequenceByStore.delete(Number(storeId));
+        const ped = state ? resolvePedFromState(state) : null;
+        if (!ped) return;
+        mp.game.ai.clearPedTasksImmediately(ped.handle);
+        mp.game.ai.taskStandStill(ped.handle, -1);
+        lastStabilizedAtByPed.delete(Number(ped.remoteId));
+        stabilizePedBehavior(ped);
+    });
+    setInterval(()=>{
+        loadStates();
+    }, 1000);
+    mp.events.add('render', ()=>{
+        const localPlayer = mp.players.local;
+        if (!localPlayer) return;
+        const localPos = localPlayer.position;
+        for (const [storeId, state] of states.entries()){
+            const ped = resolvePedFromState(state);
+            if (!ped) continue;
+            stabilizePedBehavior(ped);
+            const pedPos = ped.position;
+            const dist = mp.game.system.vdist(localPos.x, localPos.y, localPos.z, pedPos.x, pedPos.y, pedPos.z);
+            const isAimingAtPed = isLocalPlayerFreeAimingAtPed(ped);
+            if (currentProgressStoreId !== null && currentProgressStoreId === storeId) {
+                if (!isAimingAtPed) {
+                    cancelCurrentRobberyProgress('aim_lost');
+                    return;
+                }
+                if (dist > 8) {
+                    cancelCurrentRobberyProgress('distance');
+                    return;
+                }
+            }
+            if (Date.now() < state.cooldownUntil && dist < 5 && isAimingAtPed) {
+                drawWorldText$3(formatCooldownText(state.cooldownUntil), pedPos.x, pedPos.y, pedPos.z + 1.2);
+                continue;
+            }
+            if (state.isActive) continue;
+            if (pendingAttempt) continue;
+            if (currentProgressStoreId !== null) continue;
+            if (dist > 8) continue;
+            if (isAimingAtPed) {
+                if (aimingStoreId !== storeId) {
+                    aimingStoreId = storeId;
+                    aimingSince = Date.now();
+                } else if (Date.now() - aimingSince >= 300) {
+                    requestStartRobbery(storeId);
+                }
+            } else if (aimingStoreId === storeId) {
+                aimingStoreId = null;
+                aimingSince = 0;
+            }
+        }
+    });
+    loadStates();
 
     class BlipManager {
         createBlip(name, position, sprite, color, scale, shortRange) {
@@ -7835,6 +12596,7 @@ var ClientApp = (function (exports) {
     mp.console.logInfo('[WEATHER] Client-side weather and time sync initialized');
 
     let isSeatbeltOn = false;
+    let vehicleSafetyApplied = false;
     // --- Configuration ---
     // const MIN_SPEED_FOR_EJECT = 40; // km/h (approx 11 m/s)
     // --- Configuration ---
@@ -7847,13 +12609,22 @@ var ClientApp = (function (exports) {
         return vClass === 8 || vClass === 13; // 8: Motorcycles, 13: Cycles
     }
     function updateSeatbeltConfig(player, enabled) {
-        if (enabled) {
-            player.setCanBeKnockedOffVehicle(0); // 0 = Disabled
-            mp.game.ped.setConfigFlag(player.handle, 32, false); // CAN_FLY_THRU_WINDSCREEN = false
-        } else {
-            player.setCanBeKnockedOffVehicle(1); // 1 = Default
-            mp.game.ped.setConfigFlag(player.handle, 32, true); // CAN_FLY_THRU_WINDSCREEN = true
-        }
+        // Keep seatbelt state for UI/controls only.
+        // Physical anti-eject safety is handled in render while inside vehicles.
+        if (!player || !player.handle) return;
+        if (enabled) return;
+    }
+    function applyVehicleSafety(player) {
+        if (vehicleSafetyApplied) return;
+        player.setCanBeKnockedOffVehicle(0);
+        mp.game.ped.setConfigFlag(player.handle, 32, false); // CAN_FLY_THRU_WINDSCREEN = false
+        vehicleSafetyApplied = true;
+    }
+    function clearVehicleSafety(player) {
+        if (!vehicleSafetyApplied) return;
+        player.setCanBeKnockedOffVehicle(1);
+        mp.game.ped.setConfigFlag(player.handle, 32, true);
+        vehicleSafetyApplied = false;
     }
     // --- Keybind ---
     Keybinds.register('Toggle Seatbelt', true, ()=>{
@@ -7908,7 +12679,18 @@ var ClientApp = (function (exports) {
         // Custom ejection logic removed in favor of native behavior (Flag 32)
         // DISABLE F TO EXIT CAR WHILE SEATBELT IS ON
         const player = mp.players.local;
-        if (!player.vehicle || isMotorcycle(player.vehicle)) return;
+        if (!player.vehicle) {
+            clearVehicleSafety(player);
+            return;
+        }
+        if (isMotorcycle(player.vehicle)) {
+            // Never protect from bike ejection via seatbelt logic.
+            clearVehicleSafety(player);
+            player.setCanBeKnockedOffVehicle(2);
+            return;
+        }
+        // Keep safety flags stable while inside closed vehicles to prevent random desync ejections.
+        applyVehicleSafety(player);
         if (isSeatbeltOn) {
             mp.game.controls.disableControlAction(0, 75, true); // Disable F key (INPUT_VEH_EXIT)
         }
@@ -7916,8 +12698,11 @@ var ClientApp = (function (exports) {
     // Reset on enter
     mp.events.add('playerEnterVehicle', ()=>{
         isSeatbeltOn = false;
-        // ensure default state (can fly through)
+        // Safety gets applied by render once we're in a valid vehicle.
         updateSeatbeltConfig(mp.players.local, false);
+    });
+    mp.events.add('playerLeaveVehicle', ()=>{
+        clearVehicleSafety(mp.players.local);
     });
 
     const blipManager$5 = new BlipManager();
@@ -8380,6 +13165,9 @@ var ClientApp = (function (exports) {
     let currentVehicleId = null;
     const BASE_IDLE = 0.005; // L/s idle
     const SPEED_FACTOR = 0.0002; // L/s per km/h
+    const LOW_FUEL_START_PERCENT = 20; // start progressive performance loss under this %
+    const MIN_LOW_FUEL_SPEED_KMH = 25; // near-empty top speed cap (before hard 0 fuel stop)
+    const NORMAL_MAX_SPEED_KMH = 1000; // reset cap when fuel is healthy
     // Track sputters & stalls without touching VehicleMp
     const sputterUntil = new WeakMap();
     const stallUntil = new WeakMap();
@@ -8552,42 +13340,77 @@ var ClientApp = (function (exports) {
         const now = Date.now();
         const dt = (now - lastUpdate) / 1000.0;
         lastUpdate = now;
-        if (veh.getIsEngineRunning()) {
+        // Only process fuel consumption and effects if the local player is the driver
+        const isDriver = veh.getPedInSeat(-1) === mp.players.local.handle;
+        if (veh.getIsEngineRunning() && isDriver) {
             const speedMps = veh.getSpeed();
             const speedKmh = speedMps * 3.6;
             const consumption = (BASE_IDLE + SPEED_FACTOR * speedKmh) * dt;
             const newFuel = Math.max(0, currentFuel - consumption);
             updateCurrentVehicleFuel(newFuel, tankCapacity);
+        }
+        // Process effects for the driver
+        if (isDriver) {
+            const safeCapacity = Math.max(1, tankCapacity);
+            const fuelPercent = Math.max(0, Math.min(100, currentFuel / safeCapacity * 100));
+            let targetTorqueMultiplier = 1.0;
+            let targetMaxSpeedKmh = NORMAL_MAX_SPEED_KMH;
+            // Progressive low-fuel performance degradation.
+            if (fuelPercent > 0 && fuelPercent < LOW_FUEL_START_PERCENT) {
+                const ratio = fuelPercent / LOW_FUEL_START_PERCENT; // 0..1
+                targetTorqueMultiplier = Math.max(0.2, 0.2 + 0.8 * ratio);
+                targetMaxSpeedKmh = Math.max(MIN_LOW_FUEL_SPEED_KMH, MIN_LOW_FUEL_SPEED_KMH + (120 - MIN_LOW_FUEL_SPEED_KMH) * ratio);
+            }
             // Low fuel behavior
             if (currentFuel < tankCapacity * 0.1 && currentFuel > 0) {
-                if (Math.random() < 0.15) playExhaustSmoke(veh, 1.0);
+                if (veh.getIsEngineRunning() && Math.random() < 0.15) playExhaustSmoke(veh, 1.0);
             }
             if (currentFuel < tankCapacity * 0.05 && currentFuel > 0) {
-                if (Math.random() < 0.05) {
+                if (veh.getIsEngineRunning() && Math.random() < 0.05) {
                     mp.game.audio.playSoundFromEntity(-1, "Backfire", veh.handle, "DLC_HEISTS_BIOLAB_FINALE_SOUNDS", false, 0);
                     playBackfireFX(veh);
                 }
                 if (!sputterUntil.has(veh) || now > (sputterUntil.get(veh) || 0)) {
                     if (Math.random() < 0.08) sputterUntil.set(veh, now + 1200);
                 }
-                if ((sputterUntil.get(veh) || 0) > now) ;
+                if ((sputterUntil.get(veh) || 0) > now) {
+                    targetTorqueMultiplier = Math.min(targetTorqueMultiplier, 0.1); // Sputter effect by severely lowering torque
+                }
                 if (!stallUntil.has(veh) || now > (stallUntil.get(veh) || 0)) {
-                    if (Math.random() < 0.003) {
+                    if (veh.getIsEngineRunning() && Math.random() < 0.003) {
                         veh.setEngineOn(false, true, true);
                         stallUntil.set(veh, now + 5000);
-                        mp.gui.chat.push("~y~Engine coughs violently and stalls!");
+                        mp.gui.chat.push("!{#ffcc00}Motorul da rateuri și se oprește subit!");
                     }
                 } else {
                     if (!veh.getIsEngineRunning() && now > (stallUntil.get(veh) || 0)) {
-                        veh.setEngineOn(true, false, true);
-                        mp.gui.chat.push("~g~Engine stutters back to life...");
+                        // Try to restart automatically after stall period if we still have some fuel
+                        if (currentFuel > 0) {
+                            veh.setEngineOn(true, false, true);
+                            mp.gui.chat.push("!{#66ff66}Motorul reporneste chinuit...");
+                        }
                     }
                 }
             }
-            if (currentFuel <= 0 && veh.getIsEngineRunning()) {
+            // Extremely low or 0 fuel behavior
+            if (currentFuel <= 0) {
+                if (veh.getIsEngineRunning()) {
+                    veh.setEngineOn(false, true, true);
+                    mp.gui.chat.push("!{#ff3333}Ai ramas fara combustibil!");
+                }
+                // Hard lock when tank is empty: no acceleration and no engine output.
                 veh.setEngineOn(false, true, true);
-                mp.gui.chat.push("You ran out of fuel!");
+                targetTorqueMultiplier = 0.0;
+                targetMaxSpeedKmh = 0;
+                if (veh.getSpeed() < 0.5) {
+                    mp.game.controls.disableControlAction(0, 71, true); // Accelerate
+                    mp.game.controls.disableControlAction(0, 72, true); // Brake/Reverse
+                } else {
+                    mp.game.controls.disableControlAction(0, 71, true); // Accelerate
+                }
             }
+            veh.setEngineTorqueMultiplier(targetTorqueMultiplier);
+            veh.setMaxSpeed(targetMaxSpeedKmh / 3.6);
         }
     // Fuel is synced to HUD via speedometer.ts calling getFuelPercent()
     });
@@ -10472,7 +15295,7 @@ var ClientApp = (function (exports) {
             y: pos.y + previousVelocity.y,
             z: pos.z + previousVelocity.z
         };
-        noClippingEntity.setCoordsNoOffset(newPos.x, newPos.y, newPos.z, false, false, false);
+        noClippingEntity.setCoordsNoOffset(newPos.x, newPos.y, newPos.z, true, true, true);
         noClippingEntity.setRotation(camRot.x, camRot.y, camRot.z, 2, false);
     }
     // ================================================================
@@ -10492,177 +15315,45 @@ var ClientApp = (function (exports) {
         if (isNoClipping) setNoClip(false);
     });
 
-    class Vector4 {
-        constructor(x = 0, y = 0, z = 0, heading = 0){
-            this.x = x;
-            this.y = y;
-            this.z = z;
-            this.heading = heading;
-        }
-    }
-    const NPC = {
-        list: new Array(),
-        nextId: 0,
-        create: async (name, model, pos, description, tag, buttons, scenario)=>{
-            // request model
-            while(!mp.game.streaming.hasModelLoaded(mp.game.joaat(model))){
-                mp.game.streaming.requestModel(mp.game.joaat(model));
-                //await 100ms
-                await new Promise((resolve)=>setTimeout(resolve, 100));
-            }
-            const npc = {
-                id: NPC.nextId++,
-                name,
-                description,
-                tag,
-                pos,
-                model,
-                entity: mp.peds.new(mp.game.joaat(model), new mp.Vector3(pos.x, pos.y, pos.z), pos.heading),
-                buttons,
-                scenario
-            };
-            if (npc.scenario) {
-                npc.entity.taskStartScenarioInPlace(npc.scenario, 0, true);
-            }
-            //put entity on ground properly ( z index)
-            NPC.list.push(npc);
-            return npc;
-        }
-    };
-    let closestNPC = null;
-    // main render loop
-    mp.events.add('render', ()=>{
-        let playerPos = mp.players.local.position;
-        let minDist = 3;
-        let tempClosest = null;
-        for (let npc of NPC.list){
-            let dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, npc.pos.x, npc.pos.y, npc.pos.z);
-            if (dist < minDist) {
-                minDist = 3;
-                tempClosest = npc;
-            }
-        // Draw name above NPC head
-        }
-        if (closestNPC && !tempClosest) {
-            TextUI.Hide();
-        }
-        closestNPC = tempClosest;
-        if (closestNPC) {
-            let dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, closestNPC.pos.x, closestNPC.pos.y, closestNPC.pos.z);
-            if (dist < 3) {
-                TextUI.Show('E', `Vorbeste cu ${closestNPC.name}`);
-                const headPos = new mp.Vector3(closestNPC.pos.x, closestNPC.pos.y, closestNPC.pos.z + 1.0);
-                const screen = mp.game.graphics.world3dToScreen2d(headPos);
-                if (screen) {
-                    mp.game.graphics.drawText(closestNPC.name, [
-                        screen.x,
-                        screen.y
-                    ], {
-                        font: 0,
-                        color: [
-                            255,
-                            255,
-                            255,
-                            255
-                        ],
-                        scale: [
-                            0.25,
-                            0.25
-                        ],
-                        outline: false,
-                        centre: true
-                    });
-                }
-            } else {
-                TextUI.Hide();
-                closestNPC = null;
-                tempClosest = null;
-            }
-        }
+    // From Radial Menu "Invită la Barbut" (Client -> CEF)
+    mp.events.add('diceGame:showInviteCreator', (data)=>{
+        NUI.call('diceGame:showInviteCreator', JSON.parse(data));
     });
-    // --- camera handling ---
-    let npcCam = null;
-    Keybinds.register('Interact NPC', true, ()=>{
-        if (!closestNPC) return;
-        // toggle camera off if already active
-        if (npcCam) {
-            mp.events.call('client::npc:detachCamera');
-            NUI.call('talktonpc:hide');
-            return;
-        }
-        const npc = closestNPC;
-        const position = {
-            x: npc.pos.x,
-            y: npc.pos.y,
-            z: npc.pos.z,
-            heading: npc.pos.heading
-        };
-        mp.events.call('client::npc:attachCamera', JSON.stringify(position));
-        NUI.SetFocus(true, true);
-        NUI.call('talktonpc:show', npc.id, npc.name, npc.description, npc.tag, JSON.stringify(npc.buttons.map((btn)=>({
-                id: btn.id,
-                text: btn.text
-            }))));
-    }, Key.E);
-    // attach/detach camera events
-    mp.events.add({
-        'client::npc:attachCamera': (position)=>{
-            position = JSON.parse(position);
-            mp.players.local.setAlpha(0);
-            npcCam = mp.cameras.new('default', getCameraOffset(new mp.Vector3(position.x, position.y, position.z + 0.6), position.heading + 90, 1.4), new mp.Vector3(0, 0, 0), 50);
-            npcCam.pointAtCoord(position.x, position.y, position.z + 0.6);
-            npcCam.setActive(true);
-            mp.game.cam.renderScriptCams(true, true, 700, true, false);
-        },
-        'client::npc:detachCamera': ()=>{
-            if (!npcCam) return;
-            mp.game.cam.renderScriptCams(false, false, 0, true, false);
-            npcCam.destroy();
-            npcCam = null;
-            mp.players.local.setAlpha(255);
-        }
+    // From CEF (CEF -> Client -> Server)
+    mp.events.add('diceGame:sendInvite', (targetId, betAmount)=>{
+        mp.events.callRemote('diceGame:sendInvite', targetId, betAmount);
     });
-    function getCameraOffset(pos, angle, dist) {
-        angle = angle * 0.0174533;
-        pos.y = pos.y + dist * Math.sin(angle);
-        pos.x = pos.x + dist * Math.cos(angle);
-        return pos;
-    }
-    // Example NPC
-    // close UI / camera when ESC or UI closes
-    mp.events.add('talktonpc:close', ()=>{
-        mp.events.call('client::npc:detachCamera');
-        NUI.SetFocus(false, false);
+    mp.events.add('diceGame:respondToInvite', (requesterId, betAmount, accepted)=>{
+        mp.events.callRemote('diceGame:respondToInvite', requesterId, betAmount, accepted);
     });
-    // button click
-    mp.events.add('talktonpc:buttonClick', (npcId, buttonId)=>{
-        const npc = NPC.list.find((n)=>n.id === npcId);
-        if (npc) {
-            const button = npc.buttons.find((b)=>b.id === buttonId);
-            if (button && button.callback) {
-                button.callback();
-            }
-        }
-        mp.events.call('client::npc:detachCamera');
-        NUI.call('talktonpc:hide');
-        NUI.SetFocus(false, false);
+    mp.events.add('diceGame:roll', ()=>{
+        mp.events.callRemote('diceGame:roll');
     });
-    // Driving School NPC
-    NPC.create('Instructor Auto', 'a_m_m_prolhost_01', new Vector4(214.5923, -1400.2769, 30.5835, -42.7307), 'Salut! Ești pregătit să obții permisul de conducere?', 'DRIVING_SCHOOL', [
-        {
-            id: 1,
-            text: 'Deschide meniu examinare',
-            callback: ()=>{
-                NUI.call('DrivingSchool:Show');
-                NUI.SetFocus(true, true);
-            }
-        },
-        {
-            id: 2,
-            text: 'Nu acum, mulțumesc.',
-            callback: ()=>{}
-        }
-    ], 'WORLD_HUMAN_CLIPBOARD');
+    mp.events.add('diceGame:playAgain', ()=>{
+        mp.events.callRemote('diceGame:playAgain');
+    });
+    mp.events.add('diceGame:leaveGame', ()=>{
+        mp.events.callRemote('diceGame:leaveGame');
+    });
+    mp.events.add('diceGame:closeCreator', ()=>{
+        mp.events.callRemote('diceGame:closeCreator');
+    });
+    // From Server (Server -> Client -> CEF)
+    mp.events.add('diceGame:showInvite', (data)=>{
+        NUI.call('diceGame:showInvite', data);
+    });
+    mp.events.add('diceGame:hideInvite', ()=>{
+        NUI.call('diceGame:hideInvite');
+    });
+    mp.events.add('diceGame:showGame', (data)=>{
+        NUI.call('diceGame:showGame', data);
+    });
+    mp.events.add('diceGame:showResults', (data)=>{
+        NUI.call('diceGame:showResults', data);
+    });
+    mp.events.add('diceGame:forceClose', ()=>{
+        NUI.call('diceGame:forceClose');
+    });
 
     class VehicleShop$1 {
         getCurrentShopId() {
@@ -10722,7 +15413,20 @@ var ClientApp = (function (exports) {
             NPC.list.push(...remaining);
         }
         async openMenu(shop) {
-            this.currentShop = shop;
+            try {
+                const validationJson = await mp.events.callRemoteProc('VehicleShop:ValidateShopOpen', shop.id);
+                const validation = JSON.parse(String(validationJson || '{}'));
+                if (!validation.valid) {
+                    mp.events.call('Notifications:Show', 'error', 'Showroom', validation.message || 'Showroom-ul nu este configurat corect.');
+                    return;
+                }
+            } catch (error) {
+                mp.console.logError('VehicleShop validation failed: ' + error);
+                mp.events.call('Notifications:Show', 'error', 'Showroom', 'Nu s-a putut valida showroom-ul.');
+                return;
+            }
+            const enrichedShop = this.enrichShopWithNativeStats(shop);
+            this.currentShop = enrichedShop;
             // Get player money from server
             try {
                 const moneyJson = await mp.events.callRemoteProc('VehicleShop:GetPlayerMoney');
@@ -10730,18 +15434,178 @@ var ClientApp = (function (exports) {
                 // Get player admin level
                 const adminLevel = await mp.events.callRemoteProc('VehicleShop:GetPlayerAdminLevel');
                 // Send shop data and money to Vue component
-                NUI.call('VehicleCatalog:SetData', JSON.stringify(shop));
+                NUI.call('VehicleCatalog:SetData', JSON.stringify(enrichedShop));
                 NUI.call('VehicleCatalog:SetMoney', money.cash, money.bank);
                 NUI.call('VehicleCatalog:SetAdminLevel', adminLevel);
                 NUI.call('VehicleCatalog:Show');
+                // Re-dispatch payload after show so the mounted CEF component always receives fresh data.
+                setTimeout(()=>{
+                    NUI.call('VehicleCatalog:SetData', JSON.stringify(enrichedShop));
+                    NUI.call('VehicleCatalog:SetMoney', money.cash, money.bank);
+                    NUI.call('VehicleCatalog:SetAdminLevel', adminLevel);
+                }, 30);
                 NUI.SetFocus(true, true);
+                try {
+                    this.startPreviewSession(enrichedShop, enrichedShop.vehicles?.[0]?.model || '');
+                } catch (previewError) {
+                    mp.console.logError('VehicleShop preview setup failed: ' + previewError);
+                }
             } catch (error) {
                 mp.console.logError('Failed to get player money: ' + error);
+                this.stopPreviewSession();
             }
         }
         closeMenu() {
+            this.stopPreviewSession();
             NUI.SetFocus(false, false);
             NUI.call('VehicleCatalog:Hide');
+        }
+        startPreviewSession(shop, initialModel) {
+            this.stopPreviewSession();
+            if (!shop?.vehicle_position) {
+                return;
+            }
+            const pos = shop.vehicle_position;
+            const rawHeading = Number(pos.heading);
+            const safeHeading = Number.isFinite(rawHeading) ? rawHeading : 0;
+            this.previewPosition = {
+                x: Number(pos.x),
+                y: Number(pos.y),
+                z: Number(pos.z),
+                heading: safeHeading
+            };
+            this.previewHeading = this.previewPosition.heading;
+            const cameraAngle = this.previewHeading + 110;
+            const radians = cameraAngle * Math.PI / 180;
+            const camDistance = 7.5;
+            const camHeight = 1.45;
+            const camPos = new mp.Vector3(this.previewPosition.x + Math.cos(radians) * camDistance, this.previewPosition.y + Math.sin(radians) * camDistance, this.previewPosition.z + camHeight);
+            this.previewCamera = mp.cameras.new('default', camPos, new mp.Vector3(0, 0, 0), 45);
+            this.previewCamera.pointAtCoord(this.previewPosition.x, this.previewPosition.y, this.previewPosition.z + 0.45);
+            this.previewCamera.setActive(true);
+            mp.game.cam.renderScriptCams(true, true, 500, true, false);
+            if (initialModel) {
+                this.selectPreviewVehicle(initialModel);
+            }
+        }
+        stopPreviewSession() {
+            this.destroyPreviewVehicle();
+            if (this.previewCamera) {
+                this.previewCamera.setActive(false);
+                this.previewCamera.destroy();
+                this.previewCamera = null;
+                mp.game.cam.renderScriptCams(false, true, 350, true, false);
+            }
+            this.previewPosition = null;
+        }
+        destroyPreviewVehicle() {
+            if (this.previewVehicle && mp.vehicles.exists(this.previewVehicle)) {
+                this.previewVehicle.destroy();
+            }
+            this.previewVehicle = null;
+        }
+        hexToRgb(hex) {
+            if (!hex) return null;
+            const normalized = hex.replace('#', '').trim();
+            if (normalized.length !== 6) return null;
+            const value = Number.parseInt(normalized, 16);
+            if (Number.isNaN(value)) return null;
+            return [
+                value >> 16 & 255,
+                value >> 8 & 255,
+                value & 255
+            ];
+        }
+        getModelNativeStats(modelHash) {
+            const vehicleGameAny = mp.game.vehicle;
+            const estMaxSpeed = Number(vehicleGameAny.getVehicleModelEstimatedMaxSpeed?.(modelHash));
+            const maxSpeedAlt = Number(vehicleGameAny.getVehicleModelMaxSpeed?.(modelHash));
+            const acceleration = Number(vehicleGameAny.getVehicleModelAcceleration?.(modelHash));
+            const maxTraction = Number(vehicleGameAny.getVehicleModelMaxTraction?.(modelHash));
+            const speedMs = Number.isFinite(estMaxSpeed) && estMaxSpeed > 0 ? estMaxSpeed : Number.isFinite(maxSpeedAlt) && maxSpeedAlt > 0 ? maxSpeedAlt : 50;
+            return {
+                maxSpeed: Math.max(80, Math.round(speedMs * 3.6)),
+                acceleration: Number.isFinite(acceleration) && acceleration > 0 ? Number(acceleration.toFixed(3)) : 0.2,
+                handling: Number.isFinite(maxTraction) && maxTraction > 0 ? Number(maxTraction.toFixed(3)) : 2.0
+            };
+        }
+        getNativeStatsForModel(model) {
+            const cacheKey = String(model || '').toLowerCase();
+            if (this.handlingStatsCache.has(cacheKey)) {
+                return this.handlingStatsCache.get(cacheKey);
+            }
+            const defaultStats = {
+                maxSpeed: 180,
+                acceleration: 0.2,
+                handling: 2.0
+            };
+            if (!model) return defaultStats;
+            try {
+                const hash = mp.game.joaat(model);
+                const modelStats = this.getModelNativeStats(hash);
+                this.handlingStatsCache.set(cacheKey, modelStats);
+                return modelStats;
+            } catch  {
+                return defaultStats;
+            }
+        }
+        enrichShopWithNativeStats(shop) {
+            const vehicles = Array.isArray(shop?.vehicles) ? shop.vehicles : [];
+            const enrichedVehicles = [];
+            for (const vehicle of vehicles){
+                const model = String(vehicle?.model || vehicle?.name || '');
+                if (!model) {
+                    enrichedVehicles.push(vehicle);
+                    continue;
+                }
+                const stats = this.getNativeStatsForModel(model);
+                enrichedVehicles.push({
+                    ...vehicle,
+                    speed: stats.maxSpeed,
+                    maxSpeed: stats.maxSpeed,
+                    acc: stats.acceleration,
+                    acceleration: stats.acceleration,
+                    handling: stats.handling,
+                    roadGrip: stats.handling
+                });
+            }
+            return {
+                ...shop,
+                vehicles: enrichedVehicles
+            };
+        }
+        selectPreviewVehicle(model) {
+            if (!this.previewPosition || !model) return;
+            this.destroyPreviewVehicle();
+            const hash = mp.game.joaat(model);
+            const pos = this.previewPosition;
+            const spawned = mp.vehicles.new(hash, new mp.Vector3(pos.x, pos.y, pos.z), {
+                heading: this.previewHeading,
+                dimension: mp.players.local.dimension,
+                engine: false,
+                locked: true
+            });
+            if (!spawned || !mp.vehicles.exists(spawned)) {
+                return;
+            }
+            spawned.freezePosition(true);
+            spawned.setInvincible(true);
+            spawned.setDirtLevel(0);
+            this.previewVehicle = spawned;
+        }
+        rotatePreview(delta) {
+            if (!this.previewVehicle || !mp.vehicles.exists(this.previewVehicle)) return;
+            const deltaHeading = Number(delta || 0);
+            if (!Number.isFinite(deltaHeading)) return;
+            this.previewHeading = (this.previewHeading + deltaHeading + 360) % 360;
+            this.previewVehicle.setHeading(this.previewHeading);
+        }
+        setPreviewColor(hex) {
+            if (!this.previewVehicle || !mp.vehicles.exists(this.previewVehicle)) return;
+            const rgb = this.hexToRgb(String(hex || ''));
+            if (!rgb) return;
+            this.previewVehicle.setCustomPrimaryColour(rgb[0], rgb[1], rgb[2]);
+            this.previewVehicle.setCustomSecondaryColour(rgb[0], rgb[1], rgb[2]);
         }
         startTestDrive(duration) {
             this.isTestDriving = true;
@@ -10766,6 +15630,11 @@ var ClientApp = (function (exports) {
         }
         constructor(){
             this.currentShop = null;
+            this.previewVehicle = null;
+            this.previewCamera = null;
+            this.previewHeading = 0;
+            this.previewPosition = null;
+            this.handlingStatsCache = new Map();
             // Test Drive
             this.isTestDriving = false;
             this.onTestDriveExit = ()=>{
@@ -10810,6 +15679,15 @@ var ClientApp = (function (exports) {
     });
     mp.events.add('VehicleShop:AdminDeleteVehicle', (dataJson)=>{
         mp.events.callRemote('VehicleShop:AdminDeleteVehicle', dataJson);
+    });
+    mp.events.add('VehicleShop:SelectVehicle', (model)=>{
+        vehicleShop.selectPreviewVehicle(String(model || ''));
+    });
+    mp.events.add('VehicleShop:SelectColor', (hex)=>{
+        vehicleShop.setPreviewColor(String(hex || ''));
+    });
+    mp.events.add('VehicleShop:RotatePreview', (delta)=>{
+        vehicleShop.rotatePreview(Number(delta || 0));
     });
 
     let isAdminMenuOpen$1 = false;
@@ -10933,7 +15811,20 @@ var ClientApp = (function (exports) {
             } catch (e) {
                 return;
             }
-            this.currentShop = shop;
+            try {
+                const validationJson = await mp.events.callRemoteProc('VipVehicleShop:ValidateShopOpen', shop.id);
+                const validation = JSON.parse(String(validationJson || '{}'));
+                if (!validation.valid) {
+                    mp.events.call('Notifications:Show', 'error', 'Showroom VIP', validation.message || 'Showroom-ul VIP nu este configurat corect.');
+                    return;
+                }
+            } catch (error) {
+                mp.console.logError('VipVehicleShop validation failed: ' + error);
+                mp.events.call('Notifications:Show', 'error', 'Showroom VIP', 'Nu s-a putut valida showroom-ul VIP.');
+                return;
+            }
+            const enrichedShop = this.enrichShopWithNativeStats(shop);
+            this.currentShop = enrichedShop;
             // Get player money from server
             try {
                 const moneyJson = await mp.events.callRemoteProc('VipVehicleShop:GetPlayerMoney');
@@ -10941,18 +15832,178 @@ var ClientApp = (function (exports) {
                 // Get player admin level
                 const adminLevel = await mp.events.callRemoteProc('VipVehicleShop:GetPlayerAdminLevel');
                 // Send shop data and money to Vue component
-                NUI.call('VipVehicleCatalog:SetData', JSON.stringify(shop));
+                NUI.call('VipVehicleCatalog:SetData', JSON.stringify(enrichedShop));
                 NUI.call('VipVehicleCatalog:SetMoney', money.cash, money.bank);
                 NUI.call('VipVehicleCatalog:SetAdminLevel', adminLevel);
                 NUI.call('VipVehicleCatalog:Show');
+                // Re-dispatch payload after show so the mounted CEF component always receives fresh data.
+                setTimeout(()=>{
+                    NUI.call('VipVehicleCatalog:SetData', JSON.stringify(enrichedShop));
+                    NUI.call('VipVehicleCatalog:SetMoney', money.cash, money.bank);
+                    NUI.call('VipVehicleCatalog:SetAdminLevel', adminLevel);
+                }, 30);
                 NUI.SetFocus(true, true);
+                try {
+                    this.startPreviewSession(enrichedShop, enrichedShop.vehicles?.[0]?.model || '');
+                } catch (previewError) {
+                    mp.console.logError('VipVehicleShop preview setup failed: ' + previewError);
+                }
             } catch (error) {
                 mp.console.logError('Failed to get player money: ' + error);
+                this.stopPreviewSession();
             }
         }
         closeMenu() {
+            this.stopPreviewSession();
             NUI.SetFocus(false, false);
             NUI.call('VipVehicleCatalog:Hide');
+        }
+        startPreviewSession(shop, initialModel) {
+            this.stopPreviewSession();
+            if (!shop?.vehicle_position) {
+                return;
+            }
+            const pos = shop.vehicle_position;
+            const rawHeading = Number(pos.heading);
+            const safeHeading = Number.isFinite(rawHeading) ? rawHeading : 0;
+            this.previewPosition = {
+                x: Number(pos.x),
+                y: Number(pos.y),
+                z: Number(pos.z),
+                heading: safeHeading
+            };
+            this.previewHeading = this.previewPosition.heading;
+            const cameraAngle = this.previewHeading + 110;
+            const radians = cameraAngle * Math.PI / 180;
+            const camDistance = 7.5;
+            const camHeight = 1.45;
+            const camPos = new mp.Vector3(this.previewPosition.x + Math.cos(radians) * camDistance, this.previewPosition.y + Math.sin(radians) * camDistance, this.previewPosition.z + camHeight);
+            this.previewCamera = mp.cameras.new('default', camPos, new mp.Vector3(0, 0, 0), 45);
+            this.previewCamera.pointAtCoord(this.previewPosition.x, this.previewPosition.y, this.previewPosition.z + 0.45);
+            this.previewCamera.setActive(true);
+            mp.game.cam.renderScriptCams(true, true, 500, true, false);
+            if (initialModel) {
+                this.selectPreviewVehicle(initialModel);
+            }
+        }
+        stopPreviewSession() {
+            this.destroyPreviewVehicle();
+            if (this.previewCamera) {
+                this.previewCamera.setActive(false);
+                this.previewCamera.destroy();
+                this.previewCamera = null;
+                mp.game.cam.renderScriptCams(false, true, 350, true, false);
+            }
+            this.previewPosition = null;
+        }
+        destroyPreviewVehicle() {
+            if (this.previewVehicle && mp.vehicles.exists(this.previewVehicle)) {
+                this.previewVehicle.destroy();
+            }
+            this.previewVehicle = null;
+        }
+        hexToRgb(hex) {
+            if (!hex) return null;
+            const normalized = hex.replace('#', '').trim();
+            if (normalized.length !== 6) return null;
+            const value = Number.parseInt(normalized, 16);
+            if (Number.isNaN(value)) return null;
+            return [
+                value >> 16 & 255,
+                value >> 8 & 255,
+                value & 255
+            ];
+        }
+        getModelNativeStats(modelHash) {
+            const vehicleGameAny = mp.game.vehicle;
+            const estMaxSpeed = Number(vehicleGameAny.getVehicleModelEstimatedMaxSpeed?.(modelHash));
+            const maxSpeedAlt = Number(vehicleGameAny.getVehicleModelMaxSpeed?.(modelHash));
+            const acceleration = Number(vehicleGameAny.getVehicleModelAcceleration?.(modelHash));
+            const maxTraction = Number(vehicleGameAny.getVehicleModelMaxTraction?.(modelHash));
+            const speedMs = Number.isFinite(estMaxSpeed) && estMaxSpeed > 0 ? estMaxSpeed : Number.isFinite(maxSpeedAlt) && maxSpeedAlt > 0 ? maxSpeedAlt : 50;
+            return {
+                maxSpeed: Math.max(80, Math.round(speedMs * 3.6)),
+                acceleration: Number.isFinite(acceleration) && acceleration > 0 ? Number(acceleration.toFixed(3)) : 0.2,
+                handling: Number.isFinite(maxTraction) && maxTraction > 0 ? Number(maxTraction.toFixed(3)) : 2.0
+            };
+        }
+        getNativeStatsForModel(model) {
+            const cacheKey = String(model || '').toLowerCase();
+            if (this.handlingStatsCache.has(cacheKey)) {
+                return this.handlingStatsCache.get(cacheKey);
+            }
+            const defaultStats = {
+                maxSpeed: 180,
+                acceleration: 0.2,
+                handling: 2.0
+            };
+            if (!model) return defaultStats;
+            try {
+                const hash = mp.game.joaat(model);
+                const modelStats = this.getModelNativeStats(hash);
+                this.handlingStatsCache.set(cacheKey, modelStats);
+                return modelStats;
+            } catch  {
+                return defaultStats;
+            }
+        }
+        enrichShopWithNativeStats(shop) {
+            const vehicles = Array.isArray(shop?.vehicles) ? shop.vehicles : [];
+            const enrichedVehicles = [];
+            for (const vehicle of vehicles){
+                const model = String(vehicle?.model || vehicle?.name || '');
+                if (!model) {
+                    enrichedVehicles.push(vehicle);
+                    continue;
+                }
+                const stats = this.getNativeStatsForModel(model);
+                enrichedVehicles.push({
+                    ...vehicle,
+                    speed: stats.maxSpeed,
+                    maxSpeed: stats.maxSpeed,
+                    acc: stats.acceleration,
+                    acceleration: stats.acceleration,
+                    handling: stats.handling,
+                    roadGrip: stats.handling
+                });
+            }
+            return {
+                ...shop,
+                vehicles: enrichedVehicles
+            };
+        }
+        selectPreviewVehicle(model) {
+            if (!this.previewPosition || !model) return;
+            this.destroyPreviewVehicle();
+            const hash = mp.game.joaat(model);
+            const pos = this.previewPosition;
+            const spawned = mp.vehicles.new(hash, new mp.Vector3(pos.x, pos.y, pos.z), {
+                heading: this.previewHeading,
+                dimension: mp.players.local.dimension,
+                engine: false,
+                locked: true
+            });
+            if (!spawned || !mp.vehicles.exists(spawned)) {
+                return;
+            }
+            spawned.freezePosition(true);
+            spawned.setInvincible(true);
+            spawned.setDirtLevel(0);
+            this.previewVehicle = spawned;
+        }
+        rotatePreview(delta) {
+            if (!this.previewVehicle || !mp.vehicles.exists(this.previewVehicle)) return;
+            const deltaHeading = Number(delta || 0);
+            if (!Number.isFinite(deltaHeading)) return;
+            this.previewHeading = (this.previewHeading + deltaHeading + 360) % 360;
+            this.previewVehicle.setHeading(this.previewHeading);
+        }
+        setPreviewColor(hex) {
+            if (!this.previewVehicle || !mp.vehicles.exists(this.previewVehicle)) return;
+            const rgb = this.hexToRgb(String(hex || ''));
+            if (!rgb) return;
+            this.previewVehicle.setCustomPrimaryColour(rgb[0], rgb[1], rgb[2]);
+            this.previewVehicle.setCustomSecondaryColour(rgb[0], rgb[1], rgb[2]);
         }
         startTestDrive(duration) {
             this.isTestDriving = true;
@@ -10977,6 +16028,11 @@ var ClientApp = (function (exports) {
         }
         constructor(){
             this.currentShop = null;
+            this.previewVehicle = null;
+            this.previewCamera = null;
+            this.previewHeading = 0;
+            this.previewPosition = null;
+            this.handlingStatsCache = new Map();
             // Test Drive
             this.isTestDriving = false;
             this.onTestDriveExit = ()=>{
@@ -11021,6 +16077,15 @@ var ClientApp = (function (exports) {
     });
     mp.events.add('VipVehicleShop:AdminDeleteVehicle', (dataJson)=>{
         mp.events.callRemote('VipVehicleShop:AdminDeleteVehicle', dataJson);
+    });
+    mp.events.add('VipVehicleShop:SelectVehicle', (model)=>{
+        vipVehicleShop.selectPreviewVehicle(String(model || ''));
+    });
+    mp.events.add('VipVehicleShop:SelectColor', (hex)=>{
+        vipVehicleShop.setPreviewColor(String(hex || ''));
+    });
+    mp.events.add('VipVehicleShop:RotatePreview', (delta)=>{
+        vipVehicleShop.rotatePreview(Number(delta || 0));
     });
 
     let isAdminMenuOpen = false;
@@ -11187,8 +16252,14 @@ var ClientApp = (function (exports) {
             mp.events.add('Garage:QuickSell', (vehicleId)=>{
                 mp.events.callRemote('Garage:QuickSell', vehicleId);
             });
+            mp.events.add('Garage:ToggleFavorite', (vehicleId)=>{
+                mp.events.callRemote('Garage:ToggleFavorite', vehicleId);
+            });
             mp.events.add('Garage:UpdateVehicleState', (vehicleId, spawned)=>{
                 NUI.call('updateVehicleState', vehicleId, spawned);
+            });
+            mp.events.add('Garage:FavoriteToggled', (vehicleId, isFavorite)=>{
+                NUI.call('Garage:FavoriteToggled', vehicleId, isFavorite);
             });
             // Refresh garage after vehicle purchase
             mp.events.add('Garage:RefreshAfterPurchase', ()=>{
@@ -11969,6 +17040,156 @@ var ClientApp = (function (exports) {
     };
     mp.keys.bind(0x20, true, handleKeyPress); // Space
 
+    const BLACKMARKET_DEFAULT_ITEMS = [
+        {
+            name: 'mechanical_components',
+            label: 'Componente Mecanice',
+            description: 'Componente mecanice de precizie pentru arme.',
+            price: 220,
+            image: '/assets/items/mechanical_components.png'
+        },
+        {
+            name: 'rubber_parts',
+            label: 'Componente Cauciuc',
+            description: 'Set de piese de cauciuc pentru asamblare.',
+            price: 180,
+            image: '/assets/items/rubber_parts.webp'
+        },
+        {
+            name: 'bullet_casings',
+            label: 'Tuburi Cartus',
+            description: 'Tuburi goale pentru productie de munitie.',
+            price: 210,
+            image: '/assets/items/bullet_casings.webp'
+        },
+        {
+            name: 'heavy_wire',
+            label: 'Cablu Gros',
+            description: 'Cablu industrial pentru mecanisme avansate.',
+            price: 240,
+            image: '/assets/items/heavy_wire.webp'
+        },
+        {
+            name: 'industrial_rope',
+            label: 'Franghie Industriala',
+            description: 'Franghie ranforsata pentru utilizari tactice.',
+            price: 190,
+            image: '/assets/items/industrial_rope.webp'
+        },
+        {
+            name: 'kevlar_fibre',
+            label: 'Fibra Kevlar',
+            description: 'Material premium pentru protectie balistica.',
+            price: 360,
+            image: '/assets/items/kevlar_fibre.webp'
+        },
+        {
+            name: 'copper_wires',
+            label: 'Fire Cupru',
+            description: 'Fire fine de cupru pentru aplicatii de nisa.',
+            price: 280,
+            image: '/assets/items/copper_wires.webp'
+        }
+    ];
+    const BLACKMARKET_TOBBACO_ITEMS = [
+        {
+            name: 'tobbaco_seeds',
+            label: 'Tobbaco Seeds',
+            description: 'Seminte de tutun pentru plantare si productie.',
+            price: 100,
+            image: '/assets/items/tobbaco_seeds.webp'
+        }
+    ];
+    const BLACKMARKET_BALLAS_WEAPONS = [
+        {
+            name: 'weapon_navyrevolver',
+            label: 'Navy Pistol',
+            description: 'Pistol de calibru mic, compact si usor de ascuns.',
+            price: 80000,
+            image: '/assets/items/WEAPON_NAVYREVOLVER.webp'
+        },
+        {
+            name: 'weapon_heavyrifle',
+            label: 'Heavy Rifle',
+            description: 'Pusca de asalt cu putere mare de foc.',
+            price: 90000,
+            image: '/assets/items/WEAPON_HEAVYRIFLE.webp'
+        },
+        {
+            name: 'weapon_sawnoffshotgun',
+            label: 'Sawed-Off Shotgun',
+            description: 'Shotgun scurt, devastator la distanta mica.',
+            price: 70000,
+            image: '/assets/items/WEAPON_SAWNOFFSHOTGUN.webp'
+        },
+        //
+        {
+            name: 'pistol_ammo',
+            label: 'Munitie Pistol',
+            description: 'Munitie pentru pistol',
+            price: 20,
+            image: '/assets/items/pistol_ammo.webp'
+        },
+        {
+            name: 'rifle_ammo',
+            label: 'Rifle Ammo',
+            description: 'Rifle Ammo',
+            price: 20,
+            image: '/assets/items/rifle_ammo.webp'
+        },
+        {
+            name: 'shotgun_ammo',
+            label: 'Shotgun Ammo',
+            description: 'Munitie pentru shotgun',
+            price: 20,
+            image: '/assets/items/shotgun_ammo.webp'
+        }
+    ];
+    const BLACKMARKET_SHOPS = [
+        {
+            id: 'blackmarket_main',
+            label: 'Black Market',
+            position: {
+                x: 1554.2314453125,
+                y: 3600.158203125,
+                z: 38.77516555786133,
+                h: -111.02734375
+            },
+            items: BLACKMARKET_DEFAULT_ITEMS
+        },
+        {
+            id: 'blackmarket_tobbaco',
+            label: 'Tobbaco Dealer',
+            position: {
+                x: 4925.708984375,
+                y: -5239.65283203125,
+                z: 2.523646831512451,
+                h: 171.54397583007812
+            },
+            items: BLACKMARKET_TOBBACO_ITEMS
+        },
+        {
+            id: 'blackmarket_ballas_weapons',
+            label: 'Ballas Weapons Dealer',
+            position: {
+                x: 1396.1641845703125,
+                y: 1134.5826416015625,
+                z: 114.3718032836914,
+                h: -98.57123565673828
+            },
+            items: BLACKMARKET_BALLAS_WEAPONS,
+            allowedFactionName: 'Mafia Ballas'
+        }
+    ];
+    const BLACKMARKET_POSITIONS = BLACKMARKET_SHOPS.map((shop)=>shop.position);
+    BLACKMARKET_POSITIONS[0];
+    const BLACKMARKET_INTERACT_RANGE = 2.0;
+    const BLACKMARKET_MARKER_RANGE = 5.0;
+    const BLACKMARKET_ITEMS = Array.from(new Map(BLACKMARKET_SHOPS.flatMap((shop)=>shop.items).map((item)=>[
+            item.name,
+            item
+        ])).values());
+
     // ── Shared item lists ──────────────────────────────────────
     const foodItems = [
         {
@@ -12266,12 +17487,32 @@ var ClientApp = (function (exports) {
             price: 300
         }
     ];
+    const gratarItems = [
+        {
+            name: 'saccarbuni',
+            label: 'Sac de Carbuni',
+            description: 'Sac de carbuni pentru grătar',
+            price: 300
+        }
+    ];
     const mecanicItems = [
         {
             name: 'toolbox',
             label: 'Kit de Reparații',
             description: 'Kit de reparații pentru vehicule',
             price: 4000
+        },
+        {
+            name: 'kevlar_fibre',
+            label: 'Fibra Kevlar',
+            description: 'Fibra rezistenta pentru echipamente de protectie.',
+            price: 120
+        },
+        {
+            name: 'industrial_rope',
+            label: 'Franghie Industriala',
+            description: 'Franghie industriala pentru asamblare si crafting.',
+            price: 70
         }
     ];
     const funItems = [
@@ -12313,6 +17554,12 @@ var ClientApp = (function (exports) {
                 items: [
                     ...funItems
                 ]
+            },
+            {
+                name: "Gratar",
+                items: [
+                    ...gratarItems
+                ]
             }
         ];
     }
@@ -12323,6 +17570,34 @@ var ClientApp = (function (exports) {
                 items: [
                     ...electronicsItems
                 ]
+            }
+        ];
+    }
+    function makeMiningMarketCategories() {
+        return [
+            {
+                name: "Unelte",
+                items: [
+                    {
+                        name: 'pickaxe',
+                        label: 'Tarnacop',
+                        description: 'Unealta necesara pentru minerit.',
+                        price: 500
+                    }
+                ]
+            }
+        ];
+    }
+    function makeBlackMarketCategories() {
+        return [
+            {
+                name: 'Black Market',
+                items: BLACKMARKET_ITEMS.map((item)=>({
+                        name: item.name,
+                        label: item.label,
+                        description: item.description,
+                        price: item.price
+                    }))
             }
         ];
     }
@@ -12823,18 +18098,64 @@ var ClientApp = (function (exports) {
                 a: 100
             },
             categories: makeDigitalDenCategories()
+        },
+        {
+            id: 27,
+            name: "Magazin Miner",
+            position: {
+                x: 2938.21044921875,
+                y: 2786.6005859375,
+                z: 39.82878112792969
+            },
+            blipSprite: 52,
+            blipColor: 5,
+            blipScale: 0.8,
+            markerColor: {
+                r: 255,
+                g: 165,
+                b: 0,
+                a: 100
+            },
+            categories: makeMiningMarketCategories()
+        },
+        {
+            id: 28,
+            name: "Mafia Black Market",
+            position: {
+                x: 1554.2314453125,
+                y: 3600.158203125,
+                z: 38.77516555786133
+            },
+            blipSprite: 0,
+            blipColor: 0,
+            blipScale: 0.8,
+            markerColor: {
+                r: 170,
+                g: 20,
+                b: 20,
+                a: 110
+            },
+            categories: makeBlackMarketCategories()
         }
     ];
 
+    const EXCLUDED_MARKET_IDS = new Set([
+        28
+    ]);
+    const ACTIVE_MARKETS = MarketsConfig.filter((market)=>!EXCLUDED_MARKET_IDS.has(market.id));
     let currentMarket = null;
     let isMenuOpen = false;
     mp.events.add('playerReady', ()=>{
-        MarketsConfig.forEach((m)=>{
+        ACTIVE_MARKETS.forEach((m)=>{
             blipManager.createBlip(m.name, new mp.Vector3(m.position.x, m.position.y, m.position.z), m.blipSprite, m.blipColor, m.blipScale, true);
         });
     });
     // Render Loop for TextUI
     mp.events.add('render', ()=>{
+        // Self-heal: if UI focus/cursor is gone, the market should not remain flagged as open.
+        if (isMenuOpen && !mp.gui.cursor.visible) {
+            isMenuOpen = false;
+        }
         // If menu is open, ensure TextUI is hidden and assume interaction is handled by UI
         if (isMenuOpen) {
             TextUI.Hide();
@@ -12844,11 +18165,11 @@ var ClientApp = (function (exports) {
         const playerPos = mp.players.local.position;
         let nearMarket = null;
         // Draw markers at all markets
-        for (const m of MarketsConfig){
+        for (const m of ACTIVE_MARKETS){
             mp.game.graphics.drawMarker(2, m.position.x, m.position.y, m.position.z, 0, 0, 0, 180, 0, 0, 0.3, 0.3, 0.3, 255, 50, 81, 200, true, false, 2, false, null, null, false);
         }
         // Check proximity for TextUI
-        for (const m of MarketsConfig){
+        for (const m of ACTIVE_MARKETS){
             const dist = mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, m.position.x, m.position.y, m.position.z);
             if (dist < 2.0) {
                 nearMarket = m;
@@ -12866,7 +18187,7 @@ var ClientApp = (function (exports) {
     // Register Keybind
     Keybinds.register('INTERACT_MARKET', true, ()=>{
         if (mp.gui.cursor.visible) return;
-        if (currentMarket && !isMenuOpen) {
+        if (currentMarket) {
             OpenMarket(currentMarket);
         }
     }, 0x45); // E key
@@ -12894,10 +18215,141 @@ var ClientApp = (function (exports) {
     });
     // Forward local checkout to server
     mp.events.add('market:checkout', (data)=>{
+        // Fail-safe: guarantee local market UI state is reset on checkout.
+        isMenuOpen = false;
+        TextUI.Hide();
+        NUI.call('market:toggle', JSON.stringify({
+            visible: false
+        }));
+        NUI.SetFocus(false, false);
         mp.events.callRemote('market:checkout', data);
     });
     mp.events.add('market:checkoutResult', (data)=>{
         NUI.call('market:checkoutResult', data);
+    });
+
+    let blackMarketOpen = false;
+    let nearBlackMarket = false;
+    let nearestBlackMarketShopId = '';
+    function getDistanceToBlackMarket() {
+        const pos = mp.players.local.position;
+        let nearest = Number.MAX_SAFE_INTEGER;
+        let nearestShopId = '';
+        for (const shop of BLACKMARKET_SHOPS){
+            const point = shop.position;
+            const dist = mp.game.system.vdist(pos.x, pos.y, pos.z, point.x, point.y, point.z);
+            if (dist < nearest) {
+                nearest = dist;
+                nearestShopId = shop.id;
+            }
+        }
+        nearestBlackMarketShopId = nearestShopId;
+        return nearest;
+    }
+    function closeBlackMarketUi() {
+        blackMarketOpen = false;
+        NUI.call('blackmarket:forceClose');
+        NUI.SetFocus(false, false);
+    }
+    mp.events.add('render', ()=>{
+        const distance = getDistanceToBlackMarket();
+        nearBlackMarket = distance <= BLACKMARKET_INTERACT_RANGE;
+        for (const shop of BLACKMARKET_SHOPS){
+            const point = shop.position;
+            const markerDistance = mp.game.system.vdist(mp.players.local.position.x, mp.players.local.position.y, mp.players.local.position.z, point.x, point.y, point.z);
+            if (markerDistance > BLACKMARKET_MARKER_RANGE) continue;
+            mp.game.graphics.drawMarker(2, point.x, point.y, point.z, 0, 0, 0, 180, 0, 0, 0.33, 0.33, 0.33, 180, 20, 20, 210, true, false, 2, false, null, null, false);
+        }
+        if (blackMarketOpen) {
+            TextUI.Hide();
+            return;
+        }
+        if (distance <= BLACKMARKET_MARKER_RANGE) ; else {
+            TextUI.Hide();
+        }
+    });
+    Keybinds.register('INTERACT_BLACKMARKET', true, ()=>{
+        if (mp.gui.cursor.visible || blackMarketOpen || !nearBlackMarket || !nearestBlackMarketShopId) return;
+        mp.events.callRemote('blackmarket:open', nearestBlackMarketShopId);
+    }, 0x45);
+    mp.events.add('blackmarket:open', (payload)=>{
+        blackMarketOpen = true;
+        NUI.call('blackmarket:open', payload);
+        NUI.SetFocus(true, true);
+    });
+    mp.events.add('blackmarket:result', (payload)=>{
+        NUI.call('blackmarket:result', payload);
+    });
+    mp.events.add('blackmarket:buy', (payload)=>{
+        mp.events.callRemote('blackmarket:buy', payload);
+    });
+    mp.events.add('blackmarket:close', ()=>{
+        if (!blackMarketOpen) return;
+        closeBlackMarketUi();
+    });
+
+    const SMELTING_REFINERY_POSITION = {
+        x: 1112.39794921875,
+        y: -2007.747802734375,
+        z: 30.911746978759766,
+        h: -150.22911071777344
+    };
+    const SMELTING_INTERACT_RANGE = 2.0;
+    const SMELTING_MARKER_RANGE = 5.0;
+
+    let smeltingUiOpen = false;
+    let nearRefinery = false;
+    function getDistanceToRefinery() {
+        const pos = mp.players.local.position;
+        return mp.game.system.vdist(pos.x, pos.y, pos.z, SMELTING_REFINERY_POSITION.x, SMELTING_REFINERY_POSITION.y, SMELTING_REFINERY_POSITION.z);
+    }
+    function closeLocalSmeltingUi() {
+        smeltingUiOpen = false;
+        NUI.call('smelting:forceClose');
+        NUI.SetFocus(false, false);
+    }
+    mp.events.add('render', ()=>{
+        const distance = getDistanceToRefinery();
+        mp.game.graphics.drawMarker(2, SMELTING_REFINERY_POSITION.x, SMELTING_REFINERY_POSITION.y, SMELTING_REFINERY_POSITION.z, 0, 0, 0, 180, 0, 0, 0.28, 0.28, 0.28, 255, 120, 40, 190, true, false, 2, false, null, null, false);
+        nearRefinery = distance <= SMELTING_INTERACT_RANGE;
+        if (smeltingUiOpen) {
+            TextUI.Hide();
+            return;
+        }
+        if (distance <= SMELTING_MARKER_RANGE) ; else {
+            TextUI.Hide();
+        }
+    });
+    Keybinds.register('INTERACT_SMELTING', true, ()=>{
+        if (mp.gui.cursor.visible || smeltingUiOpen || !nearRefinery) return;
+        mp.events.callRemote('smelting:open');
+    }, 0x45);
+    mp.events.add('smelting:open', (payload)=>{
+        smeltingUiOpen = true;
+        NUI.call('smelting:open', payload);
+        NUI.SetFocus(true, true);
+    });
+    mp.events.add('smelting:update', (payload)=>{
+        NUI.call('smelting:update', payload);
+    });
+    mp.events.add('smelting:started', (payload)=>{
+        NUI.call('smelting:started', payload);
+    });
+    mp.events.add('smelting:result', (payload)=>{
+        NUI.call('smelting:result', payload);
+    });
+    mp.events.add('smelting:start', (oreItem)=>{
+        if (!smeltingUiOpen) return;
+        mp.events.callRemote('smelting:start', oreItem);
+    });
+    mp.events.add('smelting:close', ()=>{
+        if (!smeltingUiOpen) return;
+        closeLocalSmeltingUi();
+        mp.events.callRemote('smelting:close');
+    });
+    mp.events.add('smelting:serverClose', ()=>{
+        if (!smeltingUiOpen) return;
+        closeLocalSmeltingUi();
     });
 
     const BankingConfig = [
@@ -14298,95 +19750,6 @@ var ClientApp = (function (exports) {
         }
     });
 
-    // ...existing code...
-    mp.events.add('tuning:toggleNeon', async (index, status)=>{
-        const veh = mp.players.local.vehicle;
-        if (!veh) return;
-        if (status) {
-            const currentTuning = veh.getVariable('tuning') || {};
-            const owned = currentTuning.neon?.enabled?.some((e)=>e);
-            if (!owned && !await checkTicket('Ticket Neon')) return;
-        }
-        const state = vehicleTuningStates.get(veh.remoteId) || {};
-        if (!state.neon) state.neon = {
-            enabled: [
-                false,
-                false,
-                false,
-                false
-            ]
-        };
-        state.neon.enabled[index] = status;
-        vehicleTuningStates.set(veh.remoteId, state);
-        veh.setNeonLightEnabled(index, status);
-        mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({
-            type: 'neonLayout',
-            index,
-            status
-        }));
-    });
-    mp.events.add('tuning:changeHeadlightsColor', async (color)=>{
-        const veh = mp.players.local.vehicle;
-        if (!veh) return;
-        if (color !== 255) {
-            const currentTuning = veh.getVariable('tuning') || {};
-            const owned = currentTuning.headlightColor !== undefined && currentTuning.headlightColor !== 255;
-            if (!owned && !await checkTicket('Ticket Xenon')) return;
-        }
-        veh.toggleMod(22, true);
-        mp.game.invoke("0xE41033B25D003A07", veh.handle, color);
-        const state = vehicleTuningStates.get(veh.remoteId) || {};
-        state.headlightColor = color;
-        vehicleTuningStates.set(veh.remoteId, state);
-        mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({
-            type: 'headlightsColor',
-            color
-        }));
-    });
-    // ...existing code...
-    // ...existing code...
-    mp.events.add('tuning:changePaintType', async (paintType)=>{
-        const veh = mp.players.local.vehicle;
-        if (!veh) return;
-        if (paintType === 7) {
-            const currentTuning = veh.getVariable('tuning') || {};
-            const owned = currentTuning.paint?.paintType === 7;
-            if (!owned && !await checkTicket('Ticket Chameleon')) return;
-        }
-        const state = vehicleTuningStates.get(veh.remoteId) || {};
-        if (!state.paint) state.paint = {};
-        state.paint.paintType = paintType;
-        delete state.paint.chameleonIndex; // Clear chameleon
-        vehicleTuningStates.set(veh.remoteId, state);
-        const { colorPrimary, colorSecondary } = veh.getColours(0, 0);
-        mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({
-            type: 'paintType',
-            paintType,
-            primary: colorPrimary,
-            secondary: colorSecondary
-        }));
-    });
-    mp.events.add('tuning:changeChameleonPaint', async (index)=>{
-        const veh = mp.players.local.vehicle;
-        if (!veh) return;
-        const currentTuning = veh.getVariable('tuning') || {};
-        const owned = currentTuning.paint?.paintType === 7;
-        if (!owned && !await checkTicket('Ticket Chameleon')) return;
-        const state = vehicleTuningStates.get(veh.remoteId) || {};
-        if (!state.paint) state.paint = {};
-        state.paint.chameleonIndex = index;
-        // Clean up conflicting paint data from state
-        delete state.paint.primaryRGB;
-        delete state.paint.secondaryRGB;
-        delete state.paint.paintType;
-        vehicleTuningStates.set(veh.remoteId, state);
-        const { pearlescentColor } = veh.getExtraColours(0, 0);
-        mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({
-            type: 'chameleon',
-            index,
-            pearlescent: pearlescentColor
-        }));
-    });
     // --- Data ---
     const vTuning = [
         {
@@ -15189,6 +20552,13 @@ var ClientApp = (function (exports) {
             name: `Culoare ${i}`,
             price: 200
         }));
+    const pearlescentColors = Array.from({
+        length: 160
+    }, (_, i)=>({
+            index: i,
+            name: `Perlat ${i}`,
+            price: 350
+        }));
     const GTA_ONLINE_NEON_COLORS = [
         {
             name: 'Alb',
@@ -15390,9 +20760,11 @@ var ClientApp = (function (exports) {
         }
         const vAny = vehicle;
         if (paint) {
-            const { primary, secondary, paintType, chameleonIndex, primaryRGB, secondaryRGB } = paint;
-            // Get current pearlescent (and wheel color)
-            const { pearlescentColor } = vehicle.getExtraColours(0, 0);
+            const { primary, secondary, paintType, chameleonIndex, primaryRGB, secondaryRGB, pearlescentColor } = paint;
+            const extra = vehicle.getExtraColours(0, 0);
+            const currentPearl = extra.pearlescentColor;
+            const currentWheelColor = extra.wheelColor;
+            const finalPearlescent = typeof pearlescentColor === 'number' ? pearlescentColor : currentPearl;
             if (typeof chameleonIndex === 'number') {
                 // Apply Chameleon
                 // IMPORTANT: Clear RGB overrides when applying chameleon to prevent conflict
@@ -15400,13 +20772,13 @@ var ClientApp = (function (exports) {
                 if (vAny.clearCustomSecondaryColour) vAny.clearCustomSecondaryColour();
                 vehicle.setColours(chameleonIndex, chameleonIndex);
                 // Use '7' as the magic paint type for chameleon support
-                vehicle.setModColor1(7, chameleonIndex, pearlescentColor);
+                vehicle.setModColor1(7, chameleonIndex, finalPearlescent);
                 vehicle.setModColor2(7, chameleonIndex);
             } else {
                 // Standard Paint or RGB
                 if (typeof primary === 'number' && typeof secondary === 'number') vehicle.setColours(primary, secondary);
                 if (typeof paintType === 'number') {
-                    vehicle.setModColor1(paintType, primary || 0, 0);
+                    vehicle.setModColor1(paintType, primary || 0, finalPearlescent);
                     vehicle.setModColor2(paintType, secondary || 0);
                 }
                 // RGB Overrides
@@ -15418,6 +20790,10 @@ var ClientApp = (function (exports) {
             // If 'paint' is undefined (fresh spawn without tuning), we do NOT want to clear the spawn colors.
             if (!primaryRGB && !chameleonIndex && vAny.clearCustomPrimaryColour) vAny.clearCustomPrimaryColour();
             if (!secondaryRGB && !chameleonIndex && vAny.clearCustomSecondaryColour) vAny.clearCustomSecondaryColour();
+            // Keep pearlescent synced independently of wheel color changes.
+            if (typeof finalPearlescent === 'number') {
+                vehicle.setExtraColours(finalPearlescent, currentWheelColor);
+            }
         }
         // Apply Wheel Color if present, preserving Pearlescent
         if (typeof wheelColor === 'number') {
@@ -15570,9 +20946,12 @@ var ClientApp = (function (exports) {
             name: 'Tuning',
             position: new mp.Vector3(2523.07, 4104.94, 38.64)
         },
+        // { name: 'Tuning', position: new mp.Vector3(-1022.24, -1430.90, 4.59) }
+        //{x: -1022.48095703125, y: -1430.98583984375, z: 5.426576614379883, h: -123.07090759277344}
+        //{x: -1612.5755615234375, y: -834.025146484375, z: 10.065543174743652, h: -49.199462890625}
         {
             name: 'Tuning',
-            position: new mp.Vector3(-1022.24, -1430.90, 4.59)
+            position: new mp.Vector3(-1612.5755615234375, -834.025146484375, 10.065543174743652)
         }
     ];
     mp.events.add('Core:PlayerReady', ()=>{
@@ -15625,7 +21004,9 @@ var ClientApp = (function (exports) {
     });
     function closeTuningMenu() {
         if (tuningMenuOpen) {
+            mp.events.callRemote('tuning:resetPreview');
             NUI.call('closeTuning');
+            NUI.SetFocus(false, false);
             tuningMenuOpen = false;
         }
     }
@@ -15681,6 +21062,10 @@ var ClientApp = (function (exports) {
         if (part.type === 'wheelColor') {
             state.wheelColor = part.value;
         }
+        if (part.type === 'pearlescentColor') {
+            if (!state.paint) state.paint = {};
+            state.paint.pearlescentColor = part.value;
+        }
         if (part.type === 'neonColorRGB') {
             if (!state.neon) state.neon = {};
             state.neon.colorRgb = [
@@ -15688,6 +21073,23 @@ var ClientApp = (function (exports) {
                 part.g,
                 part.b
             ];
+        }
+        if (part.type === 'neonEnabled') {
+            if (!state.neon) state.neon = {
+                enabled: [
+                    false,
+                    false,
+                    false,
+                    false
+                ]
+            };
+            if (!state.neon.enabled) state.neon.enabled = [
+                false,
+                false,
+                false,
+                false
+            ];
+            state.neon.enabled[part.index] = part.status;
         }
         // Chameleon State Update
         if (part.type === 'chameleon') {
@@ -15739,8 +21141,11 @@ var ClientApp = (function (exports) {
             case 'paintType':
                 {
                     vehicle.setModKit(0);
-                    vehicle.setModColor1(part.paintType, 0, 0);
+                    const { pearlescentColor, wheelColor } = vehicle.getExtraColours(0, 0);
+                    const pearl = typeof state.paint?.pearlescentColor === 'number' ? state.paint.pearlescentColor : pearlescentColor;
+                    vehicle.setModColor1(part.paintType, 0, pearl);
                     vehicle.setModColor2(part.paintType, 0);
+                    vehicle.setExtraColours(pearl, wheelColor);
                     if (state.paint?.primaryRGB) vehicle.setCustomPrimaryColour(state.paint.primaryRGB[0], state.paint.primaryRGB[1], state.paint.primaryRGB[2]);
                     if (state.paint?.secondaryRGB) vehicle.setCustomSecondaryColour(state.paint.secondaryRGB[0], state.paint.secondaryRGB[1], state.paint.secondaryRGB[2]);
                     // Restore wheel type from state after setModKit
@@ -15762,6 +21167,20 @@ var ClientApp = (function (exports) {
                 {
                     const { pearlescentColor } = vehicle.getExtraColours(0, 0);
                     vehicle.setExtraColours(pearlescentColor, part.value);
+                }
+                break;
+            case 'pearlescentColor':
+                {
+                    const { wheelColor } = vehicle.getExtraColours(0, 0);
+                    vehicle.setExtraColours(part.value, wheelColor);
+                    if (state.paint?.chameleonIndex !== undefined) {
+                        vehicle.setModKit(0);
+                        vehicle.setModColor1(7, state.paint.chameleonIndex, part.value);
+                    } else if (typeof state.paint?.paintType === 'number') {
+                        const { colorPrimary } = vehicle.getColours(0, 0);
+                        vehicle.setModKit(0);
+                        vehicle.setModColor1(state.paint.paintType, colorPrimary, part.value);
+                    }
                 }
                 break;
             case 'wheelType':
@@ -15843,6 +21262,112 @@ var ClientApp = (function (exports) {
     let modChangeTimeout = null;
     let visualModChangeTimeout = null;
     let pendingModChange = null;
+    mp.events.add('tuning:previewMod', (modIndex, modValue)=>{
+        const veh = mp.players.local.vehicle;
+        if (!veh) return;
+        const remoteId = veh.remoteId;
+        if (modIndex === 'paintType') {
+            const state = vehicleTuningStates.get(remoteId) || {};
+            if (!state.paint) state.paint = {};
+            state.paint.paintType = modValue;
+            delete state.paint.chameleonIndex;
+            vehicleTuningStates.set(remoteId, state);
+            const { colorPrimary, colorSecondary } = veh.getColours(0, 0);
+            mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({
+                type: 'paintType',
+                paintType: modValue,
+                primary: colorPrimary,
+                secondary: colorSecondary
+            }));
+            return;
+        }
+        if (modIndex === 'chameleon') {
+            const state = vehicleTuningStates.get(remoteId) || {};
+            if (!state.paint) state.paint = {};
+            state.paint.chameleonIndex = modValue;
+            delete state.paint.primaryRGB;
+            delete state.paint.secondaryRGB;
+            delete state.paint.paintType;
+            vehicleTuningStates.set(remoteId, state);
+            // Apply instantly for local preview (hover) instead of waiting for persisted sync.
+            const { pearlescentColor } = veh.getExtraColours(0, 0);
+            veh.setModKit(0);
+            const vAny = veh;
+            if (vAny.clearCustomPrimaryColour) vAny.clearCustomPrimaryColour();
+            if (vAny.clearCustomSecondaryColour) vAny.clearCustomSecondaryColour();
+            veh.setColours(modValue, modValue);
+            veh.setModColor1(7, modValue, pearlescentColor);
+            veh.setModColor2(7, modValue);
+            mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({
+                type: 'chameleon',
+                index: modValue,
+                pearlescent: pearlescentColor
+            }));
+            return;
+        }
+        if (modIndex === 'wheelType') {
+            const state = vehicleTuningStates.get(remoteId) || {};
+            state.wheelType = modValue;
+            vehicleTuningStates.set(remoteId, state);
+            veh.setModKit(0);
+            veh.setWheelType(modValue);
+            applyPhysicsMods(veh, state);
+            mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({
+                type: 'wheelType',
+                wheelType: modValue
+            }));
+            return;
+        }
+        if (modIndex === 'wheelColor') {
+            const { pearlescentColor } = veh.getExtraColours(0, 0);
+            veh.setExtraColours(pearlescentColor, modValue);
+            mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({
+                type: 'wheelColor',
+                value: modValue,
+                pearlescent: pearlescentColor
+            }));
+            return;
+        }
+        if (modIndex === 'pearlescentColor') {
+            const { wheelColor } = veh.getExtraColours(0, 0);
+            veh.setExtraColours(modValue, wheelColor);
+            const state = vehicleTuningStates.get(remoteId) || {};
+            if (!state.paint) state.paint = {};
+            state.paint.pearlescentColor = modValue;
+            vehicleTuningStates.set(remoteId, state);
+            mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({
+                type: 'pearlescentColor',
+                value: modValue
+            }));
+            return;
+        }
+        if (modIndex === 'headlightColor' || modIndex === 22) {
+            veh.toggleMod(22, true);
+            mp.game.invoke("0xE41033B25D003A07", veh.handle, modValue);
+            const state = vehicleTuningStates.get(remoteId) || {};
+            state.headlightColor = modValue;
+            vehicleTuningStates.set(remoteId, state);
+            mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({
+                type: 'headlightsColor',
+                color: modValue
+            }));
+            return;
+        }
+        if (typeof modIndex === 'number' && modIndex >= 0 && modIndex < 50) {
+            try {
+                if (modIndex === 23 || modIndex === 24) {
+                    const state = vehicleTuningStates.get(remoteId);
+                    if (state && state.wheelType !== undefined) veh.setWheelType(state.wheelType);
+                }
+                veh.setMod(modIndex, modValue);
+            } catch  {}
+            mp.events.callRemote('tuning:syncPart', remoteId, JSON.stringify({
+                type: 'mod',
+                modIndex,
+                modValue
+            }));
+        }
+    });
     mp.events.add('tuning:applyMod', async (modIndex, modValue)=>{
         const veh = mp.players.local.vehicle;
         if (!veh) return;
@@ -15869,6 +21394,9 @@ var ClientApp = (function (exports) {
             return;
         } else if (modIndex === 'wheelColor') {
             mp.events.call('tuning:changeWheelColor', modValue);
+            return;
+        } else if (modIndex === 'pearlescentColor') {
+            mp.events.call('tuning:changePearlescentColor', modValue);
             return;
         } else if (modIndex === 55) {
             mp.events.call('tuning:changeWindowTint', modValue); // Use local event to handle preview
@@ -16148,6 +21676,14 @@ var ClientApp = (function (exports) {
         delete state.paint.paintType;
         vehicleTuningStates.set(veh.remoteId, state);
         const { pearlescentColor } = veh.getExtraColours(0, 0);
+        // Apply instantly for local preview/click before purchase persistence.
+        veh.setModKit(0);
+        const vAny = veh;
+        if (vAny.clearCustomPrimaryColour) vAny.clearCustomPrimaryColour();
+        if (vAny.clearCustomSecondaryColour) vAny.clearCustomSecondaryColour();
+        veh.setColours(index, index);
+        veh.setModColor1(7, index, pearlescentColor);
+        veh.setModColor2(7, index);
         mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({
             type: 'chameleon',
             index,
@@ -16218,6 +21754,20 @@ var ClientApp = (function (exports) {
             pearlescent: pearlescentColor
         }));
     });
+    mp.events.add('tuning:changePearlescentColor', (color)=>{
+        const veh = mp.players.local.vehicle;
+        if (!veh) return;
+        const { wheelColor } = veh.getExtraColours(0, 0);
+        veh.setExtraColours(color, wheelColor);
+        const state = vehicleTuningStates.get(veh.remoteId) || {};
+        if (!state.paint) state.paint = {};
+        state.paint.pearlescentColor = color;
+        vehicleTuningStates.set(veh.remoteId, state);
+        mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({
+            type: 'pearlescentColor',
+            value: color
+        }));
+    });
     mp.events.add('tuning:changeWindowTint', (value)=>{
         const veh = mp.players.local.vehicle;
         if (!veh) return;
@@ -16265,7 +21815,7 @@ var ClientApp = (function (exports) {
         vehicleTuningStates.set(veh.remoteId, state);
         veh.setNeonLightEnabled(index, status);
         mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({
-            type: 'neon',
+            type: 'neonEnabled',
             index,
             status
         }));
@@ -16376,6 +21926,14 @@ var ClientApp = (function (exports) {
                 g: n.colorRgb[1],
                 b: n.colorRgb[2]
             }));
+        } else if (item.modId === 'pearlescentColor') {
+            const pearl = initialTuningState.paint?.pearlescentColor;
+            if (typeof pearl === 'number') {
+                mp.events.callRemote('tuning:syncPart', veh.remoteId, JSON.stringify({
+                    type: 'pearlescentColor',
+                    value: pearl
+                }));
+            }
         }
     });
     mp.events.add('tuning:purchase', async (cart, method, tickets, total)=>{
@@ -16391,7 +21949,8 @@ var ClientApp = (function (exports) {
                     initialTuningState = JSON.parse(JSON.stringify(result.tuning));
                 }
             } else {
-                Notifications.show('error', 'Tuning', 'Modificările nu au putut fi aplicate!', 5000);
+                const reason = result?.message || 'Modificările nu au putut fi aplicate!';
+                Notifications.show('error', 'Tuning', reason, 5000);
             }
         } catch (e) {
             Notifications.show('error', 'Tuning', 'Modificările nu au putut fi aplicate!', 5000);
@@ -16578,6 +22137,12 @@ var ClientApp = (function (exports) {
             tag: 'Ticket Chameleon',
             modIndex: 'chameleon',
             hasTicket: ticketCache['Ticket Chameleon'] || chameleonOwned
+        });
+        categories['Vopsea'].push({
+            name: 'Culoare Perlat',
+            mods: pearlescentColors,
+            modIndex: 'pearlescentColor',
+            hasTicket: true
         });
         categories['Vopsea'].push({
             name: 'Geamuri Fumurii',
@@ -16957,6 +22522,37 @@ var ClientApp = (function (exports) {
         return new Promise((resolve)=>setTimeout(resolve, ms));
     }
 
+    mp.events.add('render', ()=>{
+        const player = mp.players.local;
+        const vehicle = player.vehicle;
+        if (vehicle && vehicle.getPedInSeat(-1) === player.handle) {
+            const limit = vehicle.getVariable('speedLimit');
+            if (typeof limit === 'number' && limit > 0) {
+                const currentSpeedMs = vehicle.getSpeed();
+                const limitMs = limit / 3.6;
+                if (currentSpeedMs > limitMs + 0.1) {
+                    // If slightly over, just cap the speed native (works better for small adjustments)
+                    // If way over, force velocity reduction
+                    if (currentSpeedMs > limitMs + 2.0) {
+                        const velocity = vehicle.getVelocity();
+                        const ratio = limitMs / currentSpeedMs;
+                        vehicle.setVelocity(velocity.x * ratio, velocity.y * ratio, velocity.z);
+                    } else {
+                        // Smoothly bring it down if very close
+                        vehicle.setMaxSpeed(limitMs);
+                    }
+                }
+                // Constantly enforce max speed to prevent acceleration beyond limit
+                vehicle.setMaxSpeed(limitMs);
+                vehicle._isLimited = true;
+            } else if (vehicle._isLimited) {
+                // Reset to a very high value (standard for most cars is around 50-100 m/s)
+                vehicle.setMaxSpeed(1000.0);
+                vehicle._isLimited = false;
+            }
+        }
+    });
+
     // --- Keybind ---
     // --- Keybind ---
     // LSHIFT ENGINE TOGGLE - RE-ENABLED FOR KEYS/ADMIN
@@ -16965,6 +22561,11 @@ var ClientApp = (function (exports) {
         const vehicle = player.vehicle;
         if (!vehicle) return;
         if (vehicle.getPedInSeat(-1) !== player.handle) return;
+        const speedKmh = vehicle.getSpeed() * 3.6;
+        if (speedKmh > 10) {
+            // Notifications.show('error', 'Motor', 'Nu poti porni/opri motorul peste 10 km/h.', 2500);
+            return;
+        }
         const result = await mp.events.callRemoteProc('vehicle:toggleEngine');
         if (result) {
             result.message.includes('Pornit') || result.message.includes('ON') ? 'success' : 'info';
@@ -17800,13 +23401,13 @@ var ClientApp = (function (exports) {
     const colshapeStationMap = new Map();
     for(let i = 0; i < WASH_STATIONS.length; i++){
         const station = WASH_STATIONS[i];
-        mp.markers.new(27, station.marker, 0.7, {
+        mp.markers.new(2, new mp.Vector3(station.marker.x, station.marker.y, station.marker.z + 1), 0.7, {
             direction: new mp.Vector3(0, 0, 0),
             rotation: new mp.Vector3(0, 0, 0),
             color: [
-                102,
-                102,
                 255,
+                50,
+                81,
                 255
             ],
             visible: true,
@@ -18257,7 +23858,7 @@ var ClientApp = (function (exports) {
      * Render handler - moves vehicle and handles controls
      */ function onRender() {
         if (!isPushing || !pushVehicle) return;
-        if (!mp.vehicles.exists(pushVehicle) || !mp.keys.isDown(0x10)) {
+        if (!mp.vehicles.exists(pushVehicle) || !mp.keys.isDown(0x10) || !mp.keys.isDown(PUSH_KEY)) {
             stopPush();
             return;
         }
@@ -18326,19 +23927,31 @@ var ClientApp = (function (exports) {
             mp.game.entity.detach(player.handle, true, false);
         }
     }
-    /**
-     * Play animation on local player
-     */ async function playAnimation(dict, name, flag) {
+    async function playAnimationOnPlayer(target, dict, name, flag) {
         mp.game.streaming.requestAnimDict(dict);
         while(!mp.game.streaming.hasAnimDictLoaded(dict)){
             await mp.game.waitAsync(10);
         }
-        mp.players.local.taskPlayAnim(dict, name, 8.0, -8.0, -1, flag, 0, false, false, false);
+        target.taskPlayAnim(dict, name, 8.0, -8.0, -1, flag, 0, false, false, false);
     }
-    /**
-     * Stop animation on local player
-     */ function stopAnimation(dict, name) {
-        mp.players.local.stopAnimTask(dict, name, 1.0);
+    function stopAnimationOnPlayer(target, dict, name) {
+        target.stopAnimTask(dict, name, 1.0);
+    }
+    function onPlayAnimSelf(dict, name, flag) {
+        playAnimationOnPlayer(mp.players.local, dict, name, flag);
+    }
+    function onStopAnimSelf(dict, name) {
+        stopAnimationOnPlayer(mp.players.local, dict, name);
+    }
+    function onPlayAnimRemote(playerId, dict, name, flag) {
+        const target = mp.players.atRemoteId(playerId);
+        if (!target || !mp.players.exists(target)) return;
+        playAnimationOnPlayer(target, dict, name, flag);
+    }
+    function onStopAnimRemote(playerId, dict, name) {
+        const target = mp.players.atRemoteId(playerId);
+        if (!target || !mp.players.exists(target)) return;
+        stopAnimationOnPlayer(target, dict, name);
     }
     // Register event handlers
     mp.keys.bind(PUSH_KEY, true, onPushKey);
@@ -18347,9 +23960,332 @@ var ClientApp = (function (exports) {
     mp.events.add('entityStreamIn', onEntityStreamIn);
     mp.events.add('pushvehicle:remoteAttach', onRemoteAttach);
     mp.events.add('pushvehicle:remoteDetach', onRemoteDetach);
-    mp.events.add('client:playAnimation', playAnimation);
-    mp.events.add('client:stopAnimation', stopAnimation);
+    mp.events.add('pushvehicle:playAnimSelf', onPlayAnimSelf);
+    mp.events.add('pushvehicle:stopAnimSelf', onStopAnimSelf);
+    mp.events.add('pushvehicle:playAnimRemote', onPlayAnimRemote);
+    mp.events.add('pushvehicle:stopAnimRemote', onStopAnimRemote);
     console.log('[PUSH VEHICLE] Client system loaded');
+
+    const RADAR_SCAN_INTERVAL_MS = 100;
+    const RADAR_HEARTBEAT_MS = 400;
+    const RADAR_MAX_DISTANCE = 120;
+    const RADAR_MIN_DOT = 0.55;
+    const RADAR_MAX_LATERAL = 8;
+    const RADAR_TOGGLE_DEBOUNCE_MS = 400;
+    const POLICE_RADAR_MODEL_NAMES = [
+        "22m5salnon",
+        "wmfenyrcop",
+        "sef_pfinderi",
+        "rmodgt63police",
+        "policeinsurgent",
+        "policeb2",
+        "polbmwm3",
+        "lspdunm",
+        "jp",
+        "polsvr",
+        "polchiron",
+        "g63amg6x6cop"
+    ];
+    const ALLOWED_POLICE_RADAR_MODELS = new Set(POLICE_RADAR_MODEL_NAMES.map((name)=>mp.game.joaat(name)));
+    const EXCLUDED_RADAR_MODELS = new Set([
+        mp.game.joaat("polmav2i")
+    ]);
+    let radarEnabledByUser = false;
+    let radarVisible = false;
+    let lastScanAt = 0;
+    let lastHeartbeatAt = 0;
+    let lastToggleAt = 0;
+    let lastTargetPayload = "";
+    const normalizeFactionName$2 = (value)=>{
+        return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+    };
+    const hasLocalPoliceHint$2 = ()=>{
+        const factionCandidates = [
+            PlayerData?.factionName,
+            PlayerData?.faction,
+            PlayerData?.faction_name,
+            PlayerData?.job,
+            PlayerData?.jobName,
+            PlayerData?.department
+        ];
+        return factionCandidates.some((entry)=>normalizeFactionName$2(entry).includes("politia romana"));
+    };
+    let cachedPoliceStatus$2 = false;
+    let cachedPoliceStatusUntil$2 = 0;
+    const canUsePoliceRadar = async ()=>{
+        if (hasLocalPoliceHint$2()) {
+            cachedPoliceStatus$2 = true;
+            cachedPoliceStatusUntil$2 = Date.now() + 3000;
+            return true;
+        }
+        if (Date.now() < cachedPoliceStatusUntil$2) {
+            return cachedPoliceStatus$2;
+        }
+        try {
+            const raw = await mp.events.callRemoteProc("inventory:isPoliceOfficer");
+            const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+            cachedPoliceStatus$2 = Boolean(parsed?.isPolice);
+        } catch  {
+            cachedPoliceStatus$2 = false;
+        }
+        cachedPoliceStatusUntil$2 = Date.now() + 3000;
+        return cachedPoliceStatus$2;
+    };
+    function canUseRadarInCurrentVehicle() {
+        const player = mp.players.local;
+        const vehicle = player.vehicle;
+        if (!vehicle || !vehicle.handle) {
+            return null;
+        }
+        if (vehicle.getPedInSeat(-1) !== player.handle) {
+            return null;
+        }
+        const model = Number(vehicle.model);
+        if (EXCLUDED_RADAR_MODELS.has(model)) {
+            return null;
+        }
+        if (!ALLOWED_POLICE_RADAR_MODELS.has(model)) {
+            return null;
+        }
+        return vehicle;
+    }
+    function setRadarVisible(nextVisible) {
+        if (radarVisible === nextVisible) {
+            return;
+        }
+        radarVisible = nextVisible;
+        NUI.call("PoliceRadar:State", JSON.stringify({
+            enabled: radarEnabledByUser,
+            visible: radarVisible
+        }));
+        if (!radarVisible) {
+            NUI.call("PoliceRadar:Hide");
+        }
+    }
+    function clearRadarTarget() {
+        if (lastTargetPayload === "") {
+            return;
+        }
+        lastTargetPayload = "";
+        NUI.call("PoliceRadar:Update", JSON.stringify({
+            hasTarget: false,
+            hasFrontTarget: false,
+            hasRearTarget: false,
+            frontSpeedKmh: null,
+            rearSpeedKmh: null,
+            frontPlate: null,
+            rearPlate: null,
+            frontDistanceM: null,
+            rearDistanceM: null
+        }));
+    }
+    function updateRadarTarget(payload, force = false) {
+        const serialized = JSON.stringify(payload);
+        if (!force && serialized === lastTargetPayload) {
+            return;
+        }
+        lastTargetPayload = serialized;
+        NUI.call("PoliceRadar:Update", serialized);
+    }
+    function getVehicleInDirection(radarVehicle, direction) {
+        const sourcePosition = radarVehicle.position;
+        const sourceForward = radarVehicle.getForwardVector();
+        const directionMultiplier = direction === "front" ? 1 : -1;
+        const maxDistanceSq = RADAR_MAX_DISTANCE * RADAR_MAX_DISTANCE;
+        let bestVehicle = null;
+        let bestVehiclePosition = null;
+        let bestDistanceSq = Number.MAX_SAFE_INTEGER;
+        mp.vehicles.forEachInStreamRange((candidate)=>{
+            if (!candidate || !candidate.handle) {
+                return;
+            }
+            if (candidate.handle === radarVehicle.handle) {
+                return;
+            }
+            const candidatePosition = candidate.position;
+            const targetPosition = {
+                x: Number(candidatePosition?.x || 0),
+                y: Number(candidatePosition?.y || 0),
+                z: Number(candidatePosition?.z || 0)
+            };
+            const dx = targetPosition.x - sourcePosition.x;
+            const dy = targetPosition.y - sourcePosition.y;
+            const dz = targetPosition.z - sourcePosition.z;
+            const distanceSq = dx * dx + dy * dy + dz * dz;
+            if (distanceSq > maxDistanceSq || distanceSq < 4) {
+                return;
+            }
+            const distance = Math.sqrt(distanceSq);
+            const dot = (dx * sourceForward.x + dy * sourceForward.y + dz * sourceForward.z) * directionMultiplier / distance;
+            if (dot < RADAR_MIN_DOT) {
+                return;
+            }
+            const lateralSq = Math.max(0, distanceSq * (1 - dot * dot));
+            const lateralDistance = Math.sqrt(lateralSq);
+            if (lateralDistance > RADAR_MAX_LATERAL) {
+                return;
+            }
+            if (distanceSq >= bestDistanceSq) {
+                return;
+            }
+            bestDistanceSq = distanceSq;
+            bestVehicle = candidate;
+            bestVehiclePosition = targetPosition;
+        });
+        if (!bestVehicle || !bestVehiclePosition) {
+            return null;
+        }
+        const selectedVehicle = bestVehicle;
+        const selectedPosition = bestVehiclePosition;
+        const rayStart = direction === "front" ? radarVehicle.getOffsetFromInWorldCoords(0, 2.7, 0.6) : radarVehicle.getOffsetFromInWorldCoords(0, -2.7, 0.6);
+        const rayEnd = new mp.Vector3(selectedPosition.x, selectedPosition.y, selectedPosition.z + 0.6);
+        const rayResult = mp.raycasting.testPointToPoint(rayStart, rayEnd, [
+            radarVehicle.handle,
+            mp.players.local.handle
+        ], 17);
+        if (rayResult?.entity) {
+            const hitEntity = rayResult.entity;
+            const hitHandle = typeof hitEntity === "number" ? hitEntity : hitEntity?.handle;
+            if (hitHandle && hitHandle !== selectedVehicle.handle) {
+                return null;
+            }
+        }
+        return {
+            vehicle: selectedVehicle,
+            distanceM: Math.round(Math.sqrt(bestDistanceSq))
+        };
+    }
+    function scanRadarTarget(radarVehicle) {
+        const frontVehicle = getVehicleInDirection(radarVehicle, "front");
+        const rearVehicle = getVehicleInDirection(radarVehicle, "rear");
+        if (!frontVehicle && !rearVehicle) {
+            clearRadarTarget();
+            return;
+        }
+        const frontSpeedKmh = frontVehicle ? Math.max(0, Math.round(frontVehicle.vehicle.getSpeed() * 3.6)) : null;
+        const rearSpeedKmh = rearVehicle ? Math.max(0, Math.round(rearVehicle.vehicle.getSpeed() * 3.6)) : null;
+        const frontRawPlate = frontVehicle ? frontVehicle.vehicle.getNumberPlateText() : "";
+        const rearRawPlate = rearVehicle ? rearVehicle.vehicle.getNumberPlateText() : "";
+        const frontPlate = String(frontRawPlate || "").trim();
+        const rearPlate = String(rearRawPlate || "").trim();
+        updateRadarTarget({
+            hasTarget: true,
+            hasFrontTarget: Boolean(frontVehicle),
+            hasRearTarget: Boolean(rearVehicle),
+            frontSpeedKmh,
+            rearSpeedKmh,
+            frontPlate: frontVehicle ? frontPlate.length ? frontPlate : "N/A" : null,
+            rearPlate: rearVehicle ? rearPlate.length ? rearPlate : "N/A" : null,
+            frontDistanceM: frontVehicle ? frontVehicle.distanceM : null,
+            rearDistanceM: rearVehicle ? rearVehicle.distanceM : null
+        });
+    }
+    function toggleRadarFromCommand() {
+        const now = Date.now();
+        if (now - lastToggleAt < RADAR_TOGGLE_DEBOUNCE_MS) {
+            return;
+        }
+        lastToggleAt = now;
+        radarEnabledByUser = !radarEnabledByUser;
+        if (!radarEnabledByUser) {
+            setRadarVisible(false);
+            clearRadarTarget();
+            Chat.AddMessage("Radar oprit.", "info");
+            return;
+        }
+        Chat.AddMessage("Radar pornit.", "success");
+        const activeVehicle = canUseRadarInCurrentVehicle();
+        setRadarVisible(Boolean(activeVehicle));
+        if (!activeVehicle) {
+            clearRadarTarget();
+        }
+    }
+    Chat.RegisterCommand("radar", async ()=>{
+        const allowed = await canUsePoliceRadar();
+        if (!allowed) {
+            Chat.AddMessage("Comanda disponibila doar pentru Politia Romana.", "error");
+            return;
+        }
+        toggleRadarFromCommand();
+    }, 0);
+    mp.events.add("render", ()=>{
+        const now = Date.now();
+        if (now - lastScanAt < RADAR_SCAN_INTERVAL_MS) {
+            return;
+        }
+        lastScanAt = now;
+        if (!radarEnabledByUser) {
+            setRadarVisible(false);
+            clearRadarTarget();
+            return;
+        }
+        const activeVehicle = canUseRadarInCurrentVehicle();
+        if (!activeVehicle) {
+            setRadarVisible(false);
+            clearRadarTarget();
+            return;
+        }
+        setRadarVisible(true);
+        scanRadarTarget(activeVehicle);
+        if (now - lastHeartbeatAt >= RADAR_HEARTBEAT_MS) {
+            lastHeartbeatAt = now;
+            NUI.call("PoliceRadar:State", JSON.stringify({
+                enabled: radarEnabledByUser,
+                visible: radarVisible
+            }));
+        }
+    });
+    mp.events.add("playerLeaveVehicle", (_vehicle, seat)=>{
+        if (seat !== -1) {
+            return;
+        }
+        setRadarVisible(false);
+        clearRadarTarget();
+    });
+
+    const normalizeFactionName$1 = (value)=>{
+        return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+    };
+    const hasLocalPoliceHint$1 = ()=>{
+        const factionCandidates = [
+            PlayerData?.factionName,
+            PlayerData?.faction,
+            PlayerData?.faction_name,
+            PlayerData?.job,
+            PlayerData?.jobName,
+            PlayerData?.department
+        ];
+        return factionCandidates.some((entry)=>normalizeFactionName$1(entry).includes('politia romana'));
+    };
+    let cachedPoliceStatus$1 = false;
+    let cachedPoliceStatusUntil$1 = 0;
+    const canUsePoliceCodes = async ()=>{
+        if (hasLocalPoliceHint$1()) {
+            cachedPoliceStatus$1 = true;
+            cachedPoliceStatusUntil$1 = Date.now() + 3000;
+            return true;
+        }
+        if (Date.now() < cachedPoliceStatusUntil$1) {
+            return cachedPoliceStatus$1;
+        }
+        try {
+            const raw = await mp.events.callRemoteProc('inventory:isPoliceOfficer');
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            cachedPoliceStatus$1 = Boolean(parsed?.isPolice);
+        } catch  {
+            cachedPoliceStatus$1 = false;
+        }
+        cachedPoliceStatusUntil$1 = Date.now() + 3000;
+        return cachedPoliceStatus$1;
+    };
+    Chat.RegisterCommand('coduri', async ()=>{
+        const allowed = await canUsePoliceCodes();
+        if (!allowed) {
+            Chat.AddMessage('Comanda disponibila doar pentru Politia Romana.', 'error');
+            return;
+        }
+        NUI.call('PoliceCodes:Toggle');
+    }, 0);
 
     let attachementsData = {
         "generated_at": "2025-10-13T22:44:17.702Z",
@@ -23652,12 +29588,15 @@ var ClientApp = (function (exports) {
     });
     // client_packages/index.ts
     mp.events.add('Client:ForceRagdoll', (durationMs)=>{
-        // Make sure the player isn't in a vehicle before trying to ragdoll them
-        if (!mp.players.local.vehicle) {
-            // setToRagdoll(time1, time2, ragdollType, p3, p4, p5)
-            // ragdollType 0 is normal, 1 is stiff (like being tased)
-            mp.players.local.setToRagdoll(durationMs, durationMs, 0, false, false, false);
-        }
+        const local = mp.players.local;
+        if (!local || !local.handle) return;
+        // Use native checks as the authoritative source because `local.vehicle` can be stale for a tick.
+        const isInAnyVehicle = Boolean(mp.game.ped.isInAnyVehicle(local.handle, false));
+        const isEnteringVehicle = Boolean(mp.game.ped.isGettingIntoAVehicle(local.handle));
+        if (isInAnyVehicle || isEnteringVehicle || local.vehicle) return;
+        // setToRagdoll(time1, time2, ragdollType, p3, p4, p5)
+        // ragdollType 0 is normal, 1 is stiff (like being tased)
+        local.setToRagdoll(durationMs, durationMs, 0, false, false, false);
     });
 
     let armInjury = false;
@@ -23731,6 +29670,70 @@ var ClientApp = (function (exports) {
     });
 
     // --- Internal State ---
+    const parseVehicleWindowState = (value)=>{
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'number') return value !== 0;
+        if (typeof value === 'string') {
+            const normalized = value.trim().toLowerCase();
+            if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
+            if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === '') return false;
+        }
+        return Boolean(value);
+    };
+    const setVehicleWindowDownState = (vehicle, windowIndex, isDown)=>{
+        if (isDown) {
+            vehicle.rollDownWindow(windowIndex);
+        } else {
+            vehicle.rollUpWindow(windowIndex);
+        }
+        mp.events.callRemote('vehicle:setVariable', vehicle.remoteId, `window_${windowIndex}_down`, isDown);
+    };
+    const toggleVehicleWindow = (vehicle, windowIndex)=>{
+        const current = parseVehicleWindowState(vehicle.getVariable(`window_${windowIndex}_down`));
+        const next = !current;
+        setVehicleWindowDownState(vehicle, windowIndex, next);
+        return next;
+    };
+    const setAllVehicleWindows = (vehicle, isDown)=>{
+        for(let i = 0; i < 4; i++){
+            setVehicleWindowDownState(vehicle, i, isDown);
+        }
+    };
+    const normalizeFactionName = (value)=>{
+        return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+    };
+    const hasLocalPoliceHint = ()=>{
+        const factionCandidates = [
+            PlayerData?.factionName,
+            PlayerData?.faction,
+            PlayerData?.faction_name,
+            PlayerData?.job,
+            PlayerData?.jobName,
+            PlayerData?.department
+        ];
+        return factionCandidates.some((entry)=>normalizeFactionName(entry).includes('politia romana'));
+    };
+    let cachedPoliceStatus = false;
+    let cachedPoliceStatusUntil = 0;
+    const canUsePoliceRadialActions = async ()=>{
+        if (hasLocalPoliceHint()) {
+            cachedPoliceStatus = true;
+            cachedPoliceStatusUntil = Date.now() + 3000;
+            return true;
+        }
+        if (Date.now() < cachedPoliceStatusUntil) {
+            return cachedPoliceStatus;
+        }
+        try {
+            const raw = await mp.events.callRemoteProc('inventory:isPoliceOfficer');
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            cachedPoliceStatus = Boolean(parsed?.isPolice);
+        } catch  {
+            cachedPoliceStatus = false;
+        }
+        cachedPoliceStatusUntil = Date.now() + 3000;
+        return cachedPoliceStatus;
+    };
     let RadialMenuController = class RadialMenuController {
         get ActiveMenuId() {
             return this.currentMenuId;
@@ -24096,16 +30099,8 @@ var ClientApp = (function (exports) {
                             action: ()=>{
                                 const v = mp.players.local.vehicle;
                                 if (v) {
-                                    const isDown = v.getVariable('window_0_down') || false;
-                                    if (isDown) {
-                                        v.rollUpWindow(0);
-                                        mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_0_down', false);
-                                        Notifications.show('success', 'Geam', 'Geam Față Stânga Ridicat');
-                                    } else {
-                                        v.rollDownWindow(0);
-                                        mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_0_down', true);
-                                        Notifications.show('success', 'Geam', 'Geam Față Stânga Coborât');
-                                    }
+                                    const isDown = toggleVehicleWindow(v, 0);
+                                    Notifications.show('success', 'Geam', isDown ? 'Geam Față Stânga Coborât' : 'Geam Față Stânga Ridicat');
                                 }
                             },
                             keepOpen: true
@@ -24117,16 +30112,8 @@ var ClientApp = (function (exports) {
                             action: ()=>{
                                 const v = mp.players.local.vehicle;
                                 if (v) {
-                                    const isDown = v.getVariable('window_1_down') || false;
-                                    if (isDown) {
-                                        v.rollUpWindow(1);
-                                        mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_1_down', false);
-                                        Notifications.show('success', 'Geam', 'Geam Față Dreapta Ridicat');
-                                    } else {
-                                        v.rollDownWindow(1);
-                                        mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_1_down', true);
-                                        Notifications.show('success', 'Geam', 'Geam Față Dreapta Coborât');
-                                    }
+                                    const isDown = toggleVehicleWindow(v, 1);
+                                    Notifications.show('success', 'Geam', isDown ? 'Geam Față Dreapta Coborât' : 'Geam Față Dreapta Ridicat');
                                 }
                             },
                             keepOpen: true
@@ -24138,16 +30125,8 @@ var ClientApp = (function (exports) {
                             action: ()=>{
                                 const v = mp.players.local.vehicle;
                                 if (v) {
-                                    const isDown = v.getVariable('window_2_down') || false;
-                                    if (isDown) {
-                                        v.rollUpWindow(2);
-                                        mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_2_down', false);
-                                        Notifications.show('success', 'Geam', 'Geam Spate Stânga Ridicat');
-                                    } else {
-                                        v.rollDownWindow(2);
-                                        mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_2_down', true);
-                                        Notifications.show('success', 'Geam', 'Geam Spate Stânga Coborât');
-                                    }
+                                    const isDown = toggleVehicleWindow(v, 2);
+                                    Notifications.show('success', 'Geam', isDown ? 'Geam Spate Stânga Coborât' : 'Geam Spate Stânga Ridicat');
                                 }
                             },
                             keepOpen: true
@@ -24159,16 +30138,8 @@ var ClientApp = (function (exports) {
                             action: ()=>{
                                 const v = mp.players.local.vehicle;
                                 if (v) {
-                                    const isDown = v.getVariable('window_3_down') || false;
-                                    if (isDown) {
-                                        v.rollUpWindow(3);
-                                        mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_3_down', false);
-                                        Notifications.show('success', 'Geam', 'Geam Spate Dreapta Ridicat');
-                                    } else {
-                                        v.rollDownWindow(3);
-                                        mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_3_down', true);
-                                        Notifications.show('success', 'Geam', 'Geam Spate Dreapta Coborât');
-                                    }
+                                    const isDown = toggleVehicleWindow(v, 3);
+                                    Notifications.show('success', 'Geam', isDown ? 'Geam Spate Dreapta Coborât' : 'Geam Spate Dreapta Ridicat');
                                 }
                             },
                             keepOpen: true
@@ -24180,7 +30151,7 @@ var ClientApp = (function (exports) {
                             action: ()=>{
                                 const v = mp.players.local.vehicle;
                                 if (v) {
-                                    for(let i = 0; i < 4; i++)v.rollDownWindow(i);
+                                    setAllVehicleWindows(v, true);
                                     Notifications.show('success', 'Geam', 'Toate Geamurile Coborâte');
                                 }
                             },
@@ -24193,7 +30164,7 @@ var ClientApp = (function (exports) {
                             action: ()=>{
                                 const v = mp.players.local.vehicle;
                                 if (v) {
-                                    for(let i = 0; i < 4; i++)v.rollUpWindow(i);
+                                    setAllVehicleWindows(v, false);
                                     Notifications.show('success', 'Geam', 'Toate Geamurile Ridicate');
                                 }
                             },
@@ -24393,7 +30364,7 @@ var ClientApp = (function (exports) {
         }
     });
     // Bind Key to Open (G = 0x47)
-    Keybinds.register('Open Radial Menu', true, ()=>{
+    Keybinds.register('Open Radial Menu', true, async ()=>{
         // Prevent if cuffed
         if (mp.players.local.getVariable('cuffed') || mp.players.local.getVariable('handcuffed')) {
             return Notifications.show('error', 'Acțiune', "Nu poți face asta în timp ce ești încătușat.");
@@ -24555,6 +30526,7 @@ var ClientApp = (function (exports) {
             if (targetPlayer || isCarrying || isLifting) {
                 const menuId = 'player_interaction';
                 const items = [];
+                const canUsePoliceActions = await canUsePoliceRadialActions();
                 // 1. Lift Action (Ia pe sus)
                 if (isLifting) {
                     items.push({
@@ -24621,7 +30593,81 @@ var ClientApp = (function (exports) {
                             },
                             keepOpen: false
                         });
+                        if (canUsePoliceActions) {
+                            items.push({
+                                id: 'police_arrest',
+                                title: 'Arestează',
+                                icon: 'fa-gavel',
+                                action: ()=>{
+                                    if (tPlayer) {
+                                        // Open after radial closes so focus is not immediately reset by menu close.
+                                        setTimeout(()=>{
+                                            NUI.call('jailClipboard:toggle', true, JSON.stringify({
+                                                targetId: tPlayer.remoteId,
+                                                targetName: tPlayer.name || `ID: ${tPlayer.remoteId}`
+                                            }));
+                                            NUI.SetFocus(true, true);
+                                        }, 0);
+                                    }
+                                },
+                                keepOpen: false
+                            });
+                        }
                     }
+                    if (canUsePoliceActions) {
+                        items.push({
+                            id: 'police_fine',
+                            title: 'Amendează',
+                            icon: 'fa-file-invoice-dollar',
+                            action: ()=>{
+                                if (tPlayer) {
+                                    // Open after radial closes so focus is not immediately reset by menu close.
+                                    setTimeout(()=>{
+                                        NUI.call('fine:openForm', tPlayer.remoteId);
+                                        NUI.SetFocus(true, true);
+                                    }, 0);
+                                }
+                            },
+                            keepOpen: false
+                        });
+                    }
+                    // 4. Barbut Invite
+                    items.push({
+                        id: 'invite_dice',
+                        title: 'Invită la Barbut',
+                        icon: 'fa-dice',
+                        action: ()=>{
+                            if (tPlayer) {
+                                mp.events.call('diceGame:showInviteCreator', JSON.stringify({
+                                    targetId: tPlayer.remoteId,
+                                    targetName: tPlayer.name
+                                }));
+                            }
+                        },
+                        keepOpen: false
+                    });
+                    items.push({
+                        id: 'offer_cash',
+                        title: 'Ofera bani',
+                        icon: 'fa-money-bill-wave',
+                        action: ()=>{
+                            if (!tPlayer || !mp.players.exists(tPlayer)) {
+                                Notifications.show('warning', 'Meniu Radial', 'Jucatorul nu mai este in apropiere.');
+                                return;
+                            }
+                            setTimeout(()=>{
+                                const currentCash = Number(PlayerData?.money?.cash || 0);
+                                NUI.call('radial:message', {
+                                    type: 'openOfferCashPrompt',
+                                    targetId: tPlayer.remoteId,
+                                    targetName: tPlayer.name || `ID: ${tPlayer.remoteId}`,
+                                    currentCash
+                                });
+                                NUI.SetFocus(true, true);
+                            }, 0);
+                        },
+                        keepOpen: false
+                    });
                 }
                 RadialMenu.registerMenu({
                     id: menuId,
@@ -24636,6 +30682,33 @@ var ClientApp = (function (exports) {
     }, 0x47, true); // G Key
     mp.events.add('radial:closeMenu', ()=>{
         RadialMenu.close();
+    });
+    mp.events.add('radial:offerCashSubmit', (targetRemoteIdRaw, amountRaw)=>{
+        const targetRemoteId = Number(targetRemoteIdRaw);
+        const amount = Number(amountRaw);
+        if (!Number.isInteger(targetRemoteId) || targetRemoteId < 0) {
+            Notifications.show('error', 'Ofera bani', 'Tinta invalida.');
+            NUI.call('radial:message', {
+                type: 'closeOfferCashPrompt'
+            });
+            NUI.SetFocus(false, false);
+            return;
+        }
+        if (!Number.isFinite(amount) || amount <= 0) {
+            Notifications.show('error', 'Ofera bani', 'Suma invalida.');
+            return;
+        }
+        mp.events.callRemote('player:giveCash', targetRemoteId, Math.floor(amount));
+        NUI.call('radial:message', {
+            type: 'closeOfferCashPrompt'
+        });
+        NUI.SetFocus(false, false);
+    });
+    mp.events.add('radial:offerCashCancel', ()=>{
+        NUI.call('radial:message', {
+            type: 'closeOfferCashPrompt'
+        });
+        NUI.SetFocus(false, false);
     });
 
     const DeathConfig = {
@@ -24657,11 +30730,6 @@ var ClientApp = (function (exports) {
         deathTimeRemaining = time;
         // Start Screen Effect
         mp.game.graphics.startScreenEffect(DEATH_SCREEN_EFFECT, 0, true);
-        // Hide Game & Custom HUD
-        mp.game.ui.displayHud(false);
-        mp.game.ui.displayRadar(false);
-        NUI.call("ToggleHud", false);
-        NUI.call("Chat:Toggle", false);
         // Show UI
         NUI.call("death:show", {
             duration: DeathConfig.DefaultDeathTime,
@@ -24680,11 +30748,6 @@ var ClientApp = (function (exports) {
         deathTimeRemaining = 0;
         // Stop Screen Effect
         mp.game.graphics.stopScreenEffect(DEATH_SCREEN_EFFECT);
-        // Restore HUD
-        mp.game.ui.displayHud(true);
-        mp.game.ui.displayRadar(true);
-        NUI.call("ToggleHud", true);
-        NUI.call("Chat:Toggle", true);
         // Stop Ragdoll & Animation
         const player = mp.players.local;
         player.clearTasksImmediately();
@@ -24695,11 +30758,34 @@ var ClientApp = (function (exports) {
     // NUI Events
     mp.events.add("death:respawn", ()=>{
         if (!isDead || deathTimeRemaining > 0) return;
-        mp.events.callRemote("server:death:respawn");
+        // Fade out
+        mp.game.cam.doScreenFadeOut(500);
+        setTimeout(()=>{
+            // Teleport to default spawn
+            //{x: 307.31982421875, y: -587.9569091796875, z: 43.2840461730957, h: 49.01122283935547}
+            const spawn = {
+                x: 307.31982421875,
+                y: -587.9569091796875,
+                z: 43.2840461730957,
+                h: 49.01122283935547
+            };
+            mp.players.local.position = new mp.Vector3(spawn.x, spawn.y, spawn.z);
+            mp.players.local.setHeading(spawn.h);
+            // Tell server to revive
+            mp.events.callRemote("server:death:respawn");
+            // Wait 1000ms then fade in
+            setTimeout(()=>{
+                mp.game.cam.doScreenFadeIn(500);
+            }, 1000);
+        }, 500);
     });
     mp.events.add("death:callSmurd", ()=>{
         // Basic debounce or check could go here
         mp.events.callRemote("server:death:callSmurd");
+    });
+    // Set waypoint when server notifies Smurd members
+    mp.events.add("death:smurd:setWaypoint", (x, y)=>{
+        mp.game.ui.setNewWaypoint(x, y);
     });
     mp.events.add("render", ()=>{
         if (isDead) {
@@ -24969,7 +31055,8 @@ var ClientApp = (function (exports) {
         const model = player.model;
         const isMale = model === mp.game.joaat("mp_m_freemode_01");
         const gender = isMale ? "male" : "female";
-        NUI.call('showClothing', shouldCostMoney, JSON.stringify(clothingData), gender);
+        const currentCash = PlayerData?.money?.cash ?? 0;
+        NUI.call('showClothing', shouldCostMoney, JSON.stringify(clothingData), gender, "[]", currentCash);
         NUI.SetFocus(true, true);
         NUI.ToggleHud(false);
     }
@@ -25020,27 +31107,48 @@ var ClientApp = (function (exports) {
         component: new Map(),
         prop: new Map()
     };
+    const refreshComponentTextureCount = (componentId, drawable)=>{
+        const player = mp.players.local;
+        const maxTexture = mp.game.ped.getNumberOfTextureVariations(player.handle, componentId, drawable) - 1;
+        NUI.call('updateMaxTexture', componentId, false, Math.max(0, maxTexture), drawable);
+    };
+    const refreshPropTextureCount = (propId, drawable)=>{
+        const player = mp.players.local;
+        const maxTexture = mp.game.ped.getNumberOfPropTextureVariations(player.handle, propId, drawable) - 1;
+        NUI.call('updateMaxTexture', propId, true, Math.max(0, maxTexture), drawable);
+    };
+    mp.events.add('shop:refreshTextureCount', (itemId, isProp, drawable)=>{
+        if (isProp) {
+            if (drawable === -1) {
+                lastDrawable.prop.set(itemId, -1);
+                NUI.call('updateMaxTexture', itemId, true, 0, -1);
+                return;
+            }
+            lastDrawable.prop.set(itemId, drawable);
+            refreshPropTextureCount(itemId, drawable);
+            return;
+        }
+        lastDrawable.component.set(itemId, drawable);
+        refreshComponentTextureCount(itemId, drawable);
+    });
     // Local Preview Handlers
-    mp.events.add('cl:updateComponent', (componentId, drawable, texture, palette = 0)=>{
+    mp.events.add('shop:updateComponent', (componentId, drawable, texture, palette = 0)=>{
         const player = mp.players.local;
         player.setComponentVariation(componentId, drawable, texture, palette);
         mp.events.callRemote('sv:updateComponent', componentId, drawable, texture, palette);
-        // Only update max texture if drawable changed
+        // Keep texture sliders synced in real-time for each drawable change.
         if (lastDrawable.component.get(componentId) !== drawable) {
             lastDrawable.component.set(componentId, drawable);
-            setTimeout(()=>{
-                const maxTexture = player.getNumberOfTextureVariations(componentId, drawable) - 1;
-                NUI.call('updateMaxTexture', componentId, false, Math.max(0, maxTexture));
-            }, 100);
+            refreshComponentTextureCount(componentId, drawable);
         }
     });
-    mp.events.add('cl:updateProp', (propId, drawable, texture)=>{
+    mp.events.add('shop:updateProp', (propId, drawable, texture)=>{
         const player = mp.players.local;
         if (drawable === -1) {
             player.clearProp(propId);
             mp.events.callRemote('sv:updateProp', propId, -1, 0);
             lastDrawable.prop.set(propId, -1);
-            NUI.call('updateMaxTexture', propId, true, 0);
+            NUI.call('updateMaxTexture', propId, true, 0, -1);
             return;
         }
         player.setPropIndex(propId, drawable, texture, true);
@@ -25048,10 +31156,7 @@ var ClientApp = (function (exports) {
         // Only update max texture if drawable changed
         if (lastDrawable.prop.get(propId) !== drawable) {
             lastDrawable.prop.set(propId, drawable);
-            setTimeout(()=>{
-                const maxTexture = player.getNumberOfPropTextureVariations(propId, drawable) - 1;
-                NUI.call('updateMaxTexture', propId, true, Math.max(0, maxTexture));
-            }, 100);
+            refreshPropTextureCount(propId, drawable);
         }
     });
     // Event from NUI when valid cancel
@@ -25217,8 +31322,10 @@ var ClientApp = (function (exports) {
         }
     });
     // Main Function to Open Shop
-    function OpenMasks(shouldCostMoney) {
+    async function OpenMasks(shouldCostMoney) {
         costsMoney = shouldCostMoney;
+        lastDrawable.component.clear();
+        lastDrawable.prop.clear();
         createCamera(4); // View Face/Head
         // Camera has 84deg offset, so we rotate player to face it initially
         const h = mp.players.local.getHeading();
@@ -25245,7 +31352,18 @@ var ClientApp = (function (exports) {
         const model = player.model;
         const isMale = model === mp.game.joaat("mp_m_freemode_01");
         const gender = isMale ? "male" : "female";
-        NUI.call('showMasks', shouldCostMoney, JSON.stringify(clothingData), gender);
+        // Extract current face features from server database natively
+        let currentFeatures = Array(20).fill(25);
+        try {
+            const floatFeatures = await mp.events.callRemoteProc('sv:getFaceFeatures');
+            if (floatFeatures && Array.isArray(floatFeatures)) {
+                currentFeatures = floatFeatures.map((val)=>Math.round(val * 25 + 25));
+            }
+        } catch (e) {
+            console.error("Failed to fetch initial face features: ", e);
+        }
+        const currentCash = PlayerData?.money?.cash ?? 0;
+        NUI.call('showMasks', shouldCostMoney, JSON.stringify(clothingData), gender, JSON.stringify(currentFeatures), currentCash);
         NUI.SetFocus(true, true);
         NUI.ToggleHud(false);
     }
@@ -25258,11 +31376,14 @@ var ClientApp = (function (exports) {
         });
     });
     // Event from NUI when buying masks (we reuse shop:purchaseClothing on server-side)
-    mp.events.add('shop:buyMasks', async (cost, purchaseDataString)=>{
+    mp.events.add('shop:buyMasks', async (cost, purchaseDataString, newFeaturesJson)=>{
         if (costsMoney && cost > 0) {
             try {
                 const success = await mp.events.callRemoteProc('shop:purchaseClothing', cost, purchaseDataString);
                 if (success) {
+                    if (newFeaturesJson && newFeaturesJson !== 'null') {
+                        mp.events.callRemote('sv:saveMaskFeatures', newFeaturesJson);
+                    }
                     Chat.AddMessage(`Ai cumparat masti in valoare de $${cost}.`, 'success');
                     CloseMasks();
                 } else {
@@ -25279,9 +31400,15 @@ var ClientApp = (function (exports) {
         } else {
             // Free or 0 cost
             await mp.events.callRemoteProc('shop:purchaseClothing', 0, purchaseDataString);
-            Chat.AddMessage('Masti actualizate!', 'success');
+            if (newFeaturesJson && newFeaturesJson !== 'null') {
+                mp.events.callRemote('sv:saveMaskFeatures', newFeaturesJson);
+            }
+            Chat.AddMessage('Masti/Trasaturi actualizate!', 'success');
             CloseMasks();
         }
+    });
+    mp.events.add('shop:updateFeature', (featureId, value)=>{
+        mp.events.callRemote('sv:updateFeature', featureId, value);
     });
     // Event from NUI when valid cancel
     mp.events.add('maskShop:close', ()=>{
@@ -25492,7 +31619,8 @@ var ClientApp = (function (exports) {
             maxBeard,
             maxEyebrows
         };
-        NUI.call('showHairstyleShop', gender, snapshotStr, JSON.stringify(limits));
+        const currentCash = PlayerData?.money?.cash ?? 0;
+        NUI.call('showHairstyleShop', gender, snapshotStr, JSON.stringify(limits), currentCash);
         NUI.SetFocus(true, true);
         NUI.ToggleHud(false);
     }
@@ -27623,7 +33751,7 @@ var ClientApp = (function (exports) {
     let closestDoor = null;
     let allDbDoors = [];
     let createDoorPromise = null;
-    function getDistance3D(pos1, pos2) {
+    function getDistance3D$1(pos1, pos2) {
         return Math.sqrt((pos1.x - pos2.x) ** 2 + (pos1.y - pos2.y) ** 2 + (pos1.z - pos2.z) ** 2);
     }
     function isDoorCreated(door) {
@@ -27702,7 +33830,7 @@ var ClientApp = (function (exports) {
         });
         // Handle freezing for all doors in range
         allDbDoors.forEach((dbDoor)=>{
-            const dist = getDistance3D(playerPos, dbDoor.position);
+            const dist = getDistance3D$1(playerPos, dbDoor.position);
             if (dist < 50) {
                 const object = mp.game.object.getClosestObjectOfType(dbDoor.position.x, dbDoor.position.y, dbDoor.position.z, 1.0, mp.game.joaat(dbDoor.model), false, false, false);
                 if (object) {
@@ -27806,6 +33934,11 @@ var ClientApp = (function (exports) {
         syncBlips: (factions)=>{
             blipManager$3.clearBlips();
             factions.forEach((faction)=>{
+                const factionName = String(faction?.name || '').toLowerCase();
+                const isMafiaFaction = factionName === 'mafia' || factionName.includes('mafia');
+                if (isMafiaFaction) {
+                    return;
+                }
                 if (faction.hq_pos && faction.blip) {
                     blipManager$3.createBlip(faction.name, new mp.Vector3(faction.hq_pos.x, faction.hq_pos.y, faction.hq_pos.z), faction.blip, faction.blipColor || 1, faction.blipScale || 1.0, true);
                 }
@@ -28042,19 +34175,7 @@ var ClientApp = (function (exports) {
         NUI.SetFocus(false, false);
     });
     mp.events.add('faction:ui_deposit', async (factionId, amount)=>{
-        const success = await mp.events.callRemoteProc('Faction:DepositMoney', factionId, amount);
-        if (success) {
-            // Optional: Refresh menu data?
-            // Or assume server pushes update? 
-            // With current server logic, it doesn't push update.
-            // We should request refresh or close.
-            // Let's request refresh.
-            // But how to refresh? 'fmenu' command logic fetches fresh data.
-            // Maybe we just close and reopen or update local UI state if server returns success?
-            // Ideally server should broadcast 'Faction:UpdateMoney'.
-            // For now, let's just log.
-            mp.events.callRemote('Faction:RequestRefresh', factionId); // Optional
-        }
+        await mp.events.callRemoteProc('Faction:DepositMoney', factionId, amount);
     });
     mp.events.add('faction:ui_withdraw', async (factionId, amount)=>{
         await mp.events.callRemoteProc('Faction:WithdrawMoney', factionId, amount);
@@ -28065,11 +34186,13 @@ var ClientApp = (function (exports) {
         mp.console.logInfo(`[FactionClient] Kick result: ${result}`);
     });
     mp.events.add('faction:ui_invite', async (factionId, targetId)=>{
-        await mp.events.callRemoteProc('Faction:Leader:Invite', factionId, targetId); // Note: server uses targetSource currently, but targetId (db id) might be needed.
-    // Server logic check: 'targetSource' implies Player ID (game handle) or DB ID?
-    // "targetPlayer = mp.players.at(targetSource)" -> Game Handle (ID).
-    // UI "Invite Employee" input usually takes Server ID (Game ID).
-    // So targetId passed here is likely Game ID.
+        const result = await mp.events.callRemoteProc('Faction:Leader:Invite', factionId, targetId);
+        if (result === true) {
+            Notifications.show('success', 'Faction', 'Invitatia a fost trimisa cu succes.', 3500);
+            return;
+        }
+        const message = typeof result === 'string' && result.length > 0 ? result : 'Invitatia a esuat.';
+        Notifications.show('error', 'Faction', message, 4500);
     });
     mp.events.add('faction:ui_setRank', async (factionId, targetId, rankId)=>{
         mp.console.logInfo(`[FactionClient] UI requested SetRank: Faction=${factionId}, Target=${targetId}, Rank=${rankId}`);
@@ -28098,6 +34221,18 @@ var ClientApp = (function (exports) {
         h: -33.775447845458984
     };
     const ELEVATOR_TRIGGER_DIST = 2.0;
+    const POL_ELEVATOR_BOTTOM = {
+        x: -1069.77587890625,
+        y: -833.6510620117188,
+        z: 19.290630340576172,
+        h: -40.19257354736328
+    };
+    const POL_ELEVATOR_TOP = {
+        x: -1077.9117431640625,
+        y: -828.7618408203125,
+        z: 31.256288528442383,
+        h: 130.01025390625
+    };
     // State
     let instructionalScaleform = mp.game.graphics.requestScaleformMovie("instructional_buttons");
     let activeButtonsJSON = "";
@@ -28216,6 +34351,29 @@ var ClientApp = (function (exports) {
                 performElevatorTeleport(MED_ELEVATOR_TOP);
             }
         }
+        let distToPolTop = Math.sqrt(Math.pow(playerPos.x - POL_ELEVATOR_TOP.x, 2) + Math.pow(playerPos.y - POL_ELEVATOR_TOP.y, 2) + Math.pow(playerPos.z - POL_ELEVATOR_TOP.z, 2));
+        let distToPolBottom = Math.sqrt(Math.pow(playerPos.x - POL_ELEVATOR_BOTTOM.x, 2) + Math.pow(playerPos.y - POL_ELEVATOR_BOTTOM.y, 2) + Math.pow(playerPos.z - POL_ELEVATOR_BOTTOM.z, 2));
+        if (distToPolTop < ELEVATOR_TRIGGER_DIST) {
+            buttonsToDraw = [
+                {
+                    control: 51,
+                    label: "Coboara cu liftul"
+                }
+            ];
+            if (mp.game.controls.isControlJustPressed(0, 51)) {
+                performElevatorTeleport(POL_ELEVATOR_BOTTOM);
+            }
+        } else if (distToPolBottom < ELEVATOR_TRIGGER_DIST) {
+            buttonsToDraw = [
+                {
+                    control: 51,
+                    label: "Urca cu liftul"
+                }
+            ];
+            if (mp.game.controls.isControlJustPressed(0, 51)) {
+                performElevatorTeleport(POL_ELEVATOR_TOP);
+            }
+        }
         // Draw buttons if nearby (or clear them if not)
         drawInstructionalButtons(buttonsToDraw);
     });
@@ -28290,9 +34448,9 @@ var ClientApp = (function (exports) {
             };
             // Send to server
             mp.events.callRemote('mdt:backup:request', JSON.stringify(backupData));
-            mp.console.logInfo('[BACKUP] Sent backup request:', data.code);
+            mp.console.logInfo(`[BACKUP] Sent backup request: ${data.code}`);
         } catch (e) {
-            mp.console.logInfo('[BACKUP] Error sending backup:', e);
+            mp.console.logInfo(`[BACKUP] Error sending backup: ${e}`);
         }
     });
     // Receive backup notification from server
@@ -28300,7 +34458,7 @@ var ClientApp = (function (exports) {
         try {
             const data = JSON.parse(dataJson);
             mp.console.logInfo('[BACKUP CLIENT] ===== RECEIVED BACKUP =====');
-            mp.console.logInfo('[BACKUP CLIENT] Data:', JSON.stringify(data));
+            mp.console.logInfo(`[BACKUP CLIENT] Data: ${JSON.stringify(data)}`);
             // Show notification in CEF (always visible)
             mp.console.logInfo('[BACKUP CLIENT] Sending notification to CEF...');
             NUI.call('mdt:notification:add', dataJson);
@@ -28315,13 +34473,18 @@ var ClientApp = (function (exports) {
                 priority: data.priority,
                 time: data.time
             };
-            mp.console.logInfo('[BACKUP CLIENT] Sending map marker to CEF:', JSON.stringify(mapData));
+            mp.console.logInfo(`[BACKUP CLIENT] Sending map marker to CEF: ${JSON.stringify(mapData)}`);
             NUI.call('mdt:map:addBackup', JSON.stringify(mapData));
             mp.console.logInfo('[BACKUP CLIENT] Map marker sent!');
+            // Auto-set waypoint for any received backup code (no manual click required).
+            if (data?.location && typeof data.location.x === 'number' && typeof data.location.y === 'number') {
+                mp.game.ui.setNewWaypoint(data.location.x, data.location.y);
+                mp.console.logInfo(`[BACKUP CLIENT] Auto-waypoint set for ${data.title}`);
+            }
             // Play sound
             mp.game.audio.playSoundFrontend(-1, 'CONFIRM_BEEP', 'HUD_MINI_GAME_SOUNDSET', true);
         } catch (e) {
-            mp.console.logInfo('[BACKUP CLIENT] Error receiving backup:', e);
+            mp.console.logInfo(`[BACKUP CLIENT] Error receiving backup: ${e}`);
         }
     });
     // Handle opening location from notification
@@ -28332,13 +34495,9 @@ var ClientApp = (function (exports) {
             mp.game.ui.setNewWaypoint(data.x, data.y);
             mp.console.logInfo('[BACKUP] GPS set to backup location');
             // Show notification
-            mp.events.call('client:notification', [
-                'GPS Setat',
-                `Waypoint setat către locația lui ${data.officer}`,
-                'info'
-            ]);
+            mp.events.call('Notifications:Show', 'info', 'GPS Setat', `Waypoint setat către locația lui ${data.officer}`);
         } catch (e) {
-            mp.console.logInfo('[BACKUP] Error opening location:', e);
+            mp.console.logInfo(`[BACKUP] Error opening location: ${e}`);
         }
     });
     mp.console.logInfo('✅ MDT Backup client loaded');
@@ -29284,13 +35443,14 @@ var ClientApp = (function (exports) {
             }
         },
         // Update settings on server
-        updateSettings: async (brightness, volume, isSilent, background)=>{
+        updateSettings: async (brightness, volume, isSilent, background, scale)=>{
             try {
                 const dataJson = JSON.stringify({
                     brightness,
                     volume,
                     isSilent,
-                    background
+                    background,
+                    scale
                 });
                 const resultJson = await mp.events.callRemoteProc('phone:settings:update', dataJson);
                 const result = JSON.parse(resultJson);
@@ -29309,8 +35469,8 @@ var ClientApp = (function (exports) {
     mp.events.add('phone:settings:load', ()=>{
         PhoneSettingsClient.loadSettings();
     });
-    mp.events.add('phone:settings:update', (brightness, volume, isSilent, background)=>{
-        PhoneSettingsClient.updateSettings(brightness, volume, isSilent, background);
+    mp.events.add('phone:settings:update', (brightness, volume, isSilent, background, scale)=>{
+        PhoneSettingsClient.updateSettings(brightness, volume, isSilent, background, scale);
     });
 
     let PhoneCallsClient = class PhoneCallsClient {
@@ -29772,13 +35932,15 @@ var ClientApp = (function (exports) {
             // Get player identifier for folder organization
             const playerData = mp.players.local.getVariable('characterData');
             const playerIdentifier = playerData ? playerData.id : 'unknown';
-            console.log('[CAMERA CLIENT] Taking screenshot:', photoId);
+            const fileName = `${photoId}.jpg`;
+            console.log('[CAMERA CLIENT] Taking screenshot:', fileName);
             // Take screenshot (type 0 = JPG)
-            mp.gui.takeScreenshot(photoId, 0, 100, 0);
+            mp.gui.takeScreenshot(fileName, 0, 100, 0);
             // Wait briefly for screenshot to be available via screenshots://
             setTimeout(()=>{
                 NUI.call('phone:camera:screenshotReady', JSON.stringify({
-                    photoId,
+                    photoId: photoId,
+                    fileName: fileName,
                     playerIdentifier,
                     isSelfie: cameraData.selfiemode
                 }));
@@ -30381,6 +36543,26 @@ var ClientApp = (function (exports) {
             }
             let attempts = 0;
             const maxAttempts = 20;
+            let cleanedUp = false;
+            let driveCheckInterval = null;
+            let forceCleanupTimeout = null;
+            const finalizeValet = ()=>{
+                if (cleanedUp) return;
+                cleanedUp = true;
+                if (driveCheckInterval) {
+                    clearInterval(driveCheckInterval);
+                    driveCheckInterval = null;
+                }
+                if (forceCleanupTimeout) {
+                    clearTimeout(forceCleanupTimeout);
+                    forceCleanupTimeout = null;
+                }
+                try {
+                    if (typeof mp !== 'undefined') mp.events.callRemote('phone:valet:cleanup', pedId);
+                } catch (e) {
+                // ignore
+                }
+            };
             const attemptSpawn = ()=>{
                 const vehicle = mp.vehicles.atRemoteId ? mp.vehicles.atRemoteId(vehicleId) : mp.vehicles.at(vehicleId);
                 const ped = mp.peds.atRemoteId ? mp.peds.atRemoteId(pedId) : mp.peds.at(pedId);
@@ -30388,6 +36570,8 @@ var ClientApp = (function (exports) {
                     attempts += 1;
                     if (attempts < maxAttempts) {
                         setTimeout(attemptSpawn, 500);
+                    } else {
+                        finalizeValet();
                     }
                     return;
                 }
@@ -30412,7 +36596,10 @@ var ClientApp = (function (exports) {
                     }
                     mp.game.ai.taskVehicleDriveToCoord(ped.handle, vehicle.handle, driveTarget.x, driveTarget.y, driveTarget.z, 18.0, 0, vehicle.model, 786603, 5.0, 1.0);
                     let stoppedFor = 0;
-                    const interval = setInterval(()=>{
+                    forceCleanupTimeout = setTimeout(()=>{
+                        finalizeValet();
+                    }, 180000);
+                    driveCheckInterval = setInterval(()=>{
                         const dist = mp.game.system.vdist(vehicle.position.x, vehicle.position.y, vehicle.position.z, driveTarget.x, driveTarget.y, driveTarget.z);
                         const distToPlayer = mp.game.system.vdist(vehicle.position.x, vehicle.position.y, vehicle.position.z, target.x, target.y, target.z);
                         const speed = vehicle.getSpeed ? vehicle.getSpeed() : vehicle.speed || 0;
@@ -30422,10 +36609,13 @@ var ClientApp = (function (exports) {
                             stoppedFor = 0;
                         }
                         if (dist < 6.0 || stoppedFor >= 4 && distToPlayer < 18.0) {
-                            clearInterval(interval);
+                            if (driveCheckInterval) {
+                                clearInterval(driveCheckInterval);
+                                driveCheckInterval = null;
+                            }
                             mp.game.ai.taskLeaveVehicle(ped.handle, vehicle.handle, 0);
                             setTimeout(()=>{
-                                if (typeof mp !== 'undefined') mp.events.callRemote('phone:valet:cleanup', pedId);
+                                finalizeValet();
                             }, 4000);
                         }
                     }, 1000);
@@ -30481,6 +36671,13 @@ var ClientApp = (function (exports) {
     let currentDestination = null;
     let currentModel = null;
     let currentDriveSpeed = null;
+    const requestWaymoServerCleanup = ()=>{
+        try {
+            mp.events.callRemote('waymo:cleanup');
+        } catch (e) {
+        // ignore
+        }
+    };
     const clearRideState = (notify)=>{
         pendingComeAt = null;
         currentDestination = null;
@@ -30587,6 +36784,7 @@ var ClientApp = (function (exports) {
         } catch (e) {
         // ignore
         }
+        requestWaymoServerCleanup();
         pendingComeAt = mp.players.local.position;
         currentState = 'select';
         sendToUI$1('phone:vaymo:state', {
@@ -30627,6 +36825,7 @@ var ClientApp = (function (exports) {
                 } catch (e) {
                 // ignore
                 }
+                requestWaymoServerCleanup();
                 Core.callWaymo(comeAt, true, goTo, {
                     model: currentModel || undefined,
                     driveSpeed: speedMs
@@ -30641,6 +36840,7 @@ var ClientApp = (function (exports) {
     });
     mp.events.add('phone:vaymo:cancel', ()=>{
         clearRideState(true);
+        requestWaymoServerCleanup();
         const veh = mp.players.local.vehicle;
         if (veh) {
             try {
@@ -30657,9 +36857,11 @@ var ClientApp = (function (exports) {
     });
     mp.events.add('phone:vaymo:finished', ()=>{
         markRideFinished();
+        requestWaymoServerCleanup();
     });
     mp.events.add('phone:vaymo:failed', ()=>{
         markRideFailed();
+        requestWaymoServerCleanup();
     });
     mp.events.add('waymo:vehicleSpawned', (vehicleId, _driverId, _comeAtJson, _goToJson, _wait, driveSpeed)=>{
         activeVehicleId = vehicleId;
@@ -30703,6 +36905,7 @@ var ClientApp = (function (exports) {
         if (!active || active !== vehicle) return;
         if (currentState !== 'finished') {
             clearRideState(true);
+            requestWaymoServerCleanup();
         }
     });
     mp.keys.bind(Key.F, true, ()=>{
@@ -30896,18 +37099,123 @@ var ClientApp = (function (exports) {
         }
     });
 
+    const normalizeJobForPhone = (entry)=>{
+        const position = entry?.position;
+        const hasPosition = position && Number.isFinite(Number(position.x)) && Number.isFinite(Number(position.y));
+        return {
+            name: String(entry?.name || 'Job'),
+            description: String(entry?.description || ''),
+            features: Array.isArray(entry?.features) ? entry.features : [],
+            position: hasPosition ? {
+                x: Number(position.x || 0),
+                y: Number(position.y || 0),
+                z: Number(position.z || 0)
+            } : null,
+            requiredHours: Math.max(0, Math.floor(Number(entry?.requiredHours || 0)))
+        };
+    };
+    mp.events.add('phone:edge:jobs:load', async ()=>{
+        try {
+            const jobs = await mp.events.callRemoteProc('job:getAllJobs');
+            const normalized = Array.isArray(jobs) ? jobs.map(normalizeJobForPhone).sort((a, b)=>a.name.localeCompare(b.name)) : [];
+            NUI.call('phone:edge:jobs:data', JSON.stringify({
+                success: true,
+                jobs: normalized
+            }));
+        } catch (error) {
+            console.error('[PHONE EDGE JOBS] Failed to load jobs:', error);
+            NUI.call('phone:edge:jobs:data', JSON.stringify({
+                success: false,
+                message: 'Failed to load jobs',
+                jobs: []
+            }));
+        }
+    });
+    mp.events.add('phone:edge:jobs:setWaypoint', (jobName, x, y)=>{
+        const targetX = Number(x || 0);
+        const targetY = Number(y || 0);
+        if (!Number.isFinite(targetX) || !Number.isFinite(targetY)) {
+            return;
+        }
+        mp.game.ui.setNewWaypoint(targetX, targetY);
+        NUI.call('phone:spawnNotification', 'maps', 'GPS setat', `Ruta catre ${String(jobName || 'job')} a fost setata.`);
+    });
+
+    const ALLOWED_SERVICES = [
+        'Politia Romana',
+        'Spital'
+    ];
+    const sanitizeNote = (input)=>{
+        if (typeof input !== 'string') return '';
+        return input.trim().slice(0, 140);
+    };
+    const isAllowedService = (service)=>{
+        return ALLOWED_SERVICES.includes(service);
+    };
+    mp.events.add('phone:emergency:request', async (serviceRaw, noteRaw)=>{
+        if (!isAllowedService(serviceRaw)) {
+            NUI.call('phone:spawnNotification', 'emergency', 'Invalid Service', 'Choose Politia Romana or Spital.');
+            return;
+        }
+        const player = mp.players.local;
+        if (!player || !player.position) {
+            NUI.call('phone:spawnNotification', 'emergency', 'Request Failed', 'Unable to read your location.');
+            return;
+        }
+        const note = sanitizeNote(noteRaw);
+        try {
+            const resultJson = await mp.events.callRemoteProc('phone:emergency:request', serviceRaw, note, player.position.x, player.position.y, player.position.z);
+            const result = JSON.parse(resultJson || '{}');
+            if (!result.success) {
+                NUI.call('phone:spawnNotification', 'emergency', 'Request Failed', result.message || 'Emergency dispatch failed.');
+                return;
+            }
+            const dispatchedCount = Number(result.dispatchedCount) || 0;
+            const description = dispatchedCount > 0 ? `Alert sent to ${dispatchedCount} online members from ${serviceRaw}.` : `No online members available in ${serviceRaw} right now.`;
+            NUI.call('phone:spawnNotification', 'emergency', 'Emergency Alert Sent', description);
+        } catch (e) {
+            console.error('[PHONE EMERGENCY] Request failed:', e);
+            NUI.call('phone:spawnNotification', 'emergency', 'Request Failed', 'Server error while sending emergency alert.');
+        }
+    });
+    mp.events.add('phone:emergency:incoming', (serviceRaw, callerNameRaw, xRaw, yRaw, _zRaw, noteRaw)=>{
+        const service = isAllowedService(serviceRaw) ? serviceRaw : 'Politia Romana';
+        const callerName = typeof callerNameRaw === 'string' && callerNameRaw.trim().length > 0 ? callerNameRaw : 'Unknown Caller';
+        const note = sanitizeNote(noteRaw);
+        const x = Number(xRaw);
+        const y = Number(yRaw);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+            mp.game.ui.setNewWaypoint(x, y);
+            mp.game.audio.playSoundFrontend(-1, 'WAYPOINT_SET', 'HUD_FRONTEND_DEFAULT_SOUNDSET', true);
+        }
+        const title = service === 'Spital' ? 'Medical Emergency' : 'Police Emergency';
+        const description = note ? `${callerName} needs help: ${note}` : `${callerName} needs immediate assistance. Waypoint was set.`;
+        NUI.call('phone:spawnNotification', 'emergency', title, description);
+    });
+
     let phoneOpen = false;
+    function setPhoneState(visible) {
+        if (phoneOpen === visible) return;
+        phoneOpen = visible;
+        if (visible) {
+            NUI.call('phone:ui:open');
+            playAnim('cellphone@', 'cellphone_text_read_base', 8.0, 8.0, -1, 49);
+        } else {
+            NUI.call('phone:ui:close');
+            playAnim('cellphone@', 'cellphone_text_out', 8.0, 8.0, -1, 49);
+            setTimeout(()=>{
+                if (!phoneOpen) stopAnim();
+            }, 600);
+        }
+    }
     mp.events.add('phone:ui:open', ()=>{
-        phoneOpen = true;
-        NUI.call('phone:ui:open');
+        setPhoneState(true);
     });
     mp.events.add('phone:ui:close', ()=>{
-        phoneOpen = false;
-        NUI.call('phone:ui:close');
+        setPhoneState(false);
     });
     mp.events.add('phone:ui:toggle', (visible)=>{
-        phoneOpen = visible;
-        NUI.call('phone:ui:toggle', visible);
+        setPhoneState(visible);
     });
     // L keybind to open/close phone (requires phone in inventory)
     Keybinds.register('Toggle Phone', true, async ()=>{
@@ -30917,8 +37225,7 @@ var ClientApp = (function (exports) {
         }
         // If phone is already open, close it
         if (phoneOpen) {
-            phoneOpen = false;
-            NUI.call('phone:ui:close');
+            setPhoneState(false);
             return;
         }
         // Check if player has phone in inventory locally
@@ -30926,8 +37233,7 @@ var ClientApp = (function (exports) {
         if (!hasPhone) {
             return Notifications.show('error', 'Telefon', 'Nu ai un telefon în inventar.');
         }
-        phoneOpen = true;
-        NUI.call('phone:ui:open');
+        setPhoneState(true);
     }, 0x4C, true); // L key
 
     let isBlackjackOpen = false;
@@ -31240,9 +37546,9 @@ var ClientApp = (function (exports) {
             }));
         }
     });
-    mp.events.add('pausemenu:shop:buy', async (productId)=>{
+    mp.events.add('pausemenu:shop:buy', async (productId, quantity)=>{
         try {
-            const result = await mp.events.callRemoteProc('Shop:BuyProduct', Number(productId || 0));
+            const result = await mp.events.callRemoteProc('Shop:BuyProduct', Number(productId || 0), Number(quantity || 1));
             NUI.call('PauseMenu:ShopBuyResult', JSON.stringify(result));
         } catch (error) {
             console.error('[PAUSEMENU] Failed buying product:', error);
@@ -31284,6 +37590,18 @@ var ClientApp = (function (exports) {
             NUI.call('PauseMenu:ReferralStatus', JSON.stringify({
                 referredBy: null,
                 hasRedeemed: false
+            }));
+        }
+    });
+    mp.events.add('pausemenu:referral:getMyUsers', async ()=>{
+        try {
+            const result = await mp.events.callRemoteProc('Referral:GetMyUsers');
+            NUI.call('PauseMenu:ReferralUsers', JSON.stringify(result));
+        } catch (e) {
+            NUI.call('PauseMenu:ReferralUsers', JSON.stringify({
+                success: false,
+                users: [],
+                total: 0
             }));
         }
     });
@@ -31498,73 +37816,6 @@ var ClientApp = (function (exports) {
                     heading: 105.29
                 }
             ]
-        },
-        {
-            name: "Premium Showroom",
-            brooming: [
-                {
-                    x: -1029.55,
-                    y: -1373.21,
-                    z: 5.55,
-                    heading: -144.93
-                },
-                {
-                    x: -1035.89,
-                    y: -1380.42,
-                    z: 5.55,
-                    heading: 103.26
-                },
-                {
-                    x: -1027.35,
-                    y: -1390.29,
-                    z: 5.55,
-                    heading: -145.32
-                },
-                {
-                    x: -1034.99,
-                    y: -1399.93,
-                    z: 5.55,
-                    heading: 141.10
-                },
-                {
-                    x: -1031.78,
-                    y: -1402.45,
-                    z: 5.56,
-                    heading: -125.39
-                }
-            ],
-            windows: [
-                {
-                    x: -1026.04,
-                    y: -1401.93,
-                    z: 5.56,
-                    heading: -106.70
-                },
-                {
-                    x: -1024.97,
-                    y: -1398.24,
-                    z: 5.56,
-                    heading: -111.48
-                },
-                {
-                    x: -1023.98,
-                    y: -1394.14,
-                    z: 5.56,
-                    heading: -109.27
-                },
-                {
-                    x: -1040.50,
-                    y: -1357.96,
-                    z: 5.55,
-                    heading: 57.81
-                },
-                {
-                    x: -1039.74,
-                    y: -1355.54,
-                    z: 5.56,
-                    heading: 71.37
-                }
-            ]
         }
     ];
 
@@ -31578,8 +37829,25 @@ var ClientApp = (function (exports) {
     let finishSubtitleEnd = 0;
     let finishRewardAmount = 0;
     let lastCheck = 0;
+    let jobVehicleRemoteId = -1;
+    const MAX_TASK_DISTANCE_FROM_JOB_VEHICLE = 100.0;
+    const HUD_SAFE_SUBTITLE_Y = 0.89;
+    function getJobVehicle() {
+        if (jobVehicleRemoteId === -1) return null;
+        const veh = mp.vehicles.atRemoteId(jobVehicleRemoteId);
+        if (!veh || !mp.vehicles.exists(veh)) return null;
+        return veh;
+    }
+    function isNearJobVehicle(maxDistance) {
+        const jobVeh = getJobVehicle();
+        if (!jobVeh) return false;
+        const p = mp.players.local.position;
+        const v = jobVeh.position;
+        const dist = mp.game.system.vdist(p.x, p.y, p.z, v.x, v.y, v.z);
+        return dist <= maxDistance;
+    }
     // Cleanup function
-    function clearJobData$1() {
+    function clearJobData$1(resetVehicle = false) {
         if (currentBlip && mp.blips.exists(currentBlip)) {
             currentBlip.destroy();
             currentBlip = null;
@@ -31592,15 +37860,19 @@ var ClientApp = (function (exports) {
         interactionIdx = -1;
         isWorking$1 = false;
         lastCheck = 0;
+        if (resetVehicle) {
+            jobVehicleRemoteId = -1;
+        }
     }
-    mp.events.add('job:cleaner:start', ()=>{
+    mp.events.add('job:cleaner:start', (vehicleRemoteId)=>{
         isJobActive$1 = true;
+        jobVehicleRemoteId = typeof vehicleRemoteId === 'number' ? vehicleRemoteId : -1;
         mp.events.call('showJobUI', false); // Close Job UI if open
         mp.gui.chat.push("Ai inceput jobul de curatenie! Asteapta locatia...");
     });
     mp.events.add('job:cleaner:stop', ()=>{
         isJobActive$1 = false;
-        clearJobData$1();
+        clearJobData$1(true);
         mp.gui.chat.push("Ai incheiat jobul de curatenie.");
     });
     mp.events.add('job:cleaner:finishInfo', (reward)=>{
@@ -31615,60 +37887,70 @@ var ClientApp = (function (exports) {
         activeLocationIndex = locationIdx;
         const loc = Locations[locationIdx];
         if (!loc) return;
-        // Waypoint
-        mp.game.ui.setNewWaypoint(loc.brooming[0].x, loc.brooming[0].y);
         // Create Tasks
         // Brooming
         loc.brooming.forEach((p)=>{
-            const marker = mp.markers.new(1, new mp.Vector3(p.x, p.y, p.z - 1.0), 1.0, {
+            const pos = new mp.Vector3(p.x, p.y, p.z);
+            const marker = mp.markers.new(1, new mp.Vector3(pos.x, pos.y, pos.z - 1), 0.8, {
                 color: [
+                    80,
+                    180,
                     255,
-                    165,
-                    0,
-                    150
+                    120
                 ],
-                dimension: mp.players.local.dimension,
-                visible: true
+                visible: true,
+                dimension: mp.players.local.dimension
             });
             tasks$1.push({
                 type: 'broom',
-                pos: new mp.Vector3(p.x, p.y, p.z),
+                pos,
                 heading: p.heading,
                 marker
             });
         });
         // Windows
         loc.windows.forEach((p)=>{
-            const marker = mp.markers.new(1, new mp.Vector3(p.x, p.y, p.z - 1.0), 1.0, {
+            const pos = new mp.Vector3(p.x, p.y, p.z);
+            const marker = mp.markers.new(1, new mp.Vector3(pos.x, pos.y, pos.z - 1), 0.8, {
                 color: [
-                    0,
-                    191,
                     255,
-                    150
+                    200,
+                    90,
+                    120
                 ],
-                dimension: mp.players.local.dimension,
-                visible: true
+                visible: true,
+                dimension: mp.players.local.dimension
             });
             tasks$1.push({
                 type: 'window',
-                pos: new mp.Vector3(p.x, p.y, p.z),
+                pos,
                 heading: p.heading,
                 marker
             });
         });
         totalTasks = tasks$1.length;
-        // Blip
-        currentBlip = mp.blips.new(1, new mp.Vector3(loc.brooming[0].x, loc.brooming[0].y, loc.brooming[0].z), {
-            name: `Curatenie: ${loc.name}`,
-            color: 66,
-            shortRange: false,
-            scale: 1.0
-        });
-        currentBlip.setRoute(true);
+        const navTarget = loc.brooming[0] ?? loc.windows[0];
+        if (navTarget) {
+            const targetPos = new mp.Vector3(navTarget.x, navTarget.y, navTarget.z);
+            currentBlip = mp.blips.new(1, targetPos, {
+                name: `Curatenie: ${loc.name}`,
+                color: 3,
+                shortRange: false,
+                scale: 0.85
+            });
+            if (currentBlip) {
+                currentBlip.setRoute(true);
+            }
+            mp.game.ui.setNewWaypoint(navTarget.x, navTarget.y);
+        }
     });
     // Key Bind
     mp.keys.bind(0x45, true, async ()=>{
         if (!isJobActive$1 || isWorking$1 || interactionIdx === -1) return;
+        if (!isNearJobVehicle(MAX_TASK_DISTANCE_FROM_JOB_VEHICLE)) {
+            mp.gui.chat.push('~r~Trebuie sa ai masina de serviciu aproape pentru a continua jobul.');
+            return;
+        }
         const task = tasks$1[interactionIdx];
         if (!task) return;
         isWorking$1 = true;
@@ -31696,7 +37978,10 @@ var ClientApp = (function (exports) {
         }
         // Check Completion
         if (tasks$1.length === 0) {
-            if (currentBlip) currentBlip.destroy();
+            if (currentBlip && mp.blips.exists(currentBlip)) {
+                currentBlip.destroy();
+                currentBlip = null;
+            }
             activeLocationIndex = -1;
             mp.events.callRemote('server:cleaner:locationFinished');
         }
@@ -31724,7 +38009,9 @@ var ClientApp = (function (exports) {
         }
         // Interaction Prompt
         if (interactionIdx !== -1 && !isWorking$1) {
-            mp.game.graphics.drawText("Apasa ~b~E~w~ pentru a curata.", [
+            const canInteract = isNearJobVehicle(MAX_TASK_DISTANCE_FROM_JOB_VEHICLE);
+            const promptText = canInteract ? "Apasa ~b~E~w~ pentru a curata." : "Adu ~b~masina de serviciu~w~ mai aproape ca sa cureti.";
+            mp.game.graphics.drawText(promptText, [
                 0.5,
                 0.8
             ], {
@@ -31747,7 +38034,7 @@ var ClientApp = (function (exports) {
             if (finishRewardAmount === 0) {
                 mp.game.graphics.drawText(`~w~Ai terminat munca! Se calculeaza recompensa...`, [
                     0.5,
-                    0.95
+                    HUD_SAFE_SUBTITLE_Y
                 ], {
                     font: 0,
                     color: [
@@ -31765,7 +38052,7 @@ var ClientApp = (function (exports) {
             } else {
                 mp.game.graphics.drawText(`~w~Ai terminat munca si ai fost rasplatit cu ~g~$${finishRewardAmount}~w~!`, [
                     0.5,
-                    0.95
+                    HUD_SAFE_SUBTITLE_Y
                 ], {
                     font: 0,
                     color: [
@@ -31790,7 +38077,7 @@ var ClientApp = (function (exports) {
         const text = `~w~${loc.name}: Mai ai ~b~${tasks$1.length}/${totalTasks}~w~ tasks de facut.`;
         mp.game.graphics.drawText(text, [
             0.5,
-            0.95
+            HUD_SAFE_SUBTITLE_Y
         ], {
             font: 0,
             color: [
@@ -31984,6 +38271,16 @@ var ClientApp = (function (exports) {
     let blips = [];
     let onwayback = false;
     let delivered = 0;
+    let lastInteractAt = 0;
+    let deliveryInProgress = false;
+    let deliveryAnimStopTimeout = null;
+    const clearDeliveryAnimation = ()=>{
+        if (deliveryAnimStopTimeout) {
+            clearTimeout(deliveryAnimStopTimeout);
+            deliveryAnimStopTimeout = null;
+        }
+        stopAnim();
+    };
     // Helper to get a random pickup
     const getNextPickup = ()=>{
         let pickup = curierPickups[Math.floor(Math.random() * curierPickups.length)];
@@ -32178,7 +38475,10 @@ var ClientApp = (function (exports) {
         }
     });
     Keybinds.register('Curier:Interact', true, async ()=>{
-        if (!jobVeh) return;
+        if (!jobVeh || !mp.vehicles.exists(jobVeh) || !mp.players.local) return;
+        const now = Date.now();
+        if (now - lastInteractAt < 1000) return;
+        lastInteractAt = now;
         const playerPos = mp.players.local.position;
         const isDeliveringPhase = loaded >= requiredToLoad && !onwayback;
         // Handle Ground Pickup (Loading Phase)
@@ -32231,19 +38531,31 @@ var ClientApp = (function (exports) {
     }, Key.E, false);
     Keybinds.register('Curier:Deliver', true, async ()=>{
         const isDeliveringPhase = loaded >= requiredToLoad && !onwayback;
-        if (!isDeliveringPhase || !currentRoute || !hasBoxInHand) return;
+        if (!isDeliveringPhase || !currentRoute || !hasBoxInHand || deliveryInProgress) return;
         const playerPos = mp.players.local.position;
         let dist = Math.sqrt(mp.game.system.vdist(playerPos.x, playerPos.y, playerPos.z, currentRoute.x, currentRoute.y, currentRoute.z));
-        if (dist < 2.0) {
+        if (dist < 1.0) {
+            deliveryInProgress = true;
             // Step 1: Delete box
             stopCarryBox();
             hasBoxInHand = false;
             // Step 2: Play animation
+            clearDeliveryAnimation();
             playSyncedAnimation(mp.players.local, "timetable@jimmy@doorknock@", "knockdoor_idle", 8.0, -8.0, -1, 1, 0, false, false, false);
+            // Failsafe: ensure the synced animation is stopped even if progress callback is interrupted.
+            deliveryAnimStopTimeout = setTimeout(()=>{
+                clearDeliveryAnimation();
+                deliveryInProgress = false;
+            }, 11500);
             // Step 3: Show progress bar
-            ProgressBar.start('Livrezi coletul', 10000, ()=>{
+            ProgressBar.start('Livrezi coletul', 10000, (success)=>{
                 // Step 4: Clear animation on finish
-                stopAnim();
+                clearDeliveryAnimation();
+                deliveryInProgress = false;
+                if (!success) {
+                    Notifications.show('warning', 'Curier', 'Livrarea a fost anulata.');
+                    return;
+                }
                 delivered++;
                 if (delivered >= requiredToLoad) {
                     Notifications.show('success', 'Curier', 'Ai livrat toate coletele, intoarce-te la sediu!');
@@ -32275,7 +38587,9 @@ var ClientApp = (function (exports) {
         jobVeh = null;
         hasBoxInHand = false;
         currentTargetPickup = null;
+        deliveryInProgress = false;
         stopCarryBox();
+        clearDeliveryAnimation();
         onwayback = false;
         delivered = 0;
         currentRoute = null;
@@ -32756,8 +39070,28 @@ var ClientApp = (function (exports) {
     });
 
     let activeFires = [];
+    let currentFireBlip = null;
+    let hydrantUnlocked = false;
+    const FIRETRUK_HASH = mp.game.joaat('firetruk');
     mp.events.add('fireman:requestFire', (fire)=>{
-        let fireData = JSON.parse(fire);
+        let fireData;
+        try {
+            fireData = JSON.parse(fire);
+        } catch (error) {
+            console.error('[Fireman] Invalid fire payload:', error);
+            return;
+        }
+        // Keep only one active incident to avoid stale leftovers.
+        activeFires.forEach((existingFire)=>{
+            if (existingFire?.handle) {
+                mp.game.fire.removeScriptFire(existingFire.handle);
+            }
+        });
+        activeFires = [];
+        if (currentFireBlip && mp.blips.exists(currentFireBlip)) {
+            currentFireBlip.destroy();
+            currentFireBlip = null;
+        }
         // Create fire and store handle
         const handle = mp.game.fire.startScriptFire(fireData.x, fireData.y, fireData.z - 1, 24, false);
         activeFires.push({
@@ -32766,11 +39100,20 @@ var ClientApp = (function (exports) {
             hp: 1000,
             maxHp: 1000
         });
-        //set waypoint
-        mp.game.ui.setNewWaypoint(fireData.x, fireData.y);
         // Get Street Name & Notify
         const street = mp.game.pathfind.getStreetNameAtCoord(fireData.x, fireData.y, fireData.z);
         const streetName = mp.game.ui.getStreetNameFromHashKey(street.streetName);
+        const firePos = new mp.Vector3(fireData.x, fireData.y, fireData.z);
+        currentFireBlip = mp.blips.new(436, firePos, {
+            name: 'Incendiu activ',
+            color: 1,
+            shortRange: false,
+            scale: 0.9
+        });
+        if (currentFireBlip) {
+            currentFireBlip.setRoute(true);
+        }
+        mp.game.ui.setNewWaypoint(fireData.x, fireData.y);
         // Use NUI to trigger notification
         NUI.call('fireman:notification', JSON.stringify({
             street: streetName
@@ -32787,6 +39130,13 @@ var ClientApp = (function (exports) {
     mp.events.add('render', ()=>{
         const player = mp.players.local;
         if (!player) return;
+        const currentVehicle = player.vehicle;
+        const isDrivingFiretruck = Boolean(currentVehicle && currentVehicle.model === FIRETRUK_HASH && currentVehicle.getPedInSeat(-1) === player.handle);
+        if (isDrivingFiretruck) {
+            // Always block mouse attack/aim controls while driving firetruck.
+            mp.game.controls.disableControlAction(0, 24, true); // Left click
+            mp.game.controls.disableControlAction(0, 25, true); // Right click
+        }
         const playerPos = player.position;
         // Iterate backwards to allow removal
         for(let i = activeFires.length - 1; i >= 0; i--){
@@ -32816,38 +39166,17 @@ var ClientApp = (function (exports) {
                 });
             }
             if (dist < 15.0) {
-                const vehicle = player.vehicle;
-                const isInFiretruck = vehicle && mp.game.joaat('firetruk') === vehicle.model && vehicle.getPedInSeat(-1) === player.handle;
-                // Firetruck driver can extinguish fires
+                const isInFiretruck = isDrivingFiretruck;
                 if (isInFiretruck) {
-                    const isLeftClickHeld = mp.game.controls.isControlPressed(0, 24); // Left click
-                    if (isLeftClickHeld && dist < 20.0) {
-                        const camDir = getGameplayCamDir();
-                        const toFire = new mp.Vector3(fire.pos.x - playerPos.x, fire.pos.y - playerPos.y, fire.pos.z - playerPos.z);
-                        const distToFire = Math.sqrt(toFire.x * toFire.x + toFire.y * toFire.y + toFire.z * toFire.z);
-                        if (distToFire > 0.1) {
-                            const toFireNorm = new mp.Vector3(toFire.x / distToFire, toFire.y / distToFire, toFire.z / distToFire);
-                            const dot = camDir.x * toFireNorm.x + camDir.y * toFireNorm.y + camDir.z * toFireNorm.z;
-                            if (dot > 0.85) {
-                                fire.hp -= 5; // Faster from firetruck
-                                if (fire.hp <= 0) {
-                                    mp.game.fire.removeScriptFire(fire.handle);
-                                    activeFires.splice(i, 1);
-                                    const reward = Math.floor(300 + Math.random() * 700);
-                                    mp.events.callRemote('fireman:fireExtinguished', reward);
-                                    NUI.call('fireman:notification', JSON.stringify({
-                                        street: "Incendiu Stins!",
-                                        reward: reward
-                                    }));
-                                    if (activeFires.length === 0) ;
-                                }
-                            }
-                        }
-                    }
+                    // Prevent vehicle hose usage while driving the firetruck.
+                    mp.game.controls.disableControlAction(0, 24, true); // Left click
+                    mp.game.controls.disableControlAction(0, 25, true); // Right click
                     continue; // Skip on-foot logic for firetruck drivers
                 }
                 // Prevent auto-equip if in other vehicles
                 if (player.vehicle) continue;
+                // Only allow hydrant use after the player gets out of a firetruck.
+                if (!hydrantUnlocked) continue;
                 // Weapon & Infinite Ammo
                 if (player.weapon !== FIRE_EXTINGUISHER_HASH) {
                     mp.game.invoke('0xBF0FD6E56C964FCB', player.handle, FIRE_EXTINGUISHER_HASH, 9999, false, true);
@@ -32870,6 +39199,10 @@ var ClientApp = (function (exports) {
                             if (fire.hp <= 0) {
                                 mp.game.fire.removeScriptFire(fire.handle);
                                 activeFires.splice(i, 1);
+                                if (currentFireBlip && mp.blips.exists(currentFireBlip)) {
+                                    currentFireBlip.destroy();
+                                    currentFireBlip = null;
+                                }
                                 // Calculate random reward between 50-450
                                 const reward = Math.floor(300 + Math.random() * 700);
                                 // Trigger server reward
@@ -32893,6 +39226,7 @@ var ClientApp = (function (exports) {
         if (!player) return;
         // Remove fire extinguisher
         mp.game.weapon.removeFromPed(player.handle, FIRE_EXTINGUISHER_HASH);
+        hydrantUnlocked = false;
         // Clear all active fires
         activeFires.forEach((fire)=>{
             if (fire.handle) {
@@ -32900,7 +39234,17 @@ var ClientApp = (function (exports) {
             }
         });
         activeFires = [];
+        if (currentFireBlip && mp.blips.exists(currentFireBlip)) {
+            currentFireBlip.destroy();
+            currentFireBlip = null;
+        }
         console.log('[Fireman] Job stopped, cleaned up fires and removed extinguisher');
+    });
+    mp.events.add('playerLeaveVehicle', (vehicle)=>{
+        if (!vehicle || !mp.vehicles.exists(vehicle)) return;
+        if (vehicle.model !== FIRETRUK_HASH) return;
+        // Unlock hydrant only when exiting the actual firetruck.
+        hydrantUnlocked = true;
     });
 
     Chat.RegisterCommand('spawnobject', (args)=>{
@@ -32909,168 +39253,53 @@ var ClientApp = (function (exports) {
         });
     }, 6);
 
-    let MINING_POSITIONS = [
-        {
-            "name": "minerfier",
-            "x": 1407.9814453125,
-            "y": -295.8508605957031,
-            "z": 86.08816528320312,
-            "heading": 148.70013427734375,
-            "timestamp": "2026-03-01T15:13:29.992Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1404.724365234375,
-            "y": -290.21234130859375,
-            "z": 86.47531127929688,
-            "heading": 59.255699157714844,
-            "timestamp": "2026-03-01T15:13:34.726Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1407.8525390625,
-            "y": -291.104248046875,
-            "z": 86.18881225585938,
-            "heading": -99.38484191894531,
-            "timestamp": "2026-03-01T15:13:38.097Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1412.6363525390625,
-            "y": -285.1605224609375,
-            "z": 85.95861053466797,
-            "heading": -53.53103256225586,
-            "timestamp": "2026-03-01T15:13:41.324Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1406.52294921875,
-            "y": -281.1020202636719,
-            "z": 86.62322998046875,
-            "heading": 16.22085189819336,
-            "timestamp": "2026-03-01T15:13:45.145Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1403.992431640625,
-            "y": -282.3519287109375,
-            "z": 86.44274139404297,
-            "heading": 39.43709945678711,
-            "timestamp": "2026-03-01T15:13:54.276Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1480.8475341796875,
-            "y": -228.09165954589844,
-            "z": 87.1685562133789,
-            "heading": 47.65904998779297,
-            "timestamp": "2026-03-01T15:14:25.040Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1482.5771484375,
-            "y": -226.89767456054688,
-            "z": 87.084228515625,
-            "heading": 10.54283332824707,
-            "timestamp": "2026-03-01T15:14:26.968Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1486.480224609375,
-            "y": -227.54608154296875,
-            "z": 86.7323226928711,
-            "heading": 54.070438385009766,
-            "timestamp": "2026-03-01T15:14:34.666Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1484.552978515625,
-            "y": -232.80227661132812,
-            "z": 86.87274169921875,
-            "heading": -173.54849243164062,
-            "timestamp": "2026-03-01T15:14:37.929Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1487.8037109375,
-            "y": -243.56297302246094,
-            "z": 87.21650695800781,
-            "heading": -96.72631072998047,
-            "timestamp": "2026-03-01T15:14:44.307Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1477.632568359375,
-            "y": -245.95028686523438,
-            "z": 88.34991455078125,
-            "heading": 153.4958038330078,
-            "timestamp": "2026-03-01T15:14:54.463Z"
-        },
-        {
-            "name": "minerfier",
-            "x": 1473.871826171875,
-            "y": -245.60348510742188,
-            "z": 88.84778594970703,
-            "heading": -170.82693481445312,
-            "timestamp": "2026-03-01T15:15:00.532Z"
-        }
+    const MINING_POSITIONS = [
+        new mp.Vector3(2940.532470703125, 2782.14990234375, 39.68515396118164),
+        new mp.Vector3(2947.876953125, 2777.398681640625, 39.572933197021484),
+        new mp.Vector3(2950.29443359375, 2771.926513671875, 39.286354064941406),
+        new mp.Vector3(2938.818359375, 2778.26806640625, 40.22697448730469),
+        new mp.Vector3(2939.089599609375, 2772.99951171875, 40.43877410888672),
+        new mp.Vector3(2945.7333984375, 2776.424072265625, 39.87519836425781),
+        new mp.Vector3(2946.1142578125, 2773.5546875, 40.29804611206055),
+        new mp.Vector3(2849.646484375, 2715.0048828125, 39.80916213989258),
+        new mp.Vector3(2858.845703125, 2691.621337890625, 39.10344314575195),
+        new mp.Vector3(2858.841796875, 2686.269287109375, 39.20025634765625),
+        new mp.Vector3(2859.849609375, 2680.81640625, 39.34307861328125),
+        new mp.Vector3(2861.621826171875, 2677.530517578125, 39.47166442871094),
+        new mp.Vector3(2861.320068359375, 2675.98486328125, 39.5439338684082),
+        new mp.Vector3(2831.621826171875, 2673.761962890625, 38.26364517211914),
+        new mp.Vector3(2830.8515625, 2669.19189453125, 38.730594635009766),
+        new mp.Vector3(2825.996337890625, 2667.76123046875, 38.800933837890625),
+        new mp.Vector3(2824.3525390625, 2672.8681640625, 38.91838836669922),
+        new mp.Vector3(2825.341064453125, 2662.391845703125, 38.63529968261719),
+        new mp.Vector3(2829.916015625, 2660.740478515625, 38.69246292114258),
+        new mp.Vector3(2830.800048828125, 2657.6142578125, 38.82594299316406),
+        new mp.Vector3(2831.2001953125, 2648.929443359375, 39.675086975097656),
+        new mp.Vector3(2820.474609375, 2627.96484375, 40.420780181884766),
+        new mp.Vector3(2822.58642578125, 2608.163818359375, 41.79975509643555),
+        new mp.Vector3(2812.628173828125, 2596.553955078125, 43.10871505737305),
+        new mp.Vector3(2785.43896484375, 2541.796630859375, 48.00653076171875),
+        new mp.Vector3(2784.541015625, 2539.506591796875, 48.46615219116211),
+        new mp.Vector3(2776.579833984375, 2543.22607421875, 47.87498092651367),
+        new mp.Vector3(2819.5458984375, 2758.8505859375, 39.40349197387695)
     ];
-    let PICKAXE_SCENARIO = "WORLD_HUMAN_PICKAXE";
-    let MINING_DISTANCE = 2.0;
-    let PREVIEW_DISTANCE = 10.0;
+    const PICKAXE_SCENARIO = "WORLD_HUMAN_PICKAXE";
+    const MINING_DISTANCE = 2.0;
     let isMining = false;
-    let closeToRock = null;
-    mp.events.add('render', ()=>{
-        const player = mp.players.local;
-        if (!player) return;
-        const pos = player.position;
-        if (closeToRock) {
-            let dist = Math.sqrt(Math.pow(pos.x - closeToRock.x, 2) + Math.pow(pos.y - closeToRock.y, 2) + Math.pow(pos.z - closeToRock.z, 2));
-            if (dist > MINING_DISTANCE) {
-                closeToRock = null;
-            }
-        }
-        for (const rock of MINING_POSITIONS){
-            // Calculate 3D distance
-            const dx = pos.x - rock.x;
-            const dy = pos.y - rock.y;
-            const dz = pos.z - rock.z;
-            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist <= PREVIEW_DISTANCE) {
-                // Use 'undefined' for the texture arguments to prevent hashing crashes
-                mp.game.graphics.drawMarker(1, rock.x, rock.y, rock.z - 1.0, 0, 0, 0, 0, 0, 0, 1.5, 1.5, 0.5, 255, 165, 0, 150, false, false, 2, false, null, null, false // <-- Pass undefined here
-                );
-                // Draw text safely by projecting 3D to 2D first
-                if (dist <= MINING_DISTANCE) {
-                    closeToRock = new mp.Vector3(rock.x, rock.y, rock.z);
-                    const screenPos = mp.game.graphics.world3dToScreen2d(new mp.Vector3(rock.x, rock.y, rock.z));
-                    // screenPos will be undefined if the rock is behind the camera
-                    if (screenPos) {
-                        mp.game.graphics.drawText(`~o~E~w~ - Mineaza piatra`, [
-                            screenPos.x,
-                            screenPos.y
-                        ], {
-                            outline: false,
-                            font: 0,
-                            color: [
-                                255,
-                                255,
-                                255,
-                                255
-                            ],
-                            scale: [
-                                0.3,
-                                0.3
-                            ]
-                        });
-                    }
-                }
-            }
-        }
-    });
-    Keybinds.register('Mine', true, ()=>{
-        if (!closeToRock) return;
+    function getDistance3D(a, b) {
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const dz = a.z - b.z;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    function tryMineAtPosition(position) {
         if (isMining) return;
+        const playerPos = mp.players.local.position;
+        const distance = getDistance3D(playerPos, position);
+        if (distance > MINING_DISTANCE) {
+            Notifications.show('error', 'Eroare', 'Trebuie sa fii mai aproape de roca.', 3500);
+            return;
+        }
         if (!hasItemLocally('pickaxe', 1)) {
             Notifications.show('error', 'Eroare', 'Ai nevoie de un târnăcop pentru a mina.', 5000);
             return;
@@ -33086,7 +39315,22 @@ var ClientApp = (function (exports) {
                 Notifications.show('error', 'Fail!', 'Ai dat fail la minigame', 5000);
             }
         });
-    }, Key.E, false);
+    }
+    for (const position of MINING_POSITIONS){
+        Eye.RegisterTargetPosition(position, {
+            maxDistance: 2.5,
+            marginDegrees: 9,
+            menu: [
+                {
+                    id: 'mine_rock',
+                    name: 'Mineaza piatra',
+                    icon: 'fas fa-hammer',
+                    onSelect: ()=>tryMineAtPosition(position),
+                    isEnabled: ()=>!isMining
+                }
+            ]
+        });
+    }
 
     const OIL_WELL_JOB_NAME = 'Lacatus mecanic';
     const TEXT_RENDER_DISTANCE = 10.0;
@@ -33333,7 +39577,7 @@ var ClientApp = (function (exports) {
     let petrolistActive = false;
     let session = null;
     let currentObjectiveBlip = null;
-    let actionInProgress = false;
+    let actionInProgress$1 = false;
     let stageNonce = null;
     let petrolistNozzle = null;
     let petrolistHoseAnchor = null;
@@ -33859,8 +40103,8 @@ var ClientApp = (function (exports) {
         syncClientFromSession(true);
     }
     async function handleInteract() {
-        if (!petrolistActive || !session || actionInProgress) return;
-        actionInProgress = true;
+        if (!petrolistActive || !session || actionInProgress$1) return;
+        actionInProgress$1 = true;
         try {
             if (session.stage === 'to_oilwell') {
                 await doLoadFlow();
@@ -33875,7 +40119,7 @@ var ClientApp = (function (exports) {
                 return;
             }
         } finally{
-            actionInProgress = false;
+            actionInProgress$1 = false;
         }
     }
     mp.events.add('job:petrolist:start', async ()=>{
@@ -33886,7 +40130,7 @@ var ClientApp = (function (exports) {
     mp.events.add('job:petrolist:stop', ()=>{
         petrolistActive = false;
         session = null;
-        actionInProgress = false;
+        actionInProgress$1 = false;
         stageNonce = null;
         clearHoseVisual();
         clearLiveProgress();
@@ -33915,7 +40159,7 @@ var ClientApp = (function (exports) {
     mp.events.add('job:stopped', ()=>{
         petrolistActive = false;
         session = null;
-        actionInProgress = false;
+        actionInProgress$1 = false;
         stageNonce = null;
         clearHoseVisual();
         clearLiveProgress();
@@ -33944,7 +40188,7 @@ var ClientApp = (function (exports) {
         await requestState(false);
     });
     mp.keys.bind(0x45, true, async ()=>{
-        if (!petrolistActive || !session || actionInProgress) return;
+        if (!petrolistActive || !session || actionInProgress$1) return;
         let target = null;
         if (session.stage === 'to_oilwell') target = getNearestOilWellTarget() || session.oilwellPos;
         if (session.stage === 'to_refinery') target = session.refineryPos;
@@ -33972,7 +40216,7 @@ var ClientApp = (function (exports) {
         const hKeyDown = mp.keys.isDown(Key.H);
         const hKeyJustPressed = hKeyDown && !hKeyWasDown;
         hKeyWasDown = hKeyDown;
-        if (hKeyJustPressed && petrolistNozzleOnPed && petrolistPendingStage && !actionInProgress) {
+        if (hKeyJustPressed && petrolistNozzleOnPed && petrolistPendingStage && !actionInProgress$1) {
             if (!cachedTanker || !mp.vehicles.exists(cachedTanker)) {
                 showPetrolistError('Nu am gasit cisterna valida.');
             } else {
@@ -33984,9 +40228,9 @@ var ClientApp = (function (exports) {
                 if (promptDist > 5.0) {
                     showPetrolistError('Apropie-te de spatele cisternei pentru a atasa furtunul.');
                 } else {
-                    actionInProgress = true;
+                    actionInProgress$1 = true;
                     attachNozzleToVehicleAndBegin(cachedTanker).finally(()=>{
-                        actionInProgress = false;
+                        actionInProgress$1 = false;
                     });
                 }
             }
@@ -34041,7 +40285,7 @@ var ClientApp = (function (exports) {
         if ((session.stage === 'to_station' || session.stage === 'unloading') && session.station) {
             drawWorldText(`~w~Destinatie: ~b~${session.station.name}`, target.x, target.y, target.z + 0.25);
         }
-        if (!actionInProgress && dist <= INTERACT_DISTANCE) {
+        if (!actionInProgress$1 && dist <= INTERACT_DISTANCE) {
             drawWorldText(objectiveLabelByStage(), target.x, target.y, target.z + 0.05);
         }
     });
@@ -34051,6 +40295,30 @@ var ClientApp = (function (exports) {
     const RATE_PER_KM = 600.50;
     const BASE_FARE = 100.50;
     const MAX_PATH_MULTIPLIER = 1.5; // Maximum allowable extra distance over straight line
+    const ALLOWED_TAXI_MODELS = new Set([
+        mp.game.joaat('taxi'),
+        mp.game.joaat('priustaxi')
+    ]);
+    function isAllowedTaxiVehicle(vehicle) {
+        return Boolean(vehicle && ALLOWED_TAXI_MODELS.has(Number(vehicle.model)));
+    }
+    function getFreePassengerSeat(vehicle) {
+        const passengerSeats = [
+            0,
+            1,
+            2
+        ];
+        for (const seat of passengerSeats){
+            try {
+                const pedInSeat = vehicle.getPedInSeat(seat);
+                if (!pedInSeat || pedInSeat === 0) return seat;
+            } catch (e) {
+            // ignore seat read failures
+            }
+        }
+        // Fallback to front passenger if all appear occupied.
+        return 0;
+    }
     // --- Ped Spawning Handler ---
     mp.events.add('taxi:spawnCustomer', (pedId, x, y, z, heading, pedModel, scenario)=>{
         // Find the ped by remote ID
@@ -34108,8 +40376,8 @@ var ClientApp = (function (exports) {
             }
             const player = mp.players.local;
             const vehicle = player.vehicle;
-            // Check if player is in a taxi
-            if (vehicle && mp.game.joaat('taxi') === vehicle.model) {
+            // Check if player is in an allowed taxi job vehicle.
+            if (isAllowedTaxiVehicle(vehicle)) {
                 const pedPos = currentRide.ped.position;
                 const vehPos = vehicle.position;
                 const dist = mp.game.system.vdist(pedPos.x, pedPos.y, pedPos.z, vehPos.x, vehPos.y, vehPos.z);
@@ -34125,11 +40393,12 @@ var ClientApp = (function (exports) {
     function makePedEnterVehicle(vehicle) {
         if (!currentRide || !currentRide.ped) return;
         const ped = currentRide.ped;
+        const seat = getFreePassengerSeat(vehicle);
         // Clear any existing tasks
         mp.game.ai.clearPedTasksImmediately(ped.handle);
-        // Task ped to enter vehicle (seat -2 = any passenger seat)
+        // Task ped to enter a currently free passenger seat.
         //@ts-ignore
-        mp.game.ai.taskEnterVehicle(ped.handle, vehicle.handle, -1, 2, 2.0, 1, "");
+        mp.game.ai.taskEnterVehicle(ped.handle, vehicle.handle, 5000, seat, 2.0, 1, "");
         // Make ped say something
         playPedVoiceLine(ped, "GENERIC_HI", "SPEECH_PARAMS_FORCE");
         // Remove pickup blip
@@ -34139,6 +40408,15 @@ var ClientApp = (function (exports) {
         }
         // Wait for ped to enter, then start ride
         setTimeout(()=>{
+            try {
+                const pedInSeat = vehicle.getPedInSeat(seat);
+                if (!pedInSeat || pedInSeat !== ped.handle) {
+                    // Fallback for pathfinding hiccups near parked vehicles.
+                    ped.taskWarpIntoVehicle(vehicle.handle, seat);
+                }
+            } catch (e) {
+            // ignore
+            }
             startRide(vehicle);
         }, 3000);
     }
@@ -35443,20 +41721,485 @@ var ClientApp = (function (exports) {
         Job.Initialize();
     });
 
+    const PlantFieldZones = [
+        {
+            id: 'camptutun1',
+            name: 'Camp Tutun 1',
+            points: [
+                {
+                    x: 1829.84,
+                    y: 4809.39
+                },
+                {
+                    x: 1891.60,
+                    y: 4869.24
+                },
+                {
+                    x: 1900.99,
+                    y: 4889.02
+                },
+                {
+                    x: 1928.03,
+                    y: 4917.29
+                },
+                {
+                    x: 1931.48,
+                    y: 4920.99
+                },
+                {
+                    x: 1933.39,
+                    y: 4920.81
+                },
+                {
+                    x: 1937.14,
+                    y: 4917.65
+                },
+                {
+                    x: 1960.37,
+                    y: 4893.76
+                },
+                {
+                    x: 1982.46,
+                    y: 4870.56
+                },
+                {
+                    x: 1984.79,
+                    y: 4866.73
+                },
+                {
+                    x: 1947.22,
+                    y: 4828.31
+                },
+                {
+                    x: 1910.44,
+                    y: 4791.95
+                },
+                {
+                    x: 1885.86,
+                    y: 4775.02
+                },
+                {
+                    x: 1876.62,
+                    y: 4768.71
+                },
+                {
+                    x: 1874.56,
+                    y: 4767.01
+                }
+            ],
+            minZ: 40.96,
+            maxZ: 62.96
+        },
+        {
+            id: 'camptutun2',
+            name: 'Camp Tutun 2',
+            points: [
+                {
+                    x: 1976.20,
+                    y: 4901.01
+                },
+                {
+                    x: 2005.99,
+                    y: 4930.22
+                },
+                {
+                    x: 2044.86,
+                    y: 4969.45
+                },
+                {
+                    x: 2070.06,
+                    y: 4945.40
+                },
+                {
+                    x: 2096.89,
+                    y: 4918.50
+                },
+                {
+                    x: 2070.19,
+                    y: 4891.07
+                },
+                {
+                    x: 2055.23,
+                    y: 4875.85
+                },
+                {
+                    x: 2030.56,
+                    y: 4850.18
+                }
+            ],
+            minZ: 11.88,
+            maxZ: 63.88
+        },
+        {
+            id: 'camptutun3',
+            name: 'Camp Tutun 3',
+            points: [
+                {
+                    x: 2076.09,
+                    y: 5184.32
+                },
+                {
+                    x: 2084.48,
+                    y: 5199.05
+                },
+                {
+                    x: 2092.25,
+                    y: 5203.54
+                },
+                {
+                    x: 2108.92,
+                    y: 5210.50
+                },
+                {
+                    x: 2130.49,
+                    y: 5213.61
+                },
+                {
+                    x: 2152.51,
+                    y: 5215.56
+                },
+                {
+                    x: 2170.04,
+                    y: 5211.05
+                },
+                {
+                    x: 2192.81,
+                    y: 5204.65
+                },
+                {
+                    x: 2221.32,
+                    y: 5193.87
+                },
+                {
+                    x: 2229.23,
+                    y: 5189.43
+                },
+                {
+                    x: 2256.29,
+                    y: 5176.83
+                },
+                {
+                    x: 2275.90,
+                    y: 5171.86
+                },
+                {
+                    x: 2289.62,
+                    y: 5170.48
+                },
+                {
+                    x: 2298.47,
+                    y: 5171.95
+                },
+                {
+                    x: 2304.57,
+                    y: 5169.95
+                },
+                {
+                    x: 2309.71,
+                    y: 5163.23
+                },
+                {
+                    x: 2320.25,
+                    y: 5149.80
+                },
+                {
+                    x: 2330.48,
+                    y: 5142.16
+                },
+                {
+                    x: 2346.67,
+                    y: 5125.48
+                },
+                {
+                    x: 2356.32,
+                    y: 5115.63
+                },
+                {
+                    x: 2345.99,
+                    y: 5104.74
+                },
+                {
+                    x: 2324.71,
+                    y: 5087.41
+                },
+                {
+                    x: 2291.95,
+                    y: 5054.90
+                },
+                {
+                    x: 2266.96,
+                    y: 5033.04
+                },
+                {
+                    x: 2257.36,
+                    y: 5025.37
+                },
+                {
+                    x: 2245.43,
+                    y: 5038.30
+                },
+                {
+                    x: 2225.01,
+                    y: 5021.19
+                }
+            ],
+            minZ: 11.59,
+            maxZ: 216.59
+        }
+    ];
+    Object.fromEntries(PlantFieldZones.map((zone)=>[
+            zone.id,
+            zone
+        ]));
+
+    const plantsById = new Map();
+    const pendingPlacementOffsetByObjectRemoteId = new Map();
+    let lastPlantsPayloadJson = null;
+    let actionInProgress = false;
+    let debugModeEnabled = false;
+    const DEFAULT_UI_DISTANCE = 3.0;
+    const UI_WORLD_Z_OFFSET = 0.2;
+    function parsePlantPayload(raw) {
+        try {
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (!parsed || !parsed.id || !parsed.position) return null;
+            return parsed;
+        } catch  {
+            return null;
+        }
+    }
+    function sendProjectedPlantsToNui(payload) {
+        const payloadJson = JSON.stringify(payload);
+        if (payloadJson === lastPlantsPayloadJson) return;
+        lastPlantsPayloadJson = payloadJson;
+        NUI.call('Hud:PlantsUpdate', payloadJson);
+    }
+    function collectProjectedPlants() {
+        const player = mp.players.local;
+        if (!player) return [];
+        const projected = [];
+        for (const plant of plantsById.values()){
+            if (Number(plant.dimension || 0) !== Number(player.dimension || 0)) continue;
+            const uiDistance = Number(plant.uiDistance || DEFAULT_UI_DISTANCE);
+            const dist = Math.hypot(player.position.x - plant.position.x, player.position.y - plant.position.y, player.position.z - plant.position.z);
+            if (dist > uiDistance) continue;
+            const worldPos = new mp.Vector3(plant.position.x, plant.position.y, plant.position.z + UI_WORLD_Z_OFFSET);
+            const screenPos = mp.game.graphics.world3dToScreen2d(worldPos);
+            if (!screenPos || !Number.isFinite(screenPos.x) || !Number.isFinite(screenPos.y)) continue;
+            if (screenPos.x <= 0 || screenPos.x >= 1 || screenPos.y <= 0 || screenPos.y >= 1) continue;
+            projected.push({
+                ...plant,
+                screenX: screenPos.x,
+                screenY: screenPos.y,
+                distance: dist,
+                canInteract: dist <= Number(plant.interactionDistance || 2.0)
+            });
+        }
+        return projected;
+    }
+    function startTreatment(plantId, type, durationMs) {
+        if (actionInProgress) return;
+        actionInProgress = true;
+        const label = type === 'water' ? 'Uzi planta' : 'Fertilizezi planta';
+        playSyncedAnimation(mp.players.local, 'mini@repair', 'fixing_a_player', 8.0, 8.0, durationMs, 49, 0, false, false, false);
+        ProgressBar.start(label, durationMs, (success)=>{
+            stopAnim();
+            if (success) {
+                mp.events.callRemote('plants:completeTreatment', plantId, type);
+            } else {
+                mp.events.callRemote('plants:cancelTreatment');
+            }
+            actionInProgress = false;
+        }, true);
+    }
+    function startPlanting(durationMs) {
+        if (actionInProgress) return;
+        actionInProgress = true;
+        playSyncedAnimation(mp.players.local, 'mini@repair', 'fixing_a_player', 8.0, 8.0, durationMs, 49, 0, false, false, false);
+        ProgressBar.start('Plantezi seminte', durationMs, (success)=>{
+            stopAnim();
+            if (success) {
+                mp.events.callRemote('plants:completePlanting');
+            } else {
+                mp.events.callRemote('plants:cancelPlanting');
+            }
+            actionInProgress = false;
+        }, true);
+    }
+    async function forceObjectGroundPlacement(object, zOffset = 0) {
+        for(let i = 0; i < 12; i++){
+            try {
+                if (mp.objects.exists(object) && object.handle !== 0) {
+                    mp.game.object.placeOnGroundProperly(object.handle);
+                    if (zOffset > 0) {
+                        const pos = object.position;
+                        // Apply offset after placing on ground
+                        object.setCoordsNoOffset(pos.x, pos.y, pos.z - zOffset, false, false, false);
+                    }
+                }
+                if (mp.objects.exists(object) && typeof object.setOnGroundProperly === 'function') {
+                    object.setOnGroundProperly();
+                }
+            } catch  {
+            // keep trying on next frame
+            }
+            await mp.game.waitAsync(40); // slightly longer wait for collision loading
+        }
+    }
+    function normalizeFinalStageOffset(finalStageZOffsetOrFlag) {
+        return typeof finalStageZOffsetOrFlag === 'number' ? Math.max(0, Number(finalStageZOffsetOrFlag || 0)) : finalStageZOffsetOrFlag ? 1.0 : 0;
+    }
+    async function finalizeObjectPlacement(objectRemoteId, finalStageZOffsetOrFlag = false) {
+        let object = mp.objects.atRemoteId(Number(objectRemoteId));
+        let retries = 0;
+        while((!object || object.handle === 0) && retries < 50){
+            await mp.game.waitAsync(50);
+            object = mp.objects.atRemoteId(Number(objectRemoteId));
+            retries++;
+        }
+        if (!object || object.handle === 0) return false;
+        try {
+            const finalStageZOffset = normalizeFinalStageOffset(finalStageZOffsetOrFlag);
+            await forceObjectGroundPlacement(object, finalStageZOffset);
+            return true;
+        } catch (error) {
+            mp.console.logWarning(`[PLANTS] finalizeObjectPlacement failed: ${String(error)}`);
+            return false;
+        }
+    }
+    function drawDebugFields() {
+        if (!debugModeEnabled) return;
+        const player = mp.players.local;
+        if (!player) return;
+        for (const zone of PlantFieldZones){
+            const points = zone.points;
+            if (points.length < 2) continue;
+            for(let i = 0; i < points.length; i++){
+                const current = points[i];
+                const next = points[(i + 1) % points.length];
+                const from = new mp.Vector3(current.x, current.y, zone.minZ + 0.25);
+                const to = new mp.Vector3(next.x, next.y, zone.minZ + 0.25);
+                const distance = player.dist(from);
+                if (distance <= 250) {
+                    mp.game.graphics.drawLine(from.x, from.y, from.z, to.x, to.y, to.z, 0, 200, 255, 180);
+                }
+            }
+        }
+    }
+    mp.events.add('Core:PlayerReady', ()=>{
+        mp.events.callRemote('plants:requestSync');
+    });
+    mp.events.add('plants:syncAll', (payload)=>{
+        try {
+            const list = typeof payload === 'string' ? JSON.parse(payload) : payload;
+            plantsById.clear();
+            if (Array.isArray(list)) {
+                for (const rawPlant of list){
+                    const plant = parsePlantPayload(rawPlant);
+                    if (!plant) continue;
+                    plantsById.set(String(plant.id), plant);
+                }
+            }
+        } catch  {
+        // ignore malformed sync payload
+        }
+    });
+    mp.events.add('plants:add', (payload)=>{
+        const plant = parsePlantPayload(payload);
+        if (!plant) return;
+        plantsById.set(String(plant.id), plant);
+    });
+    mp.events.add('plants:update', (payload)=>{
+        const plant = parsePlantPayload(payload);
+        if (!plant) return;
+        plantsById.set(String(plant.id), plant);
+    });
+    mp.events.add('plants:remove', (plantId)=>{
+        plantsById.delete(String(plantId));
+    });
+    mp.events.add('plants:client:startTreatment', (plantId, type, durationMs)=>{
+        startTreatment(String(plantId), type, Number(durationMs || 5000));
+    });
+    mp.events.add('plants:client:startPlanting', (durationMs)=>{
+        startPlanting(Number(durationMs || 10000));
+    });
+    mp.events.add('plants:client:finalizeObjectPlacement', (objectRemoteId, finalStageZOffsetOrFlag)=>{
+        const normalizedRemoteId = Number(objectRemoteId);
+        if (!Number.isFinite(normalizedRemoteId) || normalizedRemoteId < 0) return;
+        if (pendingPlacementOffsetByObjectRemoteId.has(normalizedRemoteId)) return;
+        const normalizedOffset = normalizeFinalStageOffset(finalStageZOffsetOrFlag ?? false);
+        pendingPlacementOffsetByObjectRemoteId.set(normalizedRemoteId, normalizedOffset);
+        void finalizeObjectPlacement(normalizedRemoteId, normalizedOffset).then((success)=>{
+            if (success) {
+                pendingPlacementOffsetByObjectRemoteId.delete(normalizedRemoteId);
+            }
+        });
+    });
+    mp.events.add('entityStreamIn', (entity)=>{
+        if (!entity) return;
+        try {
+            // Handle Plants placement based on entity variables
+            if (entity.type === 'object' && entity.getVariable('isPlant')) {
+                const remoteId = Number(entity.remoteId);
+                if (Number.isFinite(remoteId) && remoteId >= 0 && !pendingPlacementOffsetByObjectRemoteId.has(remoteId)) {
+                    const zOffset = Number(entity.getVariable('plantZOffset') || 0);
+                    pendingPlacementOffsetByObjectRemoteId.set(remoteId, zOffset);
+                    void finalizeObjectPlacement(remoteId, zOffset).then((success)=>{
+                        if (success) {
+                            pendingPlacementOffsetByObjectRemoteId.delete(remoteId);
+                        }
+                    });
+                }
+                return;
+            }
+            if (!mp.objects.exists(entity)) return;
+        } catch  {
+            return;
+        }
+        const remoteId = Number(entity.remoteId);
+        if (!Number.isFinite(remoteId) || remoteId < 0) return;
+        if (pendingPlacementOffsetByObjectRemoteId.has(remoteId)) {
+            const pendingOffset = pendingPlacementOffsetByObjectRemoteId.get(remoteId);
+            if (typeof pendingOffset === 'number') {
+                void finalizeObjectPlacement(remoteId, pendingOffset).then((success)=>{
+                    if (success) {
+                        pendingPlacementOffsetByObjectRemoteId.delete(remoteId);
+                    }
+                });
+            }
+        }
+    });
+    mp.events.add('plants:client:setDebug', (enabled)=>{
+        debugModeEnabled = Boolean(enabled);
+    });
+    mp.events.add('Plants:UiAction', (plantId, action)=>{
+        mp.events.callRemote('plants:uiAction', String(plantId), String(action || ''));
+    });
+    mp.events.add('render', ()=>{
+        drawDebugFields();
+        sendProjectedPlantsToNui(collectProjectedPlants());
+    });
+
     // Export the PolyZone class so it can be imported and used in other scripts.
     class PolyZone {
         // ===================================================================
         //      EVENT EMITTER SYSTEM
         // ===================================================================
+        normalizeEvent(event) {
+            if (event === 'entered' || event === 'enter') return 'enter';
+            return 'exit';
+        }
         on(event, callback) {
-            if (!this.listeners[event]) {
-                this.listeners[event] = [];
+            const canonicalEvent = this.normalizeEvent(event);
+            if (!this.listeners[canonicalEvent]) {
+                this.listeners[canonicalEvent] = [];
             }
-            this.listeners[event]?.push(callback);
+            this.listeners[canonicalEvent]?.push(callback);
         }
         fire(event) {
-            if (this.listeners[event]) {
-                this.listeners[event]?.forEach((callback)=>callback());
+            const canonicalEvent = this.normalizeEvent(event);
+            if (this.listeners[canonicalEvent]) {
+                this.listeners[canonicalEvent]?.forEach((callback)=>callback());
             }
         }
         // ===================================================================
@@ -35517,7 +42260,11 @@ var ClientApp = (function (exports) {
             }
             return inside;
         }
+        isInside() {
+            return this.isPlayerInside;
+        }
         constructor(data){
+            this.fromDb = false;
             this.listeners = {};
             this.isPlayerInside = false;
             this.id = data.id;
@@ -35689,25 +42436,27 @@ var ClientApp = (function (exports) {
         if (type === 'max') zoneConfig.maxZ = pZ;
         syncConfigToUI();
     });
-    mp.events.add('PolyZoneWizard:Finish', (configStr, pointsStr)=>{
+    mp.events.add('PolyZoneWizard:Finish', (configStr, _pointsStr, saveToDbRaw)=>{
         try {
             const config = JSON.parse(configStr);
-            const pts = JSON.parse(pointsStr);
-            const finalZoneStr = `
-        new PolyZone({
-            id: "${config.name}",
-            name: "${config.name}",
-            points: [${pts.map((p)=>`new mp.Vector3(${p.x.toFixed(2)}, ${p.y.toFixed(2)}, 0)`).join(', ')}],
-            color: [${config.color.join(', ')}] as [number, number, number, number],
-            minZ: ${config.minZ.toFixed(2)},
-            maxZ: ${config.maxZ.toFixed(2)},
-            options: ${JSON.stringify(config.options)}
-        });`;
-            NUI.execute(`api.copyToClipboard(\`${finalZoneStr.replace(/`/g, '\\`')}\`)`);
-            Chat.AddMessage(`~g~PolyZone code copied to clipboard!`, 'system');
-            // Send to server to save directly
-            mp.events.callRemote('PolyZone:SaveToDB', JSON.stringify({
-                id: config.id || config.name,
+            const saveToDb = saveToDbRaw === undefined ? true : Boolean(saveToDbRaw);
+            // Use creationPoints directly — it's the authoritative source on the client.
+            // The NUI sends back JSON.stringify(points.value) as the second arg, but that
+            // Vue-managed array can be stale/empty if the sync round-trip missed a tick.
+            const pts = creationPoints.map((p)=>({
+                    x: p.x,
+                    y: p.y,
+                    z: p.z
+                }));
+            if (!pts.length) {
+                Chat.AddMessage(`~r~PolyZone export failed: no points recorded.`, 'system');
+                return;
+            }
+            // Send structured data to server — server will build the code string.
+            // We do NOT build the code string on the client because when there are many
+            // points the resulting string can exceed RAGE:MP's event argument size limit,
+            // causing silent truncation mid-way through the points array.
+            mp.events.callRemote('PolyZone:ExportCodeToFile', JSON.stringify({
                 name: config.name,
                 points: pts,
                 color: config.color,
@@ -35715,6 +42464,21 @@ var ClientApp = (function (exports) {
                 maxZ: config.maxZ,
                 options: config.options
             }));
+            Chat.AddMessage(`~g~PolyZone export requested (server file).`, 'system');
+            if (saveToDb) {
+                // Send to server to save directly
+                mp.events.callRemote('PolyZone:SaveToDB', JSON.stringify({
+                    id: config.id || config.name,
+                    name: config.name,
+                    points: pts,
+                    color: config.color,
+                    minZ: config.minZ,
+                    maxZ: config.maxZ,
+                    options: config.options
+                }));
+            } else {
+                Chat.AddMessage(`~b~Export only: DB save skipped.`, 'system');
+            }
             closeWizard();
         } catch  {}
     });
@@ -35768,9 +42532,12 @@ var ClientApp = (function (exports) {
     mp.events.add('PolyZone:LoadInitial', (zonesStr)=>{
         try {
             const zones = JSON.parse(zonesStr);
-            // Wipe existing to prevent double load if this is called multiple times
-            PolyZone.zones = [];
-            zones.forEach((data)=>new PolyZone(data));
+            // Only remove DB-loaded zones — preserve hardcoded zones created in code
+            PolyZone.zones = PolyZone.zones.filter((z)=>!z.fromDb);
+            zones.forEach((data)=>{
+                const zone = new PolyZone(data);
+                zone.fromDb = true;
+            });
             mp.console.logInfo(`Loaded ${zones.length} PolyZones from Database.`);
         } catch  {}
     });
@@ -35782,7 +42549,8 @@ var ClientApp = (function (exports) {
             if (existingIdx !== -1) {
                 PolyZone.zones.splice(existingIdx, 1);
             }
-            new PolyZone(data);
+            const zone = new PolyZone(data);
+            zone.fromDb = true;
         } catch  {}
     });
     mp.events.add('PolyZone:Remove', (zoneId)=>{
@@ -36287,166 +43055,6 @@ var ClientApp = (function (exports) {
             });
         });
         NUI.call('AFK:Labels', JSON.stringify(afkLabels));
-    });
-
-    let speedCams = [
-        {
-            "name": "camere",
-            "x": -70.50556945800781,
-            "y": -935.535400390625,
-            "z": 40.25206756591797,
-            "heading": -112.40243530273438,
-            "timestamp": "2026-03-03T21:01:03.720Z"
-        },
-        {
-            "name": "camere",
-            "x": 225.56533813476562,
-            "y": -1041.855712890625,
-            "z": 38.906211853027344,
-            "heading": 68.44022369384766,
-            "timestamp": "2026-03-03T21:01:09.457Z"
-        },
-        {
-            "name": "camere",
-            "x": 404.7379455566406,
-            "y": -577.6392211914062,
-            "z": 35.32677459716797,
-            "heading": -26.332727432250977,
-            "timestamp": "2026-03-03T21:01:13.733Z"
-        },
-        {
-            "name": "camere",
-            "x": 65.90819549560547,
-            "y": -679.029052734375,
-            "z": 53.53496170043945,
-            "heading": 156.66998291015625,
-            "timestamp": "2026-03-03T21:01:19.946Z"
-        },
-        {
-            "name": "camere",
-            "x": -260.07171630859375,
-            "y": -660.8361206054688,
-            "z": 47.717132568359375,
-            "heading": 86.22483825683594,
-            "timestamp": "2026-03-03T21:01:23.208Z"
-        },
-        {
-            "name": "camere",
-            "x": -686.5942993164062,
-            "y": -654.4134521484375,
-            "z": 41.63749694824219,
-            "heading": 89.22140502929688,
-            "timestamp": "2026-03-03T21:01:25.791Z"
-        },
-        {
-            "name": "camere",
-            "x": -1075.885498046875,
-            "y": -755.6139526367188,
-            "z": 29.235788345336914,
-            "heading": 134.94342041015625,
-            "timestamp": "2026-03-03T21:01:28.805Z"
-        },
-        {
-            "name": "camere",
-            "x": -1386.9083251953125,
-            "y": -392.9796447753906,
-            "z": 49.210784912109375,
-            "heading": -64.58910369873047,
-            "timestamp": "2026-03-03T21:01:37.133Z"
-        },
-        {
-            "name": "camere",
-            "x": -941.8915405273438,
-            "y": -148.3377227783203,
-            "z": 49.2630615234375,
-            "heading": -61.306068420410156,
-            "timestamp": "2026-03-03T21:01:42.624Z"
-        },
-        {
-            "name": "camere",
-            "x": -358.8450927734375,
-            "y": -11.817115783691406,
-            "z": 52.281978607177734,
-            "heading": -105.19462585449219,
-            "timestamp": "2026-03-03T21:01:47.090Z"
-        },
-        {
-            "name": "camere",
-            "x": -51.37820816040039,
-            "y": -121.806884765625,
-            "z": 70.50106811523438,
-            "heading": -110.07623291015625,
-            "timestamp": "2026-03-03T21:01:49.790Z"
-        },
-        {
-            "name": "camere",
-            "x": 387.8416442871094,
-            "y": -280.40789794921875,
-            "z": 63.40594482421875,
-            "heading": -109.58921813964844,
-            "timestamp": "2026-03-03T21:01:52.115Z"
-        },
-        {
-            "name": "camere",
-            "x": 602.5653076171875,
-            "y": -373.17669677734375,
-            "z": 49.639095306396484,
-            "heading": -114.6197738647461,
-            "timestamp": "2026-03-03T21:01:54.194Z"
-        },
-        {
-            "name": "camere",
-            "x": -28.57219696044922,
-            "y": 261.585205078125,
-            "z": 111.97747039794922,
-            "heading": 95.3405990600586,
-            "timestamp": "2026-03-03T21:02:05.069Z"
-        },
-        {
-            "name": "camere",
-            "x": -435.968505859375,
-            "y": 243.8950653076172,
-            "z": 89.07234191894531,
-            "heading": 78.94824981689453,
-            "timestamp": "2026-03-03T21:02:07.989Z"
-        },
-        {
-            "name": "camere",
-            "x": -1816.801025390625,
-            "y": 754.8724365234375,
-            "z": 140.2021942138672,
-            "heading": -50.32246780395508,
-            "timestamp": "2026-03-03T21:02:17.731Z"
-        }
-    ];
-    let speedColshapes = [];
-    mp.events.add('Core:PlayerReady', ()=>{
-        speedCams.forEach((cam)=>{
-            let shape = mp.colshapes.newCircle(cam.x, cam.y, 50);
-            speedColshapes.push(shape);
-            blipManager.createBlip('Camera Radar', new mp.Vector3(cam.x, cam.y, cam.z), 184, 1, 0.3, true);
-        });
-    });
-    let SPEED_THRESHOLD_KMH = 120;
-    let PRICE_PER_ONEHUNDRED = 2000;
-    mp.events.add('playerEnterColshape', (shape)=>{
-        if (speedColshapes.includes(shape)) {
-            let player = mp.players.local;
-            // 2. Verificăm dacă jucătorul este la volanul unui vehicul
-            if (player.vehicle && player.vehicle.getPedInSeat(-1) === player.handle) {
-                // 3. Calculăm viteza în KM/H
-                let velocity = player.vehicle.getSpeed();
-                let curSpeedKmh = Math.floor(velocity * 3.6);
-                if (curSpeedKmh > SPEED_THRESHOLD_KMH) {
-                    // Calculăm amenda bazat pe diferența de viteză
-                    let speedDiff = curSpeedKmh - SPEED_THRESHOLD_KMH;
-                    let fine = Math.floor(speedDiff / 10) * (PRICE_PER_ONEHUNDRED / 10); // Exemplu ajustat
-                    mp.events.callRemote('SpeedCam:Fine', fine);
-                }
-            }
-        }
-    });
-    mp.events.add('playerExitColshape', (shape)=>{
     });
 
     // ============================================================
@@ -37619,11 +44227,58 @@ var ClientApp = (function (exports) {
     const DISCORD_CLIENT_ID = '1408902610034888744';
     let isUiReady = false;
     let pendingAuthData = null;
+    const escapeForJsSingleQuote = (value)=>{
+        return String(value || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    };
+    const getRememberStore = ()=>{
+        try {
+            const storage = mp?.storage;
+            if (!storage || !storage.data) return {};
+            const current = storage.data.authRemember;
+            if (!current || typeof current !== 'object') {
+                storage.data.authRemember = {};
+                return storage.data.authRemember;
+            }
+            return current;
+        } catch  {
+            return {};
+        }
+    };
+    const loadRememberedPassword = (username)=>{
+        try {
+            if (!username) return '';
+            const store = getRememberStore();
+            return typeof store[username] === 'string' ? store[username] : '';
+        } catch  {
+            return '';
+        }
+    };
+    const persistRememberedPassword = (username, password, remember)=>{
+        try {
+            if (!username) return;
+            const storage = mp?.storage;
+            if (!storage || !storage.data) return;
+            const store = getRememberStore();
+            if (remember && password) {
+                store[username] = password;
+            } else {
+                delete store[username];
+            }
+            storage.data.authRemember = store;
+            if (typeof storage.flush === 'function') {
+                storage.flush();
+            }
+        } catch  {
+        // Keep auth flow working even if storage is unavailable.
+        }
+    };
     function showAuthUi(username, isLogin, isDiscordLinked) {
         mp.gui.chat.show(false);
         mp.game.ui.displayRadar(false);
         NUI.SetFocus(true, true);
-        const safeUsername = username ? username.replace(/'/g, "\\'") : '';
+        const safeUsername = escapeForJsSingleQuote(username || '');
+        const rememberedPassword = loadRememberedPassword(username || '');
+        const safeRememberedPassword = escapeForJsSingleQuote(rememberedPassword);
         mp.players.local.freezePosition(true);
         NUI.execute(`
         if (window.authApp) {
@@ -37631,6 +44286,7 @@ var ClientApp = (function (exports) {
             if (window.authApp.setUsername) window.authApp.setUsername('${safeUsername}');
             if (window.authApp.setMode) window.authApp.setMode(${isLogin});
             if (window.authApp.setDiscordLinked) window.authApp.setDiscordLinked(${isDiscordLinked});
+			if (window.authApp.setRememberedPassword) window.authApp.setRememberedPassword('${safeRememberedPassword}');
         }
         // Auto-fill username fallback
         setTimeout(() => {
@@ -37673,6 +44329,9 @@ var ClientApp = (function (exports) {
     });
     mp.events.add('Auth:Register', (data)=>{
         mp.events.callRemote('Auth:Register', data);
+    });
+    mp.events.add('Auth:RememberState', (username, password, remember)=>{
+        persistRememberedPassword(String(username || ''), String(password || ''), Boolean(remember));
     });
     mp.events.add('Auth:Success', ()=>{
         // Close UI

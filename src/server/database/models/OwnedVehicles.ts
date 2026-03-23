@@ -93,6 +93,11 @@ export const OwnedVehicle = sequelize.define('OwnedVehicle', {
         allowNull: false,
         defaultValue: true
     },
+    favorite: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false
+    },
     expireTimestamp: {
         type: DataTypes.BIGINT,
         allowNull: true,

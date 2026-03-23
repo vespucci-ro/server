@@ -6,9 +6,35 @@ type VoiceState = {
 	phoneCall?: boolean; // true if in phone call (isolates from proximity)
 };
 
+const DEFAULT_VOICE_STATE: VoiceState = { mode: 'proximity', range: 8 };
+
+const ensureVoiceState = (player: PlayerMp): VoiceState => {
+	const current = player.getVariable('voiceState') as VoiceState | undefined;
+	if (!current || !current.mode) {
+		player.setVariable('voiceState', DEFAULT_VOICE_STATE);
+		return DEFAULT_VOICE_STATE;
+	}
+	return current;
+};
+
 mp.events.add('playerJoin', (player: PlayerMp) => {
-	const defaultState: VoiceState = { mode: 'proximity', range: 8 };
-	player.setVariable('voiceState', defaultState);
+	ensureVoiceState(player);
+});
+
+mp.events.add('Core:PlayerReady', (player: PlayerMp) => {
+	ensureVoiceState(player);
+});
+
+mp.events.add('playerSpawn', (player: PlayerMp) => {
+	ensureVoiceState(player);
+});
+
+mp.events.add('voice.ensureState', (player: PlayerMp) => {
+	ensureVoiceState(player);
+});
+
+mp.events.addProc('voice.getState', (player: PlayerMp) => {
+	return JSON.stringify(ensureVoiceState(player));
 });
 
 mp.events.add('voice.requestSetState', (player: PlayerMp, stateRaw: any) => {

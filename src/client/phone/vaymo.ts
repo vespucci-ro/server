@@ -70,6 +70,14 @@ let currentDestination: { x: number; y: number; z: number } | null = null;
 let currentModel: string | null = null;
 let currentDriveSpeed: number | null = null;
 
+const requestWaymoServerCleanup = () => {
+	try {
+		mp.events.callRemote('waymo:cleanup');
+	} catch (e) {
+		// ignore
+	}
+};
+
 const clearRideState = (notify: boolean) => {
 	pendingComeAt = null;
 	currentDestination = null;
@@ -176,6 +184,7 @@ mp.events.add('phone:vaymo:call', () => {
 	} catch (e) {
 		// ignore
 	}
+	requestWaymoServerCleanup();
 	pendingComeAt = mp.players.local.position;
 	currentState = 'select';
 	sendToUI('phone:vaymo:state', { state: 'select' });
@@ -209,6 +218,7 @@ mp.events.add('phone:vaymo:setDestination', (payloadJson: string) => {
 			} catch (e) {
 				// ignore
 			}
+			requestWaymoServerCleanup();
 
 			Core.callWaymo(comeAt, true, goTo, {
 				model: currentModel || undefined,
@@ -223,6 +233,7 @@ mp.events.add('phone:vaymo:setDestination', (payloadJson: string) => {
 
 mp.events.add('phone:vaymo:cancel', () => {
 	clearRideState(true);
+	requestWaymoServerCleanup();
 	const veh = mp.players.local.vehicle;
 	if (veh) {
 		try {
@@ -244,10 +255,12 @@ mp.events.add('phone:vaymo:cancel', () => {
 
 mp.events.add('phone:vaymo:finished', () => {
 	markRideFinished();
+	requestWaymoServerCleanup();
 });
 
 mp.events.add('phone:vaymo:failed', () => {
 	markRideFailed();
+	requestWaymoServerCleanup();
 });
 
 mp.events.add('waymo:vehicleSpawned', (vehicleId: number, _driverId?: number, _comeAtJson?: string, _goToJson?: string, _wait?: boolean, driveSpeed?: number) => {
@@ -292,6 +305,7 @@ mp.events.add('playerLeaveVehicle', (vehicle: VehicleMp) => {
 	if (!active || active !== vehicle) return;
 	if (currentState !== 'finished') {
 		clearRideState(true);
+		requestWaymoServerCleanup();
 	}
 });
 

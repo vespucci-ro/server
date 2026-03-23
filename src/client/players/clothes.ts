@@ -3,13 +3,6 @@ import { PlayerData } from "./data";
 
 mp.events.add('Core:PlayerReady', () => {
     mp.events.callRemote('Core:SetClothes')
-    setTimeout(() => {
-        mp.console.logInfo(`Restoring armor clothing if needed...`);
-        if (PlayerData.armor > 0) {
-            mp.console.logInfo(`Player has armor (${PlayerData.armor}), applying vest clothing...`);
-            mp.events.callRemote('sv:updateComponent', 9, 6, 0);
-        }
-    }, 3000);
 })
 
 // --- Clothing Toggle Logic ---
@@ -17,7 +10,7 @@ mp.events.add('Core:PlayerReady', () => {
 export const UndressValues = {
     ['mp_f_freemode_01']: {
         0: { value: 0 },
-        1: { value: -1, emote: { Dict: "mp_masks@standard_car@ds@", Anim: "put_on_mask", Move: 51, Dur: 800 } },
+        1: { value: 0, emote: { Dict: "mp_masks@standard_car@ds@", Anim: "put_on_mask", Move: 51, Dur: 800 } },
         2: { value: 0, emote: { Dict: "clothingtie", Anim: "check_out_a", Move: 51, Dur: 2000 } },
         3: { value: 15, emote: { Dict: "nmt_3_rcm-10", Anim: "cs_nigel_dual-10", Move: 51, Dur: 1200 } },
         4: { value: 14, emote: { Dict: "clothingshoes", Anim: "try_shoes_positive_a", Move: 51, Dur: 2000 } },
@@ -31,7 +24,7 @@ export const UndressValues = {
     },
     ['mp_m_freemode_01']: {
         0: { value: 0 },
-        1: { value: -1, emote: { Dict: "mp_masks@standard_car@ds@", Anim: "put_on_mask", Move: 51, Dur: 800 } },
+        1: { value: 0, emote: { Dict: "mp_masks@standard_car@ds@", Anim: "put_on_mask", Move: 51, Dur: 800 } },
         2: { value: 0, emote: { Dict: "clothingtie", Anim: "check_out_a", Move: 51, Dur: 2000 } },
         3: { value: 15, emote: { Dict: "nmt_3_rcm-10", Anim: "cs_nigel_dual-10", Move: 51, Dur: 1200 } },
         4: { value: 14, emote: { Dict: "clothingshoes", Anim: "try_shoes_positive_a", Move: 51, Dur: 2000 } },

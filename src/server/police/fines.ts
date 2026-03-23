@@ -16,8 +16,19 @@ mp.events.add('police:giveFine', async (officer: PlayerMp, targetRemoteId: numbe
         const officerData = await Core.GetPlayerData(officer);
         if (!officerData) return;
 
-        const policeResult = await isMemberOfFaction('Politia Romana', officerData.id);
-        if (!policeResult.isMember) {
+        const officerId = Number(officerData?.id ?? officer.getVariable('dbid') ?? 0);
+        let isPoliceOfficer = false;
+        if (officerId > 0) {
+            for (const factionName of ['Politia Romana', 'Politia Română']) {
+                const policeResult = await isMemberOfFaction(factionName, officerId);
+                if (policeResult?.isMember) {
+                    isPoliceOfficer = true;
+                    break;
+                }
+            }
+        }
+
+        if (!isPoliceOfficer) {
             return officer.call('Notifications:Show', ['error', 'Amendă', 'Nu ești în Poliția Română.']);
         }
 
@@ -25,6 +36,10 @@ mp.events.add('police:giveFine', async (officer: PlayerMp, targetRemoteId: numbe
         const target = mp.players.at(targetRemoteId);
         if (!target || !mp.players.exists(target)) {
             return officer.call('Notifications:Show', ['error', 'Amendă', 'Jucătorul nu a fost găsit.']);
+        }
+
+        if (target === officer) {
+            return officer.call('Notifications:Show', ['error', 'Amendă', 'Nu poți să te amendezi singur.']);
         }
 
         if (officer.dist(target.position) > 10) {

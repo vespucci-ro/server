@@ -299,6 +299,8 @@ onMounted(() => {
                 let rankString = 'Unknown';
                 if (typeof data.officer.rank === 'string') {
                     rankString = data.officer.rank;
+                } else if (typeof data.officer.rank === 'number') {
+                    rankString = String(data.officer.rank);
                 } else if (typeof data.officer.rank === 'object' && data.officer.rank !== null) {
                     // If it's an object, extract the label or name
                     rankString = data.officer.rank.label || data.officer.rank.name || 'Unknown';
@@ -836,6 +838,9 @@ function stopResize() {
 
 function closeMDT() {
     isVisible.value = false;
+    if (window.mp) {
+        mp.invoke('focus', false);
+    }
     showNotificationsPanel.value = false;
 
     // Clear map-related global markers so reopening MDT starts clean
@@ -976,9 +981,12 @@ function getBlipColor(colorId) {
 }
 
 function toggleDuty() {
-    if (mp && mp.events) {
-        mp.events.call('mdt:roster:toggleDuty');
-        // Don't toggle optimistically - wait for server response
+    if (window.mp) {
+        if (window.mp.events) {
+            window.mp.events.call('mdt:roster:toggleDuty');
+        } else {
+            window.mp.trigger('mdt:roster:toggleDuty');
+        }
     }
 }
 </script>

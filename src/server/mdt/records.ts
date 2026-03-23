@@ -3,9 +3,7 @@ import { PoliceLog } from '../database/models/PoliceLogs';
 import { Account } from '../database/models/Accounts';
 import { sequelize } from '../database';
 import { Players } from '../players/livecache';
-import { Faction } from '../database/models/Factions';
 import { isMemberOfFaction } from '../factions/index';
-import { Core } from '../core';
 
 export const RecordsManager = {
     // Get all records
@@ -35,7 +33,7 @@ export const RecordsManager = {
     // Search records by name + also search Account table for citizens
     searchRecords: async (query: string) => {
         try {
-            const { Op, literal } = require('sequelize');
+            const { Op } = require('sequelize');
 
             // 1. Search PoliceRecord
             const records = await PoliceRecord.findAll({
@@ -354,18 +352,32 @@ mp.events.addProc('mdt:checkAccess', async (player: PlayerMp) => {
         return JSON.stringify({ success: false, isPolice: false, message: 'Not a police officer' });
     }
 
-    // Get rank name from faction directly
+    // Resolve rank name robustly (rank can be id/object/string depending on source).
     let rankName: string = 'Unknown';
     let status = 'OFF_DUTY';
 
     if (factionResult.faction && factionResult.memberData) {
         const ranks = (factionResult.faction as any).ranks || [];
-        const memberRank = factionResult.memberData.rank;
-        const rank = ranks.find((r: any) => r.id === memberRank);
-        // Ensure we extract only the string, not the object
-        if (rank) {
-            rankName = String(rank.label || rank.name || 'Unknown');
+        const memberRankRaw = factionResult.memberData.rank;
+        const memberRankId = Number(
+            typeof memberRankRaw === 'object' && memberRankRaw !== null
+                ? memberRankRaw.id
+                : memberRankRaw
+        );
+        const rank = Number.isFinite(memberRankId)
+            ? ranks.find((r: any) => Number(r?.id) === memberRankId)
+            : null;
+
+        if (rank?.label || rank?.name) {
+            rankName = String(rank.label || rank.name);
+        } else if (typeof memberRankRaw === 'object' && memberRankRaw !== null) {
+            rankName = String(memberRankRaw.label || memberRankRaw.name || rankName);
+        } else if (typeof factionResult.memberData.rankName === 'string' && factionResult.memberData.rankName.trim()) {
+            rankName = factionResult.memberData.rankName.trim();
+        } else if (typeof playerData.factionRankName === 'string' && playerData.factionRankName.trim()) {
+            rankName = playerData.factionRankName.trim();
         }
+
         status = factionResult.memberData.status || 'OFF_DUTY';
         console.log('[MDT SERVER] Found rank from faction:', rankName, 'status:', status);
     }

@@ -3,6 +3,7 @@ import { NUI } from "@/nui/browser";
 import { getRadioState } from "@/inventory/radio";
 import { Keybinds } from "@/keybinds";
 import { Key } from "@/miscs/enums";
+import { Chat } from "@/nui/chat";
 
 mp.events.add('Core:PlayerReady', () => {
 	mp.voiceChat.muted = true;
@@ -12,8 +13,39 @@ mp.events.add('Core:PlayerReady', () => {
 const VoiceRanges = [3, 8, 15];
 let currentRangeIndex = 1;
 
+const clamp = (value: number, min: number, max: number): number => {
+	return Math.max(min, Math.min(max, value));
+};
+
+const getMaxVolumeForRange = (range: number): number => {
+	// 3m -> 1.0, 8m -> 2.66, 15m -> 5.0
+	return clamp(range / VoiceRanges[0], 1.0, 5.0);
+};
+
+const getProximityVolume = (distance: number, range: number): number => {
+	if (range <= 0 || distance >= range) return 0.0;
+	const maxVolume = getMaxVolumeForRange(range);
+	return clamp((1 - distance / range) * maxVolume, 0.0, 5.0);
+};
+
 let localIsRadioTransmitting = false;
 let localIsNormalTransmitting = false;
+let lastEnsureStateAt = 0;
+
+const tryEnsureVoiceState = () => {
+	const now = Date.now();
+	if (now - lastEnsureStateAt < 2000) return;
+	lastEnsureStateAt = now;
+	mp.events.callRemote('voice.ensureState');
+};
+
+const safeReloadVoiceEngine = () => {
+	try {
+		mp.voiceChat.cleanupAndReload(true, true, true);
+	} catch {
+		// Ignore - not all clients expose cleanupAndReload reliably.
+	}
+};
 
 // Keybinds
 
@@ -34,6 +66,11 @@ Keybinds.register('Voice Talk OFF', false, () => {
 
 Keybinds.register('Radio Talk On', true, () => {
 	if (!getRadioState().isConnected) return;
+	const state = mp.players.local.getVariable('voiceState') as VoiceState | undefined;
+	if (!state) {
+		tryEnsureVoiceState();
+	}
+	safeReloadVoiceEngine();
 	mp.voiceChat.muted = false;
 	localIsRadioTransmitting = true;
 	updateVoiceListeners();
@@ -70,6 +107,15 @@ Keybinds.register('Raza voce', true, () => {
 	NUI.call('hud:updateVoiceRange', currentRangeIndex);
 
 }, Key.Z, true)
+
+Chat.RegisterCommand('reloadvoice', () => {
+	try {
+		mp.voiceChat.cleanupAndReload(true, true, true);
+		Chat.AddMessage('Voice chat reloaded.', 'success');
+	} catch (e) {
+		Chat.AddMessage('Failed to reload voice chat.', 'error');
+	}
+}, 0);
 
 const talkingPlayers = new Set<PlayerMp>();
 
@@ -121,11 +167,13 @@ const speakerSources = new Map<number, number>(); // remoteId -> posRemoteId
 mp.events.add('voice:startCall', (partnerRemoteId: number) => {
 	const partner = mp.players.atRemoteId(partnerRemoteId);
 	if (!partner || partner === mp.players.local) return;
+	safeReloadVoiceEngine();
 	activeCallPartner = partner;
 	isSpeakerOn = false;
 	partner.voiceAutoVolume = false;
 	partner.voice3d = false;
 	partner.voiceVolume = 4;
+	updateVoiceListeners();
 });
 
 mp.events.add('voice:toggleSpeaker', (_partnerRemoteId: number, state: boolean) => {
@@ -146,6 +194,7 @@ mp.events.add('voice:endCall', () => {
 		activeCallPartner = null;
 	}
 	isSpeakerOn = false;
+	updateVoiceListeners();
 });
 
 mp.events.add('client.phone.addSpeakerVoice', (remoteId: number, posRemoteId: number) => {
@@ -180,7 +229,10 @@ mp.events.add('client.phone.removeCallListener', (remoteId: number) => {
 function updateVoiceListeners() {
 	const local = mp.players.local;
 	const state = local.getVariable('voiceState') as VoiceState | undefined;
-	if (!state) return;
+	if (!state) {
+		tryEnsureVoiceState();
+		return;
+	}
 	const desired: PlayerMp[] = [];
 
 	if (state.mode === 'proximity') {
@@ -321,8 +373,7 @@ setInterval(() => {
 		const r = remoteState.range || 8;
 
 		if (dist < r) {
-			const rangeVolumeScale = Math.min(2.0, r / 8);
-			calculatedVolume = Math.max(0, (1 - dist / r) * rangeVolumeScale);
+			calculatedVolume = getProximityVolume(dist, r);
 			is3d = true;
 		}
 

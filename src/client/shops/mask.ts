@@ -3,6 +3,8 @@ import { TextUI } from "@/nui/textui";
 import { createCamera, destroyCamera } from "@/miscs/camera";
 import { Chat } from "@/nui/chat";
 import { blipManager } from "../index";
+import { lastDrawable } from "./clothing";
+import { PlayerData } from '@/players/data';
 
 const shops: { name: string; coord: [number, number, number] }[] = [
     { name: "Magazin Masti", coord: [-1337.4632568359375, -1278.68994140625, 4.86142110824585] } // Demo position (Vespucci masks)
@@ -64,8 +66,10 @@ mp.keys.bind(0x45, true, () => { // E Key
 });
 
 // Main Function to Open Shop
-export function OpenMasks(shouldCostMoney: boolean) {
+export async function OpenMasks(shouldCostMoney: boolean) {
     costsMoney = shouldCostMoney;
+    lastDrawable.component.clear();
+    lastDrawable.prop.clear();
     createCamera(4); // View Face/Head
 
     // Camera has 84deg offset, so we rotate player to face it initially
@@ -95,7 +99,19 @@ export function OpenMasks(shouldCostMoney: boolean) {
     const isMale = model === mp.game.joaat("mp_m_freemode_01");
     const gender = isMale ? "male" : "female";
 
-    NUI.call('showMasks', shouldCostMoney, JSON.stringify(clothingData), gender);
+    // Extract current face features from server database natively
+    let currentFeatures = Array(20).fill(25);
+    try {
+        const floatFeatures = await mp.events.callRemoteProc('sv:getFaceFeatures');
+        if (floatFeatures && Array.isArray(floatFeatures)) {
+            currentFeatures = floatFeatures.map((val: number) => Math.round(val * 25 + 25));
+        }
+    } catch (e) {
+        console.error("Failed to fetch initial face features: ", e);
+    }
+
+    const currentCash = PlayerData?.money?.cash ?? 0;
+    NUI.call('showMasks', shouldCostMoney, JSON.stringify(clothingData), gender, JSON.stringify(currentFeatures), currentCash);
     NUI.SetFocus(true, true);
     NUI.ToggleHud(false);
 }
@@ -118,11 +134,14 @@ mp.events.add('render', () => {
 })
 
 // Event from NUI when buying masks (we reuse shop:purchaseClothing on server-side)
-mp.events.add('shop:buyMasks', async (cost: number, purchaseDataString: string) => {
+mp.events.add('shop:buyMasks', async (cost: number, purchaseDataString: string, newFeaturesJson: string | null) => {
     if (costsMoney && cost > 0) {
         try {
             const success = await mp.events.callRemoteProc('shop:purchaseClothing', cost, purchaseDataString);
             if (success) {
+                if (newFeaturesJson && newFeaturesJson !== 'null') {
+                    mp.events.callRemote('sv:saveMaskFeatures', newFeaturesJson);
+                }
                 Chat.AddMessage(`Ai cumparat masti in valoare de $${cost}.`, 'success');
                 CloseMasks();
             } else {
@@ -139,9 +158,16 @@ mp.events.add('shop:buyMasks', async (cost: number, purchaseDataString: string) 
     } else {
         // Free or 0 cost
         await mp.events.callRemoteProc('shop:purchaseClothing', 0, purchaseDataString);
-        Chat.AddMessage('Masti actualizate!', 'success');
+        if (newFeaturesJson && newFeaturesJson !== 'null') {
+            mp.events.callRemote('sv:saveMaskFeatures', newFeaturesJson);
+        }
+        Chat.AddMessage('Masti/Trasaturi actualizate!', 'success');
         CloseMasks();
     }
+});
+
+mp.events.add('shop:updateFeature', (featureId: number, value: number) => {
+    mp.events.callRemote('sv:updateFeature', featureId, value);
 });
 
 // Event from NUI when valid cancel

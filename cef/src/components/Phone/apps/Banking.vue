@@ -100,7 +100,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { phoneData, contacts } from '../composables/index.js';
 
 const bankBalance = ref(0);
@@ -157,36 +157,46 @@ const selectContact = (contact) => {
     dropdownOpen.value = false;
 };
 
+const onBankingData = (dataJson) => {
+    try {
+        const data = JSON.parse(dataJson);
+        if (typeof data.bank === 'number') bankBalance.value = data.bank;
+        if (data.name) playerName.value = data.name;
+        statusMessage.value = '';
+    } catch (e) {
+        console.error('[BANKING UI] Failed to parse data:', e);
+    }
+};
+
+const onTransferResult = (dataJson) => {
+    try {
+        const result = JSON.parse(dataJson);
+        if (result.success) {
+            statusMessage.value = 'Transfer completed.';
+            if (typeof result.bank === 'number') bankBalance.value = result.bank;
+            amount.value = null;
+            dropdownOpen.value = false;
+        } else {
+            statusMessage.value = result.message || 'Transfer failed.';
+        }
+    } catch (e) {
+        console.error('[BANKING UI] Failed to parse transfer result:', e);
+    }
+};
+
 onMounted(() => {
     requestData();
 
     if (typeof mp !== 'undefined') {
-        mp.events.add('phone:banking:data', (dataJson) => {
-            try {
-                const data = JSON.parse(dataJson);
-                if (typeof data.bank === 'number') bankBalance.value = data.bank;
-                if (data.name) playerName.value = data.name;
-                statusMessage.value = '';
-            } catch (e) {
-                console.error('[BANKING UI] Failed to parse data:', e);
-            }
-        });
+        mp.events.add('phone:banking:data', onBankingData);
+        mp.events.add('phone:banking:transferResult', onTransferResult);
+    }
+});
 
-        mp.events.add('phone:banking:transferResult', (dataJson) => {
-            try {
-                const result = JSON.parse(dataJson);
-                if (result.success) {
-                    statusMessage.value = 'Transfer completed.';
-                    if (typeof result.bank === 'number') bankBalance.value = result.bank;
-                    amount.value = null;
-                    dropdownOpen.value = false;
-                } else {
-                    statusMessage.value = result.message || 'Transfer failed.';
-                }
-            } catch (e) {
-                console.error('[BANKING UI] Failed to parse transfer result:', e);
-            }
-        });
+onUnmounted(() => {
+    if (typeof mp !== 'undefined') {
+        mp.events.remove('phone:banking:data', onBankingData);
+        mp.events.remove('phone:banking:transferResult', onTransferResult);
     }
 });
 </script>

@@ -1,188 +1,60 @@
-import { Keybinds } from "@/keybinds";
+import { Eye } from "@/eye";
 import { playSyncedScenario, stopAnim } from "@/miscs/animation";
-import { Key } from "@/miscs/enums";
-import { ProgressBar } from "@/miscs/progressbar";
-
 import { Notifications } from "@/nui/notifications";
 import { hasItemLocally } from "../inventory";
 import { SkillTask } from "@/nui/skillcheck";
 
-let LOCATIE_MINA = { x: 1355.579833984375, y: -264.4823303222656, z: 94.58647155761719, h: -92.52653503417969 }
-let MINING_POSITIONS = [
-    {
-        "name": "minerfier",
-        "x": 1407.9814453125,
-        "y": -295.8508605957031,
-        "z": 86.08816528320312,
-        "heading": 148.70013427734375,
-        "timestamp": "2026-03-01T15:13:29.992Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1404.724365234375,
-        "y": -290.21234130859375,
-        "z": 86.47531127929688,
-        "heading": 59.255699157714844,
-        "timestamp": "2026-03-01T15:13:34.726Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1407.8525390625,
-        "y": -291.104248046875,
-        "z": 86.18881225585938,
-        "heading": -99.38484191894531,
-        "timestamp": "2026-03-01T15:13:38.097Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1412.6363525390625,
-        "y": -285.1605224609375,
-        "z": 85.95861053466797,
-        "heading": -53.53103256225586,
-        "timestamp": "2026-03-01T15:13:41.324Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1406.52294921875,
-        "y": -281.1020202636719,
-        "z": 86.62322998046875,
-        "heading": 16.22085189819336,
-        "timestamp": "2026-03-01T15:13:45.145Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1403.992431640625,
-        "y": -282.3519287109375,
-        "z": 86.44274139404297,
-        "heading": 39.43709945678711,
-        "timestamp": "2026-03-01T15:13:54.276Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1480.8475341796875,
-        "y": -228.09165954589844,
-        "z": 87.1685562133789,
-        "heading": 47.65904998779297,
-        "timestamp": "2026-03-01T15:14:25.040Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1482.5771484375,
-        "y": -226.89767456054688,
-        "z": 87.084228515625,
-        "heading": 10.54283332824707,
-        "timestamp": "2026-03-01T15:14:26.968Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1486.480224609375,
-        "y": -227.54608154296875,
-        "z": 86.7323226928711,
-        "heading": 54.070438385009766,
-        "timestamp": "2026-03-01T15:14:34.666Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1484.552978515625,
-        "y": -232.80227661132812,
-        "z": 86.87274169921875,
-        "heading": -173.54849243164062,
-        "timestamp": "2026-03-01T15:14:37.929Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1487.8037109375,
-        "y": -243.56297302246094,
-        "z": 87.21650695800781,
-        "heading": -96.72631072998047,
-        "timestamp": "2026-03-01T15:14:44.307Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1477.632568359375,
-        "y": -245.95028686523438,
-        "z": 88.34991455078125,
-        "heading": 153.4958038330078,
-        "timestamp": "2026-03-01T15:14:54.463Z"
-    },
-    {
-        "name": "minerfier",
-        "x": 1473.871826171875,
-        "y": -245.60348510742188,
-        "z": 88.84778594970703,
-        "heading": -170.82693481445312,
-        "timestamp": "2026-03-01T15:15:00.532Z"
-    }
-]
+const MINING_POSITIONS: Vector3[] = [
+    new mp.Vector3(2940.532470703125, 2782.14990234375, 39.68515396118164),
+    new mp.Vector3(2947.876953125, 2777.398681640625, 39.572933197021484),
+    new mp.Vector3(2950.29443359375, 2771.926513671875, 39.286354064941406),
+    new mp.Vector3(2938.818359375, 2778.26806640625, 40.22697448730469),
+    new mp.Vector3(2939.089599609375, 2772.99951171875, 40.43877410888672),
+    new mp.Vector3(2945.7333984375, 2776.424072265625, 39.87519836425781),
+    new mp.Vector3(2946.1142578125, 2773.5546875, 40.29804611206055),
+    new mp.Vector3(2849.646484375, 2715.0048828125, 39.80916213989258),
+    new mp.Vector3(2858.845703125, 2691.621337890625, 39.10344314575195),
+    new mp.Vector3(2858.841796875, 2686.269287109375, 39.20025634765625),
+    new mp.Vector3(2859.849609375, 2680.81640625, 39.34307861328125),
+    new mp.Vector3(2861.621826171875, 2677.530517578125, 39.47166442871094),
+    new mp.Vector3(2861.320068359375, 2675.98486328125, 39.5439338684082),
+    new mp.Vector3(2831.621826171875, 2673.761962890625, 38.26364517211914),
+    new mp.Vector3(2830.8515625, 2669.19189453125, 38.730594635009766),
+    new mp.Vector3(2825.996337890625, 2667.76123046875, 38.800933837890625),
+    new mp.Vector3(2824.3525390625, 2672.8681640625, 38.91838836669922),
+    new mp.Vector3(2825.341064453125, 2662.391845703125, 38.63529968261719),
+    new mp.Vector3(2829.916015625, 2660.740478515625, 38.69246292114258),
+    new mp.Vector3(2830.800048828125, 2657.6142578125, 38.82594299316406),
+    new mp.Vector3(2831.2001953125, 2648.929443359375, 39.675086975097656),
+    new mp.Vector3(2820.474609375, 2627.96484375, 40.420780181884766),
+    new mp.Vector3(2822.58642578125, 2608.163818359375, 41.79975509643555),
+    new mp.Vector3(2812.628173828125, 2596.553955078125, 43.10871505737305),
+    new mp.Vector3(2785.43896484375, 2541.796630859375, 48.00653076171875),
+    new mp.Vector3(2784.541015625, 2539.506591796875, 48.46615219116211),
+    new mp.Vector3(2776.579833984375, 2543.22607421875, 47.87498092651367),
+    new mp.Vector3(2819.5458984375, 2758.8505859375, 39.40349197387695)
+];
 
-let PICKAXE_SCENARIO = "WORLD_HUMAN_PICKAXE";
-let MINING_DISTANCE = 2.0;
-let PREVIEW_DISTANCE = 10.0;
+const PICKAXE_SCENARIO = "WORLD_HUMAN_PICKAXE";
+const MINING_DISTANCE = 2.0;
 
 let isMining = false;
-let closeToRock = null as Vector3 | null;
+function getDistance3D(a: Vector3, b: Vector3): number {
+    const dx = a.x - b.x;
+    const dy = a.y - b.y;
+    const dz = a.z - b.z;
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
 
-mp.events.add('render', () => {
-    const player = mp.players.local;
-    if (!player) return;
-
-    const pos = player.position;
-
-    if (closeToRock) {
-        let dist = Math.sqrt(
-            Math.pow(pos.x - closeToRock.x, 2) +
-            Math.pow(pos.y - closeToRock.y, 2) +
-            Math.pow(pos.z - closeToRock.z, 2)
-        );
-        if (dist > MINING_DISTANCE) {
-            closeToRock = null;
-        }
-    }
-
-    for (const rock of MINING_POSITIONS) {
-        // Calculate 3D distance
-        const dx = pos.x - rock.x;
-        const dy = pos.y - rock.y;
-        const dz = pos.z - rock.z;
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-        if (dist <= PREVIEW_DISTANCE) {
-            // Use 'undefined' for the texture arguments to prevent hashing crashes
-            mp.game.graphics.drawMarker(
-                1, // Type
-                rock.x, rock.y, rock.z - 1.0, // Position
-                0, 0, 0, // Direction
-                0, 0, 0, // Rotation
-                1.5, 1.5, 0.5, // Scale
-                255, 165, 0, 150, // Color
-                false, false, 2, false,
-                null, null, false // <-- Pass undefined here
-            );
-
-
-
-            // Draw text safely by projecting 3D to 2D first
-            if (dist <= MINING_DISTANCE) {
-                closeToRock = new mp.Vector3(rock.x, rock.y, rock.z);
-                const screenPos = mp.game.graphics.world3dToScreen2d(new mp.Vector3(rock.x, rock.y, rock.z));
-
-                // screenPos will be undefined if the rock is behind the camera
-                if (screenPos) {
-                    mp.game.graphics.drawText(`~o~E~w~ - Mineaza piatra`, [screenPos.x, screenPos.y], {
-                        outline: false,
-                        font: 0,
-                        color: [255, 255, 255, 255],
-                        scale: [0.3, 0.3],
-                    });
-                }
-            }
-        }
-    }
-});
-
-Keybinds.register('Mine', true, () => {
-    if (!closeToRock) return;
+function tryMineAtPosition(position: Vector3): void {
     if (isMining) return;
+
+    const playerPos = mp.players.local.position;
+    const distance = getDistance3D(playerPos, position);
+    if (distance > MINING_DISTANCE) {
+        Notifications.show('error', 'Eroare', 'Trebuie sa fii mai aproape de roca.', 3500);
+        return;
+    }
 
     if (!hasItemLocally('pickaxe', 1)) {
         Notifications.show('error', 'Eroare', 'Ai nevoie de un târnăcop pentru a mina.', 5000);
@@ -201,5 +73,21 @@ Keybinds.register('Mine', true, () => {
             Notifications.show('error', 'Fail!', 'Ai dat fail la minigame', 5000)
         }
     })
-}, Key.E, false)
+}
+
+for (const position of MINING_POSITIONS) {
+    Eye.RegisterTargetPosition(position, {
+        maxDistance: 2.5,
+        marginDegrees: 9,
+        menu: [
+            {
+                id: 'mine_rock',
+                name: 'Mineaza piatra',
+                icon: 'fas fa-hammer',
+                onSelect: () => tryMineAtPosition(position),
+                isEnabled: () => !isMining
+            }
+        ]
+    });
+}
 

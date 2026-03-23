@@ -257,11 +257,15 @@
                     </div>
                 </div>
 
-                <div class="grid gap-[1vh]" :class="zoneConfig.id !== 'pz_new' ? 'grid-cols-3' : 'grid-cols-2'">
-                    <button @click="finishZone" :disabled="points.length < 3 || !zoneConfig.name"
+                <div class="grid gap-[1vh]" :class="zoneConfig.id !== 'pz_new' ? 'grid-cols-4' : 'grid-cols-3'">
+                    <button @click="finishZone(true)" :disabled="points.length < 3 || !zoneConfig.name"
                         class="bg-[#cf1935] disabled:opacity-50 disabled:grayscale hover:bg-white text-black font-black uppercase tracking-widest italic py-[1.2vh] rounded transition-all"
                         :class="zoneConfig.id !== 'pz_new' ? 'col-span-1' : ''">
                         {{ zoneConfig.id !== 'pz_new' ? 'Save & Export' : 'Finish & Export' }}
+                    </button>
+                    <button @click="finishZone(false)" :disabled="points.length < 3 || !zoneConfig.name"
+                        class="bg-blue-900/50 disabled:opacity-50 disabled:grayscale hover:bg-blue-700 border border-blue-700/60 text-white font-black uppercase tracking-widest italic py-[1.2vh] rounded transition-all">
+                        Export Only
                     </button>
                     <button v-if="zoneConfig.id !== 'pz_new'" @click="deleteZone"
                         class="bg-red-900/40 hover:bg-red-800 border border-red-900/60 text-white font-black uppercase tracking-widest italic py-[1.2vh] rounded transition-all">
@@ -349,7 +353,7 @@ function updateColorFromHSV() {
     zoneConfig.color[0] = rgb.r;
     zoneConfig.color[1] = rgb.g;
     zoneConfig.color[2] = rgb.b;
-    previewUpdate();
+    requestPreviewUpdate();
 }
 
 const handleMouseMove = (e) => {
@@ -389,8 +393,20 @@ const previewUpdate = () => {
     if (mp) mp.events.call('PolyZoneWizard:UpdateConfig', JSON.stringify(zoneConfig));
 };
 
+let previewUpdateTimeout = null;
+const requestPreviewUpdate = () => {
+    if (previewUpdateTimeout) {
+        clearTimeout(previewUpdateTimeout);
+    }
+
+    previewUpdateTimeout = setTimeout(() => {
+        previewUpdateTimeout = null;
+        previewUpdate();
+    }, 80);
+};
+
 // Listen for array changes explicitly
-watch(() => zoneConfig, previewUpdate, { deep: true });
+watch(() => zoneConfig, requestPreviewUpdate, { deep: true });
 
 // UI Methods
 const setMinZToCurrent = () => { if (mp) mp.events.call('PolyZoneWizard:RequestZ', 'min'); };
@@ -400,9 +416,9 @@ const removePointIndex = (idx) => {
     if (mp) mp.events.call('PolyZoneWizard:RemovePoint', idx);
 };
 
-const finishZone = () => {
+const finishZone = (saveToDb = true) => {
     if (points.value.length < 3 || !zoneConfig.name) return;
-    if (mp) mp.events.call('PolyZoneWizard:Finish', JSON.stringify(zoneConfig), JSON.stringify(points.value));
+    if (mp) mp.events.call('PolyZoneWizard:Finish', JSON.stringify(zoneConfig), JSON.stringify(points.value), saveToDb);
 };
 
 const cancelWizard = () => {
@@ -476,6 +492,11 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+    if (previewUpdateTimeout) {
+        clearTimeout(previewUpdateTimeout);
+        previewUpdateTimeout = null;
+    }
+
     if (mp) {
         mp.events.remove('PolyZoneWizard:Open', onOpenWizard);
         mp.events.remove('PolyZoneWizard:Close', onCloseWizard);

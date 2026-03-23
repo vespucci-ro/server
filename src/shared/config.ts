@@ -81,6 +81,7 @@ export const Config = {
 	AFK: {
 		defaultMaxMinutes: 120,      // 2 ore - jucatori fara VIP
 		vipMaxMinutes: {
+			bronze: 240,             // 4 ore
 			silver: 480,             // 8 ore
 			gold: 960,               // 16 ore
 			diamond: 1440,           // 24 ore
@@ -89,6 +90,14 @@ export const Config = {
 		triggerSeconds: 5 * 60 * 1000,          // Dupa cate secunde fara miscare se activeaza AFK
 	},
 	VIP: {
+		bronze: {
+			label: 'Bronze',
+			chatColor: 'bg-orange-700',
+			taxFree: false,
+			addonGarageSlots: 1,
+			paydayBonus: 250,
+			jobBonus: 0.05,
+		},
 		silver: {
 			label: 'Silver',
 			chatColor: 'bg-gray-400',
@@ -118,14 +127,30 @@ export const Config = {
 		SpinCostCash: 50000,
 		SpinCostVC: 50,
 		Prizes: [
-			{ id: 'cash_15k', type: 'cash', amount: 15000, label: '15,000', icon: 'fas fa-dollar-sign', color: '#10b981', probability: 20 },
-			{ id: 'vc_5', type: 'vc', amount: 5, label: '5 VC', icon: 'VC', color: '#ff3251', probability: 15 },
-			{ id: 'cash_30k', type: 'cash', amount: 30000, label: '30,000', icon: 'fas fa-dollar-sign', color: '#34d399', probability: 10 },
-			{ id: 'vc_1', type: 'vc', amount: 1, label: '1 VC', icon: 'VC', color: '#f43f5e', probability: 25 },
-			{ id: 'cash_10k', type: 'cash', amount: 10000, label: '10,000', icon: 'fas fa-dollar-sign', color: '#059669', probability: 25 },
-			{ id: 'car_roma', type: 'vehicle', model: 'roma', name: 'Turismo Roma', label: 'Turismo Roma', icon: '/assets/vimages/roma.png', color: '#fbbf24', probability: 1 },
-			{ id: 'vc_10', type: 'vc', amount: 10, label: '10 VC', icon: 'VC', color: '#be123c', probability: 5 },
-			{ id: 'cash_5k', type: 'cash', amount: 5000, label: '5,000', icon: 'fas fa-dollar-sign', color: '#047857', probability: 30 }
+			{ id: 'cash_15k', type: 'cash', amount: 15000, label: '15,000', icon: 'fas fa-dollar-sign', color: '#10b981', probability: 15 },
+			{ id: 'vc_5', type: 'vc', amount: 5, label: '5 VC', icon: 'VC', color: '#ff3251', probability: 10 },
+			{ id: 'cash_30k', type: 'cash', amount: 30000, label: '30,000', icon: 'fas fa-dollar-sign', color: '#34d399', probability: 8 },
+			{ id: 'vc_1', type: 'vc', amount: 1, label: '1 VC', icon: 'VC', color: '#f43f5e', probability: 15 },
+			{ id: 'cash_10k', type: 'cash', amount: 10000, label: '10,000', icon: 'fas fa-dollar-sign', color: '#059669', probability: 15 },
+			{ id: 'car_roma', type: 'vehicle', model: 'roma', name: 'Turismo Roma', label: 'Turismo Roma', icon: '/assets/vimages/roma.png', color: '#fbbf24', probability: 0.5 },
+			{ id: 'vc_10', type: 'vc', amount: 10, label: '10 VC', icon: 'VC', color: '#be123c', probability: 4 },
+			{ id: 'cash_5k', type: 'cash', amount: 5000, label: '5,000', icon: 'fas fa-dollar-sign', color: '#047857', probability: 20 },
+
+			// Tuning Tickets
+			{ id: 'ticket_chameleon', type: 'item', itemName: 'chameleon_ticket', label: 'Vopsea Cameleon', icon: '/assets/items/chameleon_ticket.webp', color: '#a855f7', probability: 1.5 },
+			{ id: 'ticket_camber', type: 'item', itemName: 'camber_ticket', label: 'Tichet Camber', icon: '/assets/items/camber_ticket.webp', color: '#ec4899', probability: 1.5 },
+			{ id: 'ticket_neon', type: 'item', itemName: 'neon_ticket', label: 'Tichet Neon', icon: '/assets/items/neon_ticket.webp', color: '#06b6d4', probability: 1.5 },
+			{ id: 'ticket_xenon', type: 'item', itemName: 'xenon_ticket', label: 'Tichet Xenon', icon: '/assets/items/xenon_ticket.webp', color: '#3b82f6', probability: 1.5 },
+			{ id: 'ticket_engine', type: 'item', itemName: 'engine_ticket', label: 'Motor Level 4', icon: '/assets/items/engine_ticket.webp', color: '#ef4444', probability: 1 },
+			{ id: 'ticket_wheels', type: 'item', itemName: 'wheels_ticket', label: 'Jante Speciale', icon: '/assets/items/wheels_ticket.webp', color: '#f59e0b', probability: 1.5 },
+
+			// VIP Ranks
+			{ id: 'vip_bronze_7d', type: 'vip', vipType: 'bronze', days: 7, label: 'Bronze 7 Zile', icon: '/assets/vipranks/silver.png', color: '#cd7f32', probability: 2 },
+			{ id: 'vip_bronze_14d', type: 'vip', vipType: 'bronze', days: 14, label: 'Bronze 14 Zile', icon: '/assets/vipranks/silver.png', color: '#cd7f32', probability: 1 },
+			{ id: 'vip_silver_7d', type: 'vip', vipType: 'silver', days: 7, label: 'Silver 7 Zile', icon: '/assets/vipranks/silver.png', color: '#94a3b8', probability: 1.5 },
+			{ id: 'vip_silver_14d', type: 'vip', vipType: 'silver', days: 14, label: 'Silver 14 Zile', icon: '/assets/vipranks/silver.png', color: '#94a3b8', probability: 0.8 },
+			{ id: 'vip_gold_7d', type: 'vip', vipType: 'gold', days: 7, label: 'Gold 7 Zile', icon: '/assets/vipranks/gold.png', color: '#eab308', probability: 0.5 },
+			{ id: 'vip_diamond_7d', type: 'vip', vipType: 'diamond', days: 7, label: 'Diamond 7 Zile', icon: '/assets/vipranks/diamond.png', color: '#22d3ee', probability: 0.2 }
 		]
 	},
 	Webhooks: {

@@ -57,3 +57,21 @@ Chat.RegisterCommand('blackjack', async (player: PlayerMp) => {
 Chat.RegisterCommand('slots', async (player: PlayerMp) => {
     player.call('slots:requestOpen');
 }, 0);
+
+Chat.RegisterCommand('limit', (player: PlayerMp, args: string[]) => {
+    if (!player.vehicle) return player.call('Notifications:Show', ['error', 'Eroare', 'Trebuie să fii într-un vehicul!']);
+    if (player.seat !== 0) return player.call('Notifications:Show', ['error', 'Eroare', 'Doar șoferul poate seta limita de viteză!']);
+    
+    if (args.length === 0) {
+        player.vehicle.setVariable('speedLimit', null);
+        return player.call('Notifications:Show', ['info', 'Limitator', 'Limitatorul de viteză a fost dezactivat.']);
+    }
+
+    const speed = parseInt(args[0]);
+    if (isNaN(speed) || speed < 1) {
+        return player.call('Notifications:Show', ['error', 'Eroare', 'Viteză invalidă! Utilizare: /limit [viteza kmh]']);
+    }
+
+    player.vehicle.setVariable('speedLimit', speed);
+    player.call('Notifications:Show', ['success', 'Limitator', `Limitatorul de viteză a fost setat la ${speed} km/h.`]);
+}, 0);

@@ -209,11 +209,22 @@
                 <button @click="openDmWith(profileView.ownerId)" class="px-4 py-2 rounded-xl bg-white/10 text-sm">Message</button>
             </div>
             <div v-if="editing" class="px-4 pb-2">
+                <input
+                    v-model="editDisplayName"
+                    class="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm mb-2"
+                    placeholder="Nickname"
+                />
+                <input
+                    v-model="editUsername"
+                    class="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm mb-2"
+                    placeholder="Username"
+                />
                 <textarea v-model="editBio" class="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-sm" placeholder="Bio"></textarea>
                 <div class="mt-2 flex items-center justify-between bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm">
                     <span>Mute DMs</span>
                     <input type="checkbox" v-model="editMuteDms" />
                 </div>
+                <p v-if="accountError" class="mt-2 text-xs text-red-400">{{ accountError }}</p>
                 <button @click="saveProfile" class="mt-2 w-full bg-white/10 rounded-xl py-2 text-sm">Save</button>
             </div>
             <div class="px-4 py-2 grid grid-cols-3 gap-2 overflow-y-auto">
@@ -809,6 +820,8 @@ const showStoryViewers = ref(false);
 const editing = ref(false);
 const editBio = ref('');
 const editMuteDms = ref(false);
+const editUsername = ref('');
+const editDisplayName = ref('');
 
 const mediaIndex = reactive({});
 const storyProgressKey = ref(0);
@@ -1024,11 +1037,20 @@ const toggleEdit = () => {
     editing.value = !editing.value;
     editBio.value = profileView.value?.bio || '';
     editMuteDms.value = !!profileView.value?.muteDms;
+    editUsername.value = profileView.value?.username || '';
+    editDisplayName.value = profileView.value?.displayName || '';
+    accountError.value = '';
 };
 
 const saveProfile = () => {
     if (!ensureAccountOrPrompt()) return;
-    const payload = JSON.stringify({ bio: editBio.value, muteDms: editMuteDms.value });
+    accountError.value = '';
+    const payload = JSON.stringify({
+        displayName: editDisplayName.value,
+        bio: editBio.value,
+        muteDms: editMuteDms.value,
+        username: editUsername.value,
+    });
     if (typeof mp !== 'undefined') mp.trigger('phone:fotogram:updateProfile', payload);
 };
 
@@ -1154,6 +1176,74 @@ const refresh = () => {
         mp.trigger('phone:fotogram:getFeed');
         mp.trigger('phone:fotogram:getStories');
         mp.trigger('phone:fotogram:getProfile');
+    }
+};
+
+const applyProfileUpdateEverywhere = (profile) => {
+    if (!profile?.ownerId) return;
+
+    feed.value = feed.value.map(post => {
+        if (post.ownerId !== profile.ownerId) return post;
+        return {
+            ...post,
+            author: {
+                ...post.author,
+                displayName: profile.displayName,
+                username: profile.username,
+                avatarUrl: profile.avatarUrl,
+                verified: !!profile.verified,
+            },
+        };
+    });
+
+    stories.value = stories.value.map(story => {
+        if (story.ownerId !== profile.ownerId) return story;
+        return {
+            ...story,
+            author: {
+                ...story.author,
+                displayName: profile.displayName,
+                username: profile.username,
+                avatarUrl: profile.avatarUrl,
+                verified: !!profile.verified,
+            },
+        };
+    });
+
+    searchResults.value = searchResults.value.map(person => {
+        if (person.ownerId !== profile.ownerId) return person;
+        return {
+            ...person,
+            displayName: profile.displayName,
+            username: profile.username,
+            avatarUrl: profile.avatarUrl,
+            verified: !!profile.verified,
+            bio: profile.bio || person.bio,
+        };
+    });
+
+    dmThreads.value = dmThreads.value.map(thread => {
+        if (thread.ownerId !== profile.ownerId) return thread;
+        return {
+            ...thread,
+            displayName: profile.displayName,
+            avatarUrl: profile.avatarUrl,
+            username: profile.username,
+            verified: !!profile.verified,
+        };
+    });
+
+    if (postViewer.value?.ownerId === profile.ownerId) {
+        postViewer.value = {
+            ...postViewer.value,
+            author: {
+                ...postViewer.value.author,
+                displayName: profile.displayName,
+                username: profile.username,
+                avatarUrl: profile.avatarUrl,
+                verified: !!profile.verified,
+            },
+        };
     }
 };
 
@@ -1386,9 +1476,14 @@ onMounted(() => {
                 if (profileView.value && profileView.value.ownerId === data.profile.ownerId) {
                     profileView.value = { ...profileView.value, ...data.profile };
                 }
+                applyProfileUpdateEverywhere(data.profile);
+                accountUsername.value = data.profile.username || accountUsername.value;
+                accountError.value = '';
                 editing.value = false;
             } else if (data.requiresAccount) {
                 showAccountCreate.value = true;
+            } else if (data.message) {
+                accountError.value = data.message;
             }
         });
 

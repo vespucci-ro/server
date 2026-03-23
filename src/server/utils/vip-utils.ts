@@ -18,7 +18,12 @@ export function getActiveVipType(playerData: any): string | null {
 export function getMaxGarageSlots(playerData: any, type: string = 'car'): number {
     const vipConfig = getActiveVip(playerData);
     const baseSlots = (Config.Tax.defaultGarageSlots as any)[type] || Config.Tax.defaultGarageSlots.car || 5;
-    return baseSlots + (vipConfig?.addonGarageSlots || 0);
+    const shopSlotsByType = playerData?.shopGarageSlots;
+    const shopSlots = shopSlotsByType && typeof shopSlotsByType === 'object'
+        ? Number(shopSlotsByType[type] || 0)
+        : 0;
+
+    return baseSlots + (vipConfig?.addonGarageSlots || 0) + (Number.isFinite(shopSlots) ? Math.max(0, Math.floor(shopSlots)) : 0);
 }
 
 export function getTempJobBoost(playerData: any): number {

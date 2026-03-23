@@ -60,6 +60,13 @@
                                 <p class="text-yellow-400 font-montserrat font-semibold">{{ stats.account.ticketsHelped
                                     || 0 }}</p>
                             </div>
+                            <div class="bg-zinc-800/50 rounded-lg p-4" v-if="stats.account.vip && stats.account.vip.vipType">
+                                <p class="text-white/40 text-xs uppercase mb-1">VIP Membership</p>
+                                <p class="text-pink-400 font-montserrat font-semibold">
+                                    {{ stats.account.vip.vipType.toUpperCase() }}
+                                    <span class="text-white/40 text-[10px] ml-1">({{ formatVipTime(stats.account.vip.vipDuration) }})</span>
+                                </p>
+                            </div>
                             <div class="bg-zinc-800/50 rounded-lg p-4">
                                 <p class="text-white/40 text-xs uppercase mb-1">RGSC ID</p>
                                 <p class="text-white font-montserrat font-semibold">{{ stats.account.rgscid }}</p>
@@ -153,6 +160,18 @@ const formatMoney = (val) => val.toLocaleString();
 const formatDate = (dateString) => {
     if (!dateString) return 'N/A';
     return new Date(dateString).toLocaleString();
+};
+
+const formatVipTime = (timestamp) => {
+    if (!timestamp || timestamp <= Date.now()) return 'Expirat';
+    const diff = timestamp - Date.now();
+    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+    const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+
+    if (days > 0) return `${days}z ${hours}h ramase`;
+    if (hours > 0) return `${hours}h ${minutes}m ramase`;
+    return `${minutes}m ramase`;
 };
 
 const open = (dataJson) => {

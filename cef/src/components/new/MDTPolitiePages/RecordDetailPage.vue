@@ -11,7 +11,7 @@
                     <button v-if="source !== 'citizen'" @click="editMode = !editMode" class="bg-blue-500 hover:bg-blue-600 text-white px-3 py-1 text-xs font-gilroy-bold transition">
                         <i class="fa-solid fa-edit"></i> Editare
                     </button>
-                    <button v-if="source !== 'citizen'" class="bg-red-500 hover:bg-red-600 text-white px-3 py-1 text-xs font-gilroy-bold transition">
+                    <button v-if="source !== 'citizen'" @click="deleteRecord" class="bg-red-500 hover:bg-red-600 text-white px-3 py-1 text-xs font-gilroy-bold transition">
                         <i class="fa-solid fa-trash"></i> Sterge
                     </button>
                 </div>
@@ -153,6 +153,17 @@
                 <i class="fa-solid fa-times"></i> Anuleaza
             </button>
         </div>
+
+        <div v-if="showDeleteConfirm" class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center" @click="cancelDeleteRecord">
+            <div class="bg-[#212941] border border-white/10 p-4 w-[420px]" @click.stop>
+                <h3 class="text-white font-gilroy-bold text-sm mb-2">Confirmare Stergere</h3>
+                <p class="text-white/70 text-xs font-gilroy-regular mb-4">Sigur vrei sa stergi acest cazier?</p>
+                <div class="flex justify-end gap-2">
+                    <button @click="cancelDeleteRecord" class="bg-[#171d2f] hover:bg-[#1e2538] text-white px-3 py-1 text-xs font-gilroy-bold transition">Anuleaza</button>
+                    <button @click="confirmDeleteRecord" class="bg-red-500 hover:bg-red-600 text-white px-3 py-1 text-xs font-gilroy-bold transition">Confirma</button>
+                </div>
+            </div>
+        </div>
     </div>
 </template>
 
@@ -194,6 +205,7 @@ const record = reactive({
 });
 
 const originalRecord = ref(null);
+const showDeleteConfirm = ref(false);
 
 onMounted(() => {
     loadRecord();
@@ -291,5 +303,19 @@ function cancelEdit() {
         Object.assign(record, JSON.parse(JSON.stringify(originalRecord.value)));
     }
     editMode.value = false;
+}
+function deleteRecord() {
+    showDeleteConfirm.value = true;
+}
+
+function confirmDeleteRecord() {
+    if (mp && mp.events) {
+        mp.events.call('mdt:records:delete', parseInt(props.recordId));
+    }
+    showDeleteConfirm.value = false;
+}
+
+function cancelDeleteRecord() {
+    showDeleteConfirm.value = false;
 }
 </script>

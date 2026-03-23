@@ -585,7 +585,7 @@ const confirmPurchase = (paymentMethod) => {
     if (!selectedVehicle.value) return;
 
     if (typeof mp !== 'undefined') {
-        mp.trigger('VipVehicleShop:BuyVehicle', JSON.stringify(selectedVehicle.value), paymentMethod);
+        mp.trigger('VipVehicleShop:BuyVehicle', JSON.stringify(selectedVehicle.value), paymentMethod, shopName.value);
     }
     selectedVehicle.value = null;
     currentView.value = 'catalog';

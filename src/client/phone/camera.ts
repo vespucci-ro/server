@@ -62,15 +62,17 @@ mp.events.add('phone:camera:takePhoto', async () => {
 		const playerData = mp.players.local.getVariable('characterData');
 		const playerIdentifier = playerData ? playerData.id : 'unknown';
 
-		console.log('[CAMERA CLIENT] Taking screenshot:', photoId);
+		const fileName = `${photoId}.jpg`;
+		console.log('[CAMERA CLIENT] Taking screenshot:', fileName);
 
 		// Take screenshot (type 0 = JPG)
-		mp.gui.takeScreenshot(photoId, 0, 100, 0);
+		mp.gui.takeScreenshot(fileName, 0, 100, 0);
 
 		// Wait briefly for screenshot to be available via screenshots://
 		setTimeout(() => {
 			NUI.call('phone:camera:screenshotReady', JSON.stringify({
-				photoId,
+				photoId: photoId,
+				fileName: fileName,
 				playerIdentifier,
 				isSelfie: cameraData.selfiemode,
 			}));

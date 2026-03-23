@@ -94,6 +94,28 @@ mp.events.add('phone:valet:drive', (vehicleId: number, pedId: number, targetJson
 		}
 		let attempts = 0;
 		const maxAttempts = 20;
+		let cleanedUp = false;
+		let driveCheckInterval: ReturnType<typeof setInterval> | null = null;
+		let forceCleanupTimeout: ReturnType<typeof setTimeout> | null = null;
+
+		const finalizeValet = () => {
+			if (cleanedUp) return;
+			cleanedUp = true;
+			if (driveCheckInterval) {
+				clearInterval(driveCheckInterval);
+				driveCheckInterval = null;
+			}
+			if (forceCleanupTimeout) {
+				clearTimeout(forceCleanupTimeout);
+				forceCleanupTimeout = null;
+			}
+			try {
+				if (typeof mp !== 'undefined') mp.events.callRemote('phone:valet:cleanup', pedId);
+			} catch (e) {
+				// ignore
+			}
+		};
+
 		const attemptSpawn = () => {
 			const vehicle = (mp.vehicles as any).atRemoteId ? (mp.vehicles as any).atRemoteId(vehicleId) : (mp.vehicles as any).at(vehicleId);
 			const ped = (mp.peds as any).atRemoteId ? (mp.peds as any).atRemoteId(pedId) : (mp.peds as any).at(pedId);
@@ -101,6 +123,8 @@ mp.events.add('phone:valet:drive', (vehicleId: number, pedId: number, targetJson
 				attempts += 1;
 				if (attempts < maxAttempts) {
 					setTimeout(attemptSpawn, 500);
+				} else {
+					finalizeValet();
 				}
 				return;
 			}
@@ -141,7 +165,10 @@ mp.events.add('phone:valet:drive', (vehicleId: number, pedId: number, targetJson
 				);
 
 				let stoppedFor = 0;
-				const interval = setInterval(() => {
+				forceCleanupTimeout = setTimeout(() => {
+					finalizeValet();
+				}, 180000);
+				driveCheckInterval = setInterval(() => {
 					const dist = mp.game.system.vdist(vehicle.position.x, vehicle.position.y, vehicle.position.z, driveTarget.x, driveTarget.y, driveTarget.z);
 					const distToPlayer = mp.game.system.vdist(vehicle.position.x, vehicle.position.y, vehicle.position.z, target.x, target.y, target.z);
 					const speed = (vehicle as any).getSpeed ? (vehicle as any).getSpeed() : (vehicle as any).speed || 0;
@@ -151,13 +178,16 @@ mp.events.add('phone:valet:drive', (vehicleId: number, pedId: number, targetJson
 						stoppedFor = 0;
 					}
 					if (dist < 6.0 || (stoppedFor >= 4 && distToPlayer < 18.0)) {
-						clearInterval(interval as any);
+						if (driveCheckInterval) {
+							clearInterval(driveCheckInterval);
+							driveCheckInterval = null;
+						}
 						mp.game.ai.taskLeaveVehicle(ped.handle, vehicle.handle, 0);
 						setTimeout(() => {
-							if (typeof mp !== 'undefined') mp.events.callRemote('phone:valet:cleanup', pedId);
+							finalizeValet();
 						}, 4000);
 					}
-				}, 1000);
+				}, 1000) as unknown as ReturnType<typeof setInterval>;
 			}, 500);
 		};
 

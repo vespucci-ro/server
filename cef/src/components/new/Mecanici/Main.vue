@@ -385,10 +385,10 @@
                                     <div class="flex justify-between items-end border-b border-white/10 pb-2 mb-2">
                                         <span class="text-gray-500 text-[10px] uppercase font-bold">Licență
                                             Software</span>
-                                        <span class="text-white font-mono font-bold">$50,000.00</span>
+                                        <span class="text-white font-mono font-bold">$5.000.000</span>
                                     </div>
 
-                                    <button @click="purchaseModule('coding', 50000)"
+                                    <button @click="purchaseModule('coding', 5000000)"
                                         class="w-full bg-[#cc0000] hover:bg-[#ff0000] text-white py-3 rounded text-sm font-bold uppercase tracking-widest transition-all shadow-[0_5px_15px_rgba(204,0,0,0.4)] hover:shadow-[0_8px_25px_rgba(255,0,0,0.5)] active:scale-95">
                                         <i class="fas fa-shopping-cart mr-2"></i> Cumpără Licență
                                     </button>

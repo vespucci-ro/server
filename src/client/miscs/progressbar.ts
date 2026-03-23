@@ -58,6 +58,10 @@ class ProgressBarManager {
         NUI.call('progressbar:stop');
     }
 
+    isVisible(): boolean {
+        return this.isActive;
+    }
+
     /**
      * Called when progress bar completes
      */

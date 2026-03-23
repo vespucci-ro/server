@@ -60,10 +60,12 @@ export const Chat: Chat = {
         })
     },
     RegisterCommand: (name: string, callback: (player: PlayerMp, args: string[]) => void | Promise<void>, adminlevel: number) => {
-        Chat.commands.set(name, { name, callback, adminlevel })
+        const normalized = String(name || '').trim().toLowerCase();
+        if (!normalized) return;
+        Chat.commands.set(normalized, { name: normalized, callback, adminlevel })
     },
     DoesCommandExist: (name: string) => {
-        return Chat.commands.has(name)
+        return Chat.commands.has(String(name || '').trim().toLowerCase())
     }
 }
 
@@ -71,10 +73,17 @@ mp.events.add('Server:Chat:SendMessage', async (player: PlayerMp, message: strin
     let playerData = await Core.GetPlayerData(player)
     if (!playerData) return;
 
-    if (message.startsWith('/')) {
-        let commandName = message.split(' ')[0].replace('/', '')
-        let args = message.split(' ').slice(1)
-        
+    const normalizedMessage = String(message || '').trim();
+
+    if (normalizedMessage.startsWith('/')) {
+        const payload = normalizedMessage.slice(1).trim();
+        if (!payload) return;
+
+        const firstSpace = payload.indexOf(' ');
+        const commandName = (firstSpace === -1 ? payload : payload.slice(0, firstSpace)).toLowerCase();
+        const argsRaw = firstSpace === -1 ? '' : payload.slice(firstSpace + 1).trim();
+        const args = argsRaw ? argsRaw.split(/\s+/) : [];
+
         const command = Chat.commands.get(commandName);
         if (command) {
             if (command.adminlevel > playerData.admin) {
@@ -82,25 +91,36 @@ mp.events.add('Server:Chat:SendMessage', async (player: PlayerMp, message: strin
                 return
             }
 
+            // Enforce aduty for admin commands
+            if (command.adminlevel > 0 && commandName !== 'aduty') {
+                const isDuty = player.getVariable('aduty');
+                if (!isDuty) {
+                    Chat.SendMessageToPlayer(player, 'Trebuie să fii la datorie (/aduty) pentru a folosi comenzi de admin.', 'error');
+                    return;
+                }
+            }
+
             // Log admin commands to Discord
             if (command.adminlevel > 0) {
-                try {
-                    const { DiscordLogger } = await import('../utils/discord-logger');
+                void (async () => {
+                    try {
+                        const { DiscordLogger } = await import('../utils/discord-logger');
 
-                    const playerName = (playerData.character && playerData.character.name)
-                        ? `${playerData.character.name} ${playerData.character.surname}`
-                        : playerData.name;
+                        const playerName = (playerData.character && playerData.character.name)
+                            ? `${playerData.character.name} ${playerData.character.surname}`
+                            : playerData.name;
 
-                    const argsStr = args.length > 0 ? args.join(' ') : 'none';
-                    const serial = player.serial || 'unknown';
-                    const rgscId = player.rgscId || 'unknown';
-                    const ip = player.ip || 'unknown';
+                        const argsStr = args.length > 0 ? args.join(' ') : 'none';
+                        const serial = player.serial || 'unknown';
+                        const rgscId = player.rgscId || 'unknown';
+                        const ip = player.ip || 'unknown';
 
-                    const details = `Command: /${commandName} | Args: ${argsStr} | Serial: ${serial} | RGSC: ${rgscId} | IP: ${ip}`;
-                    await DiscordLogger.logAdminAction(playerName, playerData.admin || 0, `Command: /${commandName}`, 'None', details);
-                } catch (err) {
-                    console.error('[CHAT] Discord logging failed:', err);
-                }
+                        const details = `Command: /${commandName} | Args: ${argsStr} | Serial: ${serial} | RGSC: ${rgscId} | IP: ${ip}`;
+                        await DiscordLogger.logAdminAction(playerName, playerData.admin || 0, `Command: /${commandName}`, 'None', details);
+                    } catch (err) {
+                        console.error('[CHAT] Discord logging failed:', err);
+                    }
+                })();
             }
 
             try {

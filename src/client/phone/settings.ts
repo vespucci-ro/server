@@ -19,9 +19,9 @@ export const PhoneSettingsClient = {
     },
 
     // Update settings on server
-    updateSettings: async (brightness: number, volume: number, isSilent: boolean, background: string) => {
+    updateSettings: async (brightness: number, volume: number, isSilent: boolean, background: string, scale: number) => {
         try {
-            const dataJson = JSON.stringify({ brightness, volume, isSilent, background });
+            const dataJson = JSON.stringify({ brightness, volume, isSilent, background, scale });
             const resultJson = await mp.events.callRemoteProc('phone:settings:update', dataJson);
             const result = JSON.parse(resultJson);
 
@@ -42,6 +42,6 @@ mp.events.add('phone:settings:load', () => {
     PhoneSettingsClient.loadSettings();
 });
 
-mp.events.add('phone:settings:update', (brightness: number, volume: number, isSilent: boolean, background: string) => {
-    PhoneSettingsClient.updateSettings(brightness, volume, isSilent, background);
+mp.events.add('phone:settings:update', (brightness: number, volume: number, isSilent: boolean, background: string, scale: number) => {
+    PhoneSettingsClient.updateSettings(brightness, volume, isSilent, background, scale);
 });

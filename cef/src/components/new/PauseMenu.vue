@@ -1,8 +1,8 @@
 <template>
     <div v-if="state.visible && state.activeTab === 'none'"
-        class="w-screen fixed bottom-0 left-0 h-[30vh] flex flex-row items-center gap-2 z-[220]">
+        class="w-screen fixed bottom-0 left-0 h-[324px] flex flex-row items-center gap-2 z-[220]">
         <div v-for="(button, key) in buttons" :key="key"
-            class="w-[30vh] flex flex-col items-center justify-between py-24 h-[30vh] bg-gradient-to-t from-slate-950 hover:from-[#ff3251] transition-all to-transparent cursor-pointer"
+            class="w-[324px] flex flex-col items-center justify-between py-24 h-[324px] bg-gradient-to-t from-slate-950 hover:from-[#ff3251] transition-all to-transparent cursor-pointer"
             @click="button.action">
             <i :class="button.icon + ' text-[#ff3251] text-2xl'"></i>
             <span class="text-white/80 font-montserrat text-3xl">{{ button.label }}</span>
@@ -44,22 +44,34 @@
                 <!-- Referral Toggle Button -->
                 <div class="flex flex-row items-center justify-between mt-2">
                     <span class="text-white/40 text-[10px] font-bold uppercase tracking-wider">Referral</span>
-                    <button
-                        class="bg-[#ff3251]/20 hover:bg-[#ff3251]/35 text-white text-[10px] font-bold px-2 py-1 rounded-full flex items-center gap-1 transition-colors"
-                        @click="showReferralPanel = !showReferralPanel; if(showReferralPanel) requestReferralStatus()">
-                        COD <i class="fas fa-user-plus text-[10px]"></i>
-                    </button>
+                    <div class="flex items-center gap-1.5">
+                        <button
+                            class="bg-white/10 hover:bg-white/20 text-white text-[10px] font-bold px-2 py-1 rounded-full flex items-center gap-1 transition-colors"
+                            @click="openReferralUsersPage">
+                            LISTA <i class="fas fa-users text-[10px]"></i>
+                        </button>
+                        <button
+                            class="bg-[#ff3251]/20 hover:bg-[#ff3251]/35 text-white text-[10px] font-bold px-2 py-1 rounded-full flex items-center gap-1 transition-colors"
+                            @click="showReferralPanel = !showReferralPanel; if (showReferralPanel) requestReferralStatus()">
+                            COD <i class="fas fa-user-plus text-[10px]"></i>
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Referral Panel -->
                 <div v-if="showReferralPanel" class="rounded-lg border border-[#ff3251]/35 bg-black/30 p-2.5 mt-2">
-                    <div v-if="referralStatus.hasRedeemed" class="text-center bg-green-500/10 border border-green-500/20 rounded py-2 px-2">
-                        <span class="text-green-400 text-[10px] font-bold block uppercase mb-1"><i class="fas fa-check-circle"></i> Activ</span>
+                    <div class="mb-2 text-[10px] text-white/60 uppercase tracking-wider">Codul tau: <span
+                            class="text-white font-bold">{{ profile.dbid || referralMyCode || '-' }}</span></div>
+                    <div v-if="referralStatus.hasRedeemed"
+                        class="text-center bg-green-500/10 border border-green-500/20 rounded py-2 px-2">
+                        <span class="text-green-400 text-[10px] font-bold block uppercase mb-1"><i
+                                class="fas fa-check-circle"></i> Activ</span>
                         <span class="text-white/70 text-xs">Recomandat de ID: </span>
                         <span class="text-white font-bold text-xs">{{ referralStatus.referredBy }}</span>
                     </div>
                     <div v-else>
-                        <label class="text-white/70 text-[10px] font-bold uppercase tracking-wider">ID Recomandare</label>
+                        <label class="text-white/70 text-[10px] font-bold uppercase tracking-wider">ID
+                            Recomandare</label>
                         <div class="mt-2 flex items-center gap-2">
                             <input v-model="referralCode" type="text" placeholder="Ex: 1234"
                                 class="flex-1 h-8 rounded bg-white/5 border border-white/15 px-2 text-white text-xs uppercase focus:outline-none focus:border-[#ff3251]/50" />
@@ -78,7 +90,7 @@
                         <i class="fas fa-sync-alt"></i> Actualizeaza
                     </button>
                     <button class="hover:text-white transition-colors flex items-center gap-1.5"
-                        @click="showTransactionHistory = !showTransactionHistory">
+                        @click="toggleTransactionHistory">
                         <i class="fas fa-history"></i> Istoric
                     </button>
                 </div>
@@ -116,9 +128,9 @@
             <div class="w-full flex flex-row items-start justify-between mb-8 z-10">
                 <div class="flex flex-col gap-1">
                     <h1 class="text-white text-3xl font-black uppercase tracking-wider">{{ showTransactionHistory ?
-                        'Istoric Tranzactii' : currentCategoryLabel }}</h1>
+                        'Istoric Tranzactii' : (showReferralUsers ? 'Referral Users' : currentCategoryLabel) }}</h1>
                     <span class="text-white/40 text-xs font-bold uppercase tracking-widest">
-                        {{ showTransactionHistory ? 'Cumparari si redeem-uri recente' : 'Produsele noastre' }}
+                        {{ showTransactionHistory ? 'Cumparari si redeem-uri recente' : (showReferralUsers ? 'Jucatorii care au folosit codul tau' : 'Produsele noastre') }}
                     </span>
                 </div>
 
@@ -130,10 +142,33 @@
             </div>
 
             <div v-if="state.loading" class="text-white/60 text-sm">Se incarca produsele...</div>
+            <div v-else-if="showReferralUsers && state.referralUsersLoading" class="text-white/60 text-sm">Se incarca referral users...</div>
+            <div v-else-if="showReferralUsers && referralUsers.length === 0" class="text-white/60 text-sm">Momentan nimeni nu a folosit codul tau.</div>
             <div v-else-if="showTransactionHistory && transactions.length === 0" class="text-white/60 text-sm">Nu ai
                 tranzactii inca.</div>
-            <div v-else-if="!showTransactionHistory && filteredShopItems.length === 0" class="text-white/60 text-sm">Nu
+            <div v-else-if="!showTransactionHistory && !showReferralUsers && filteredShopItems.length === 0" class="text-white/60 text-sm">Nu
                 exista produse in aceasta categorie.</div>
+
+            <div v-else-if="showReferralUsers" class="max-w-[1100px] w-full flex flex-col gap-2">
+                <div class="rounded-xl border border-white/10 bg-[#141722]/80 px-4 py-3 flex items-center justify-between">
+                    <div class="text-white/70 text-xs uppercase tracking-wider">Cod referral</div>
+                    <div class="text-white font-black text-lg">{{ referralMyCode || profile.dbid || '-' }}</div>
+                </div>
+
+                <div v-for="entry in referralUsers" :key="entry.id"
+                    class="rounded-xl border border-white/10 bg-[#141722]/80 px-4 py-3 flex items-center justify-between">
+                    <div class="flex flex-col gap-0.5">
+                        <div class="text-white text-sm font-bold">{{ entry.name }}</div>
+                        <div class="text-white/50 text-[11px] font-semibold">DB ID: {{ entry.id }}</div>
+                        <div class="text-white/35 text-[10px] uppercase tracking-wider">A folosit codul la: {{
+                            formatTransactionDate(entry.usedAt || entry.createdAt) }}</div>
+                    </div>
+                    <div
+                        :class="['text-[11px] font-black uppercase px-2 py-1 rounded', entry.boostActive ? 'text-green-300 bg-green-500/10 border border-green-500/20' : 'text-white/60 bg-white/5 border border-white/10']">
+                        {{ entry.boostActive ? 'Boost activ' : 'Boost expirat' }}
+                    </div>
+                </div>
+            </div>
 
             <div v-else-if="showTransactionHistory" class="max-w-[1100px] w-full flex flex-col gap-2">
                 <div v-for="trx in transactions" :key="trx.id"
@@ -178,11 +213,22 @@
                                 </svg>
                                 <span class="text-white font-bold text-xl">{{ item.vcPrice }} VC</span>
                             </div>
+                            <div class="flex items-center gap-2 rounded bg-black/35 px-2 py-1" @click.stop>
+                                <button class="w-6 h-6 rounded bg-white/10 text-white/90 hover:bg-white/20 text-xs"
+                                    @click="changeProductQuantity(item, -1)">-</button>
+                                <span class="text-white text-xs font-bold min-w-[18px] text-center">{{
+                                    getProductQuantity(item) }}</span>
+                                <button class="w-6 h-6 rounded bg-white/10 text-white/90 hover:bg-white/20 text-xs"
+                                    @click="changeProductQuantity(item, 1)">+</button>
+                            </div>
+                        </div>
+                        <div class="text-[11px] text-white/70">Total: {{ item.vcPrice * getProductQuantity(item) }} VC
                         </div>
                         <div class="flex gap-2">
                             <button
                                 class="flex-1 bg-[#ff3251] hover:bg-[#e82d49] disabled:opacity-50 text-white text-xs font-bold uppercase tracking-wider px-3 py-2.5 rounded"
-                                :disabled="state.buyingId === item.id" @click.stop="buyProduct(item)">
+                                :disabled="state.buyingId === item.id"
+                                @click.stop="buyProduct(item, getProductQuantity(item))">
                                 {{ state.buyingId === item.id ? 'Se proceseaza...' : 'Cumpara' }}
                             </button>
                             <button
@@ -250,7 +296,16 @@
                         <svg class="w-5 h-5 fill-[#ff3251]" viewBox="0 0 24 24">
                             <path d="M12 2L2 12l10 10 10-10L12 2zm0 4.5l5.5 5.5-5.5 5.5L6.5 12 12 6.5z" />
                         </svg>
-                        <span class="text-white font-black text-2xl">{{ detailItem.vcPrice }} VC</span>
+                        <span class="text-white font-black text-2xl">{{ detailItem.vcPrice *
+                            getProductQuantity(detailItem) }} VC</span>
+                    </div>
+                    <div class="flex items-center gap-2 rounded bg-black/35 px-2 py-1">
+                        <button class="w-7 h-7 rounded bg-white/10 text-white/90 hover:bg-white/20"
+                            @click="changeProductQuantity(detailItem, -1)">-</button>
+                        <span class="text-white text-sm font-bold min-w-[22px] text-center">{{
+                            getProductQuantity(detailItem) }}</span>
+                        <button class="w-7 h-7 rounded bg-white/10 text-white/90 hover:bg-white/20"
+                            @click="changeProductQuantity(detailItem, 1)">+</button>
                     </div>
                     <div class="flex items-center gap-3">
                         <button
@@ -259,7 +314,7 @@
                         <button
                             class="px-8 py-2.5 rounded-xl text-white text-xs font-bold uppercase tracking-wider transition-all hover:brightness-110 active:scale-95 disabled:opacity-50"
                             style="background: #ff3251;" :disabled="state.buyingId === detailItem.id"
-                            @click="buyProduct(detailItem); closeItemDetail();">
+                            @click="buyProduct(detailItem, getProductQuantity(detailItem)); closeItemDetail();">
                             {{ state.buyingId === detailItem.id ? 'Se proceseaza...' : 'Cumpara' }}
                         </button>
                     </div>
@@ -269,123 +324,143 @@
     </Transition>
 
     <!-- ─── Wheel of Fortune Tab ─────────────────────────────────────────────── -->
-    <div v-if="state.visible && state.activeTab === 'wheel'" class="fixed inset-0 w-screen h-screen bg-[#0b0c10]/95 flex font-montserrat z-[100000] pointer-events-auto">
-        <!-- Sidebar -->
-        <div class="relative z-20 w-[380px] bg-[#11131a]/90 flex flex-col border-r border-white/5 h-full py-8 px-8">
-            <div class="flex flex-col gap-2 mb-8">
-                <button @click="closeToRoot" class="self-start text-white/50 hover:text-white flex items-center gap-2 text-xs font-bold uppercase tracking-wider mb-4 transition-colors">
-                    <i class="fas fa-arrow-left"></i> Inapoi
-                </button>
-                <h1 class="text-white text-4xl font-black uppercase tracking-wider leading-none">roata</h1>
-                <h2 class="text-[#ff3251] text-2xl font-black uppercase tracking-widest leading-none">norocului</h2>
-                <p class="text-white/40 text-xs mt-2 font-medium">Incearca-ti norocul. Poti castiga bani, VC sau chiar vehicule exclusive! Primesti o rotire gratuita la fiecare ora jucata in joc.</p>
-            </div>
-
-            <div class="bg-gradient-to-br from-[#ff3251]/20 to-transparent border border-[#ff3251]/30 rounded-2xl p-6 flex flex-col items-center justify-center mb-6 shadow-[0_0_30px_rgba(255,50,81,0.1)]">
-                <span class="text-white/70 text-[10px] uppercase font-bold tracking-widest mb-1">Rotiri gratuite disponibile</span>
-                <span class="text-white text-5xl font-black drop-shadow-md">{{ wheelData.spins || 0 }}</span>
-                <div class="mt-4 w-full bg-black/40 rounded-full h-1.5 overflow-hidden">
-                    <div class="bg-[#ff3251] h-full transition-all" :style="{ width: `${Math.min(100, (wheelData.playedToday / 60) * 100)}%` }"></div>
-                </div>
-                <span class="text-white/40 text-[9px] uppercase mt-2 w-full text-center">Timp jucat azi: {{ wheelData.playedToday }} / 60 min</span>
-            </div>
-
-            <div class="flex flex-col gap-3 mt-auto">
-                <button 
-                    class="w-full py-4 rounded-xl font-black uppercase tracking-widest text-sm transition-all text-white shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
-                    :class="[wheelData.spins > 0 ? 'bg-gradient-to-r from-green-500 to-green-600 hover:from-green-400 hover:to-green-500 shadow-green-500/20' : 'bg-white/10 text-white/30']"
-                    :disabled="wheelData.spins <= 0 || state.wheelSpinning"
-                    @click="spinWheel('free')">
-                    Rotire Gratuita
-                </button>
-                
-                <div class="grid grid-cols-2 gap-3">
-                    <button 
-                        class="w-full py-3 rounded-xl font-bold uppercase tracking-wider text-xs transition-all bg-white/5 hover:bg-white/10 border border-white/10 text-white flex flex-col items-center gap-1 disabled:opacity-50"
-                        :disabled="state.wheelSpinning" @click="spinWheel('cash')">
-                        <span>Roteste cu Bani</span>
-                        <span class="text-green-400 font-black"><i class="fas fa-dollar-sign"></i> {{ wheelConfig.SpinCostCash?.toLocaleString() || '50,000' }}</span>
-                    </button>
-                    
-                    <button 
-                        class="w-full py-3 rounded-xl font-bold uppercase tracking-wider text-xs transition-all bg-white/5 hover:bg-white/10 border border-[#ff3251]/30 text-white flex flex-col items-center gap-1 disabled:opacity-50"
-                        :disabled="state.wheelSpinning" @click="spinWheel('vc')">
-                        <span>Roteste cu VC</span>
-                        <span class="text-[#ff3251] font-black">{{ wheelConfig.SpinCostVC || 50 }} VC</span>
-                    </button>
-                </div>
-            </div>
-            
-            <p v-if="wheelNotice" class="mt-4 text-[#ff3251] text-xs font-semibold text-center">{{ wheelNotice }}</p>
+    <div v-if="state.visible && state.activeTab === 'wheel'"
+        class="fixed inset-0 w-screen h-screen bg-[#06070a] flex font-montserrat z-[100000] pointer-events-auto overflow-hidden">
+        <!-- New Background Image -->
+        <div class="absolute inset-0 z-0 opacity-40 pointer-events-none grayscale brightness-50"
+            style="background-image: url('https://cdn.mos.cms.futurecdn.net/YVi7VZKt4jhR2kC5ALAmMH.jpg'); background-size: cover; background-position: center;">
         </div>
 
-        <!-- Wheel Area -->
-        <div class="flex-1 flex items-center justify-center relative overflow-hidden bg-[radial-gradient(circle_at_center,_#11131a_0%,_#0b0c10_100%)]">
-            <!-- Background glow -->
-            <div class="absolute w-[800px] h-[400px] bg-[#ff3251]/5 rounded-full blur-[100px] pointer-events-none"></div>
-            
-            <div class="w-full max-w-[1000px] flex flex-col items-center gap-6">
-                <!-- Decorative Top -->
-                <div class="flex items-center gap-3 text-white/20">
-                    <div class="h-[1px] w-32 bg-gradient-to-r from-transparent to-white/20"></div>
-                    <i class="fas fa-caret-down text-[#ff3251] animate-pulse"></i>
-                    <div class="h-[1px] w-32 bg-gradient-to-l from-transparent to-white/20"></div>
+        <!-- Dark Overlay -->
+        <div class="absolute inset-0 z-0 bg-gradient-to-b from-black/80 via-black/40 to-black/80 pointer-events-none">
+        </div>
+
+        <!-- Header -->
+        <div class="fixed top-8 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
+            <h1
+                class="text-white text-6xl font-[900] uppercase tracking-[0.2em] drop-shadow-[0_0_20px_rgba(255,255,255,0.3)]">
+                Lucky wheel</h1>
+        </div>
+
+        <button @click="closeToRoot"
+            class="fixed top-8 right-8 z-40 bg-white/5 hover:bg-white/10 w-10 h-10 rounded-lg flex items-center justify-center text-white/50 hover:text-white transition-all">
+            <i class="fas fa-sign-out-alt text-xl"></i>
+        </button>
+
+        <div class="relative z-10 w-full h-full flex flex-col items-center justify-center gap-12 pt-20">
+            <!-- Circular Wheel Centered -->
+            <div class="relative">
+                <!-- Top Pointer -->
+                <div
+                    class="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 w-0 h-0 border-l-[15px] border-l-transparent border-r-[15px] border-r-transparent border-t-[20px] border-t-white z-20 drop-shadow-lg">
                 </div>
 
-                <!-- horizontal case opening container -->
-                <div class="relative w-full h-44 bg-[#141722] border-y-2 border-white/10 shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden">
-                    
-                    <!-- Center Line / Marker -->
-                    <div class="absolute top-0 bottom-0 left-1/2 w-0.5 bg-[#ff3251] shadow-[0_0_20px_#ff3251] z-30 -translate-x-1/2"></div>
-                    <div class="absolute top-0 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[12px] border-l-transparent border-r-[12px] border-r-transparent border-t-[14px] border-t-[#ff3251] z-30 drop-shadow-md"></div>
-                    <div class="absolute bottom-0 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[12px] border-l-transparent border-r-[12px] border-r-transparent border-b-[14px] border-b-[#ff3251] z-30 drop-shadow-md"></div>
+                <!-- The Wheel -->
+                <div class="w-[750px] h-[750px] rounded-full relative overflow-hidden bg-transparent shadow-[0_0_100px_rgba(0,0,0,0.5)]"
+                    :style="{
+                        transform: `rotate(${wheelRotation}deg) translateZ(0)`,
+                        transition: wheelTransition,
+                        willChange: 'transform',
+                        backfaceVisibility: 'hidden'
+                    }" @transitionend="onWheelSpinEnd">
 
-                    <!-- Fade out edges -->
-                    <div class="absolute inset-y-0 left-0 w-32 bg-gradient-to-r from-[#141722] via-[#141722]/80 to-transparent z-20 pointer-events-none"></div>
-                    <div class="absolute inset-y-0 right-0 w-32 bg-gradient-to-l from-[#141722] via-[#141722]/80 to-transparent z-20 pointer-events-none"></div>
+                    <!-- Segments Background (Conic gradient) -->
+                    <div class="absolute inset-0" :style="{ background: wheelConicGradient }"></div>
 
-                    <!-- The Track -->
-                    <div class="absolute inset-y-0 left-1/2 flex items-center gap-2 h-full z-10"
-                         :style="{ transform: `translateX(${caseTranslateX}px)`, transition: caseTransition }"
-                         @transitionend="onWheelSpinEnd">
-                         
-                        <div v-for="(prize, idx) in caseItems" :key="idx"
-                             class="w-36 h-36 flex-shrink-0 rounded-xl bg-[#1a1d27] border-b-4 flex flex-col items-center justify-center p-3 relative shadow-lg"
-                             :style="{ borderColor: prize.color || '#fff' }">
-                            
-                            <div class="absolute inset-0 bg-gradient-to-t from-white/5 to-transparent pointer-events-none rounded-xl"></div>
-                            
-                            <img v-if="prize.icon.includes('/')" :src="prize.icon" class="h-16 object-contain drop-shadow" />
-                            <i v-else-if="prize.icon.startsWith('fa')" :class="[prize.icon, 'text-4xl']" :style="{ color: prize.color || '#fff' }"></i>
-                            <span v-else class="text-3xl font-black italic drop-shadow" :style="{ color: prize.color || '#fff' }">{{ prize.icon }}</span>
-                            
-                            <span class="text-white font-bold text-xs text-center mt-3 uppercase tracking-wider drop-shadow line-clamp-2 w-full leading-tight">{{ prize.label }}</span>
+                    <!-- Prize Icons -->
+                    <div v-for="(prize, idx) in wheelPrizes" :key="idx"
+                        class="absolute top-0 left-1/2 h-1/2 origin-bottom flex flex-col items-center pt-12" :style="{
+                            transform: `translateX(-50%) rotate(${(idx * (360 / (wheelPrizes.length || 1))) + ((360 / (wheelPrizes.length || 1)) / 2)}deg) translateZ(0)`,
+                            willChange: 'transform',
+                            backfaceVisibility: 'hidden'
+                        }">
+
+                        <div class="w-20 h-20 flex items-center justify-center">
+                            <template v-if="prize.icon">
+                                <img v-if="prize.icon.includes('/')" :src="prize.icon" class="w-16 h-16 object-contain"
+                                    @error="prize.icon = ''" />
+                                <i v-else-if="prize.icon.startsWith('fa')" :class="[prize.icon, 'text-5xl']"
+                                    :style="{ color: prize.color || '#fff' }"></i>
+                                <span v-else class="text-3xl font-black italic"
+                                    :style="{ color: prize.color || '#fff' }">{{ prize.icon }}</span>
+                            </template>
+                            <span v-else
+                                class="text-[11px] font-black uppercase text-center leading-tight whitespace-pre-wrap max-w-[80px]"
+                                :style="{ color: prize.color || '#fff' }">
+                                {{ prize.label }}
+                            </span>
                         </div>
-
                     </div>
                 </div>
 
-                <!-- Decorative Bottom -->
-                <div class="flex items-center gap-3 text-white/20">
-                    <div class="h-[1px] w-32 bg-gradient-to-r from-transparent to-white/20"></div>
-                    <i class="fas fa-caret-up text-[#ff3251] animate-pulse"></i>
-                    <div class="h-[1px] w-32 bg-gradient-to-l from-transparent to-white/20"></div>
+                <!-- Center SPIN Button -->
+                <div class="absolute inset-0 flex items-center justify-center">
+                    <div class="w-52 h-52 rounded-full bg-slate-900 border-4 border-white/10 shadow-[inset_0_0_20px_rgba(0,0,0,0.8),_0_0_50px_rgba(0,0,0,0.5)] flex items-center justify-center group/btn cursor-pointer overflow-hidden z-20"
+                        @click="spinWheel('free')">
+                        <!-- Glow behind -->
+
+                        <div class="relative flex flex-col items-center">
+                            <span
+                                class="text-white text-5xl font-[900] uppercase tracking-wider group-hover/btn:scale-110 transition-transform duration-300">SPIN</span>
+                            <div v-if="state.wheelSpinning"
+                                class="absolute inset-0 bg-slate-900 flex items-center justify-center">
+                                <div
+                                    class="w-10 h-10 border-4 border-[#ff3251] border-t-transparent rounded-full animate-spin">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Spin Info & Price -->
+            <div class="flex flex-col items-center gap-4 bg-black/40 border border-white/5 rounded-3xl p-6">
+                <div class="flex items-center gap-12">
+                    <div class="flex items-center gap-3">
+                        <span class="text-white/30 text-xs font-bold uppercase tracking-widest">Rotiri
+                            Disponibile:</span>
+                        <span class="text-white text-2xl font-black">{{ wheelData.spins || 0 }}</span>
+                    </div>
+
+                    <div class="h-8 w-px bg-white/10"></div>
+
+                    <div class="flex items-center gap-3">
+                        <span class="text-white/30 text-xs font-bold uppercase tracking-widest">Pret Rotire:</span>
+                        <span class="text-[#10b981] text-2xl font-black uppercase tracking-wider">{{
+                            wheelConfig.SpinCostVC || 1 }}
+                            GEMS</span>
+                    </div>
+                </div>
+
+                <div v-if="wheelNotice" class="text-[#ff3251] text-sm font-black uppercase animate-bounce mt-2">{{
+                    wheelNotice }}
                 </div>
             </div>
         </div>
-        
+
         <!-- Reward Modal -->
-        <Transition enter-active-class="transition-all duration-300 ease-out" enter-from-class="opacity-0 scale-95" enter-to-class="opacity-100 scale-100" leave-active-class="transition-all duration-200 ease-in" leave-from-class="opacity-100 scale-100" leave-to-class="opacity-0 scale-95">
-            <div v-if="showRewardModal && wheelRewardResult" class="fixed inset-0 z-[100005] flex items-center justify-center bg-black/80 font-montserrat" @click.self="showRewardModal = false">
-                <div class="bg-[#11131a] border-2 border-[#ff3251] rounded-2xl p-10 flex flex-col items-center max-w-sm w-full text-center shadow-[0_0_100px_rgba(255,50,81,0.2)]">
+        <Transition enter-active-class="transition-all duration-300 ease-out" enter-from-class="opacity-0 scale-95"
+            enter-to-class="opacity-100 scale-100" leave-active-class="transition-all duration-200 ease-in"
+            leave-from-class="opacity-100 scale-100" leave-to-class="opacity-0 scale-95">
+            <div v-if="showRewardModal && wheelRewardResult"
+                class="fixed inset-0 z-[100005] flex items-center justify-center bg-black/80 font-montserrat"
+                @click.self="showRewardModal = false">
+                <div
+                    class="bg-[#11131a] border-2 border-[#ff3251] rounded-2xl p-10 flex flex-col items-center max-w-sm w-full text-center shadow-[0_0_100px_rgba(255,50,81,0.2)]">
                     <div class="w-24 h-24 rounded-full bg-[#ff3251]/20 flex items-center justify-center mb-6">
-                         <img v-if="wheelRewardResult.icon.includes('/')" :src="wheelRewardResult.icon" class="w-20 object-contain drop-shadow" />
-                         <i v-else-if="wheelRewardResult.icon.startsWith('fa')" :class="[wheelRewardResult.icon, 'text-5xl drop-shadow']" :style="{ color: wheelRewardResult.color || '#fff' }"></i>
-                         <span v-else class="text-5xl font-black italic drop-shadow" :style="{ color: wheelRewardResult.color || '#fff' }">{{ wheelRewardResult.icon }}</span>
+                        <img v-if="wheelRewardResult.icon.includes('/')" :src="wheelRewardResult.icon"
+                            class="w-20 object-contain drop-shadow" />
+                        <i v-else-if="wheelRewardResult.icon.startsWith('fa')"
+                            :class="[wheelRewardResult.icon, 'text-5xl drop-shadow']"
+                            :style="{ color: wheelRewardResult.color || '#fff' }"></i>
+                        <span v-else class="text-5xl font-black italic drop-shadow"
+                            :style="{ color: wheelRewardResult.color || '#fff' }">{{ wheelRewardResult.icon }}</span>
                     </div>
                     <h3 class="text-white/60 font-bold uppercase tracking-widest text-xs mb-1">AI CASTIGAT</h3>
-                    <h2 class="text-3xl font-black text-white uppercase tracking-wider mb-6" :style="{ color: wheelRewardResult.color || '#fff' }">{{ wheelRewardResult.label }}</h2>
-                    <button @click="showRewardModal = false" class="w-full bg-[#ff3251] hover:bg-[#e82d49] py-3 rounded text-white font-bold uppercase tracking-widest">CONTINUA</button>
+                    <h2 class="text-3xl font-black text-white uppercase tracking-wider mb-6"
+                        :style="{ color: wheelRewardResult.color || '#fff' }">{{ wheelRewardResult.label }}</h2>
+                    <button @click="showRewardModal = false"
+                        class="w-full bg-[#ff3251] hover:bg-[#e82d49] py-3 rounded text-white font-bold uppercase tracking-widest">CONTINUA</button>
                 </div>
             </div>
         </Transition>
@@ -439,7 +514,7 @@
                         <span class="text-white/40 text-[10px] uppercase">{{ item.name }}</span>
                     </div>
                     <p class="text-white/45 text-[11px] mt-1 truncate">{{ item.dict }} <span v-if="item.anim">· {{
-                            item.anim }}</span></p>
+                        item.anim }}</span></p>
                 </div>
 
                 <div v-if="!state.emotesLoading && filteredEmoteItems.length === 0" class="text-white/50 text-xs p-3">
@@ -492,49 +567,68 @@
         <div v-if="referralRewardData"
             class="fixed inset-0 z-[100005] flex items-center justify-center font-montserrat p-4"
             style="background: rgba(7,8,12,0.95);" @click.self="referralRewardData = null">
-            
-            <div class="relative bg-[#11131a] border border-[#ff3251]/30 rounded-2xl w-full max-w-lg overflow-hidden shadow-[0_0_50px_rgba(255,50,81,0.15)] flex flex-col items-center p-8">
+
+            <div
+                class="relative bg-[#11131a] border border-[#ff3251]/30 rounded-2xl w-full max-w-lg overflow-hidden shadow-[0_0_50px_rgba(255,50,81,0.15)] flex flex-col items-center p-8">
                 <!-- Glowing orb behind icon -->
-                <div class="absolute top-10 left-1/2 -translate-x-1/2 w-32 h-32 bg-[#ff3251]/20 blur-[50px] rounded-full"></div>
-                
-                <div class="relative w-20 h-20 bg-gradient-to-br from-[#ff3251] to-[#a8142b] rounded-full flex items-center justify-center mb-6 shadow-lg shadow-[#ff3251]/30 border-4 border-[#11131a]">
+                <div class="absolute top-10 left-1/2 -translate-x-1/2 w-32 h-32 bg-[#ff3251]/20 rounded-full">
+                </div>
+
+                <div
+                    class="relative w-20 h-20 bg-gradient-to-br from-[#ff3251] to-[#a8142b] rounded-full flex items-center justify-center mb-6 shadow-lg shadow-[#ff3251]/30 border-4 border-[#11131a]">
                     <i class="fas fa-gift text-white text-3xl"></i>
                 </div>
-                
-                <h2 class="text-3xl font-black text-white uppercase tracking-widest text-center mb-2">RECOMPENSE<br/><span class="text-[#ff3251]">REFERRAL</span></h2>
-                <p class="text-white/60 text-sm text-center mb-8 px-4 font-medium">Ai folosit un cod de referral si ai deblocat aceste recompense temporare!</p>
-                
+
+                <h2 class="text-3xl font-black text-white uppercase tracking-widest text-center mb-2">
+                    RECOMPENSE<br /><span class="text-[#ff3251]">REFERRAL</span></h2>
+                <p class="text-white/60 text-sm text-center mb-8 px-4 font-medium">Ai folosit un cod de referral si ai
+                    deblocat aceste recompense temporare!</p>
+
                 <div class="w-full flex w-full flex-col gap-3">
-                    <div class="bg-white/5 border border-white/10 rounded-xl p-4 flex items-center gap-4 hover:bg-white/10 transition-colors">
-                        <div class="w-12 h-12 rounded-lg bg-[#ff3251]/10 text-[#ff3251] flex items-center justify-center text-xl shrink-0">
+                    <div
+                        class="bg-white/5 border border-white/10 rounded-xl p-4 flex items-center gap-4 hover:bg-white/10 transition-colors">
+                        <div
+                            class="w-12 h-12 rounded-lg bg-[#ff3251]/10 text-[#ff3251] flex items-center justify-center text-xl shrink-0">
                             <i class="fas fa-car-side"></i>
                         </div>
                         <div class="flex flex-col">
-                            <span class="text-white font-bold text-lg leading-tight uppercase">{{ referralRewardData.vehicle }}</span>
-                            <span class="text-[#ff3251] text-xs font-bold uppercase tracking-wider">Disponibila {{ referralRewardData.vehicleDays }} zile</span>
-                            <span class="text-white/40 text-[10px] mt-0.5">Vehiculul va disparea dupa expirare. Nu poate fi vandut.</span>
+                            <span class="text-white font-bold text-lg leading-tight uppercase">{{
+                                referralRewardData.vehicle
+                                }}</span>
+                            <span class="text-[#ff3251] text-xs font-bold uppercase tracking-wider">Disponibila {{
+                                referralRewardData.vehicleDays }} zile</span>
+                            <span class="text-white/40 text-[10px] mt-0.5">Vehiculul va disparea dupa expirare. Nu poate
+                                fi
+                                vandut.</span>
                         </div>
                     </div>
-                
-                    <div class="bg-white/5 border border-white/10 rounded-xl p-4 flex items-center gap-4 hover:bg-white/10 transition-colors">
-                        <div class="w-12 h-12 rounded-lg bg-green-500/10 text-green-400 flex items-center justify-center text-xl shrink-0">
+
+                    <div
+                        class="bg-white/5 border border-white/10 rounded-xl p-4 flex items-center gap-4 hover:bg-white/10 transition-colors">
+                        <div
+                            class="w-12 h-12 rounded-lg bg-green-500/10 text-green-400 flex items-center justify-center text-xl shrink-0">
                             <i class="fas fa-briefcase"></i>
                         </div>
                         <div class="flex flex-col">
-                            <span class="text-white font-bold text-lg leading-tight uppercase">+{{ referralRewardData.jobBoost }}% BONUS LA JOB</span>
-                            <span class="text-green-400 text-xs font-bold uppercase tracking-wider">Activ {{ referralRewardData.jobBoostDays }} zile</span>
-                            <span class="text-white/40 text-[10px] mt-0.5">Castiguri marite la toate joburile legale.</span>
+                            <span class="text-white font-bold text-lg leading-tight uppercase">+{{
+                                referralRewardData.jobBoost }}% BONUS LA JOB</span>
+                            <span class="text-green-400 text-xs font-bold uppercase tracking-wider">Activ {{
+                                referralRewardData.jobBoostDays }} zile</span>
+                            <span class="text-white/40 text-[10px] mt-0.5">Castiguri marite la toate joburile
+                                legale.</span>
                         </div>
                     </div>
                 </div>
-                
+
                 <button @click="referralRewardData = null"
                     class="mt-8 w-full py-4 rounded-xl font-bold uppercase tracking-wider text-sm transition-all bg-gradient-to-r from-[#ff3251] to-[#e82d49] hover:from-[#e82d49] hover:to-[#c41b34] text-white shadow-lg shadow-[#ff3251]/20">
                     ACCEPTA RECOMPENSELE
                 </button>
             </div>
-            
-            <div class="absolute w-full h-full pointer-events-none z-[-1]" style="background: radial-gradient(circle at 50% 50%, rgba(255, 50, 81, 0.05) 0%, transparent 60%);"></div>
+
+            <div class="absolute w-full h-full pointer-events-none z-[-1]"
+                style="background: radial-gradient(circle at 50% 50%, rgba(255, 50, 81, 0.05) 0%, transparent 60%);">
+            </div>
         </div>
     </Transition>
 
@@ -558,6 +652,7 @@ const state = ref({
     buyingId: null,
     redeeming: false,
     referralLoading: false,
+    referralUsersLoading: false,
     emotesLoading: false
 });
 
@@ -565,6 +660,7 @@ const vcBalance = ref(0);
 const activeCategory = ref('all');
 const shopItems = ref([]);
 const detailItem = ref(null);
+const productQuantities = ref({});
 
 // Wheel state
 const wheelData = ref({ spins: 0, playedToday: 0 });
@@ -572,12 +668,12 @@ const wheelConfig = ref({});
 const wheelPrizes = ref([]);
 
 // Horizontal Case variables
-const caseItems = ref([]);
-const caseTranslateX = ref(-72); // Starts centered initially (half of 144)
-const caseTransition = ref('none');
 const wheelNotice = ref('');
 const wheelRewardResult = ref(null);
 const showRewardModal = ref(false);
+
+const wheelRotation = ref(0);
+const wheelTransition = ref('none');
 
 const openItemDetail = (item) => { detailItem.value = item; };
 const closeItemDetail = () => { detailItem.value = null; };
@@ -590,8 +686,11 @@ const redeemCode = ref('');
 const showRedeemPanel = ref(false);
 const referralCode = ref('');
 const showReferralPanel = ref(false);
+const showReferralUsers = ref(false);
 const referralStatus = ref({ hasRedeemed: false, referredBy: null });
 const referralRewardData = ref(null);
+const referralUsers = ref([]);
+const referralMyCode = ref(0);
 const emoteSearch = ref('');
 const activeEmoteCategory = ref('emotes');
 const emoteData = ref({
@@ -681,6 +780,7 @@ const readableClass = (classId) => {
     if (normalized === 'custom_vehicle') return 'Masini Custom';
     if (normalized === 'vip_grade') return 'Grade VIP';
     if (normalized === 'custom_house') return 'Case Custom';
+    if (normalized === 'garage_slots') return 'Sloturi Garaj';
     return normalized;
 };
 
@@ -735,6 +835,27 @@ const emoteCategories = computed(() => {
     }));
 });
 
+const wheelConicGradient = computed(() => {
+    if (!wheelPrizes.value.length) return 'transparent';
+    const total = wheelPrizes.value.length;
+    const segmentAngle = 360 / total;
+    let gradient = 'conic-gradient(';
+    wheelPrizes.value.forEach((prize, idx) => {
+        const start = idx * segmentAngle;
+        const end = (idx + 1) * segmentAngle;
+        const color = (idx % 2 === 0 ? '#1b1e28' : '#141722');
+        // Use hard stops with a tiny overlap to avoid sub-pixel blur
+        gradient += `${color} ${start.toFixed(2)}deg ${(end + 0.1).toFixed(2)}deg${idx === total - 1 ? '' : ', '}`;
+    });
+    gradient += ')';
+    return gradient;
+});
+
+const featuredVehicleIcon = computed(() => {
+    const vehiclePrize = wheelPrizes.value.find(p => p.id === 'exclusive_car' || p.label?.toLowerCase().includes('masina') || p.label?.toLowerCase().includes('vehicle'));
+    return vehiclePrize?.icon || 'assets/garages/AUDI.png';
+});
+
 const filteredEmoteItems = computed(() => {
     const category = String(activeEmoteCategory.value || 'emotes');
     const list = Array.isArray(emoteData.value[category]) ? emoteData.value[category] : [];
@@ -756,6 +877,15 @@ const sharedCountdownClass = computed(() => {
 
 const setActiveCategory = (id) => {
     activeCategory.value = id;
+    showReferralUsers.value = false;
+    showTransactionHistory.value = false;
+};
+
+const toggleTransactionHistory = () => {
+    showTransactionHistory.value = !showTransactionHistory.value;
+    if (showTransactionHistory.value) {
+        showReferralUsers.value = false;
+    }
 };
 
 const requestShopData = () => {
@@ -779,7 +909,7 @@ const spinWheel = (type) => {
     wheelNotice.value = '';
     state.value.wheelSpinning = true;
     showRewardModal.value = false;
-    
+
     if (typeof mp !== 'undefined') {
         if (type === 'free') {
             mp.trigger('pausemenu:wheel:spinFree');
@@ -808,37 +938,24 @@ const onWheelSpinResult = (payload) => {
         }
 
         const winningPrize = wheelPrizes.value[prizeIdx];
-
-        // Generate track (75 items)
-        // Item at index 60 is the winner
-        const WIN_INDEX = 60;
-        const newTrack = [];
-        for(let i = 0; i < 75; i++) {
-            if (i === WIN_INDEX) {
-                newTrack.push(winningPrize);
-            } else {
-                const randPrize = wheelPrizes.value[Math.floor(Math.random() * wheelPrizes.value.length)];
-                newTrack.push(randPrize);
-            }
-        }
-
-        caseItems.value = newTrack;
-        
-        // Reset translation immediately
-        caseTransition.value = 'none';
-        caseTranslateX.value = -76; // Start position centering the first item (w-36 is 144px, gap is 8px. Item center is 144/2 = 72, half gap is 4, 76 center approx)
-        
         wheelRewardResult.value = winningPrize;
-        
-        // Brief timeout for Vue to apply 'none' transition and DOM update, then animate
+
+        // Reset rotation if needed
+        wheelTransition.value = 'none';
+        const currentRotation = wheelRotation.value % 360;
+        wheelRotation.value = currentRotation;
+
         setTimeout(() => {
-            const ITEM_AND_GAP = 152; // 144px width + 8px gap
-            // center the WIN_INDEX item
-            const randomOffset = Math.floor(Math.random() * 120) - 60; // Random landing position on the winning item
-            const targetX = - (WIN_INDEX * ITEM_AND_GAP + 76) - randomOffset;
-            
-            caseTransition.value = 'transform 6s cubic-bezier(0.1, 0, 0.1, 1)';
-            caseTranslateX.value = targetX;
+            const segmentAngle = 360 / (wheelPrizes.value.length || 1);
+            const extraRotations = 5; // Spins 5 times before landing
+
+            // Calculate target angle to land the WINNING prize at the TOP (0 degrees)
+            // The segments are rendered with `rotate((idx * segmentAngle) + (segmentAngle / 2))`
+            // So to land prize `prizeIdx` at 0 deg, we need to rotate the wheel by `-(prizeIdx * segmentAngle + segmentAngle / 2)`
+            const targetAngle = (360 * extraRotations) + (360 - (prizeIdx * segmentAngle + segmentAngle / 2));
+
+            wheelTransition.value = 'transform 6s cubic-bezier(0.1, 0, 0.1, 1)';
+            wheelRotation.value = targetAngle;
         }, 50);
 
         // Reload points just in case
@@ -866,12 +983,39 @@ const requestEmoteData = () => {
     }
 };
 
-const buyProduct = (product) => {
+const clampQuantity = (value) => {
+    const parsed = Number(value || 1);
+    if (!Number.isFinite(parsed)) return 1;
+    const intVal = Math.floor(parsed);
+    if (intVal < 1) return 1;
+    if (intVal > 100) return 100;
+    return intVal;
+};
+
+const getProductQuantity = (product) => {
+    const productId = Number(product?.id || 0);
+    if (!productId) return 1;
+    return clampQuantity(productQuantities.value[productId] || 1);
+};
+
+const setProductQuantity = (product, quantity) => {
+    const productId = Number(product?.id || 0);
+    if (!productId) return;
+    productQuantities.value[productId] = clampQuantity(quantity);
+};
+
+const changeProductQuantity = (product, delta) => {
+    const current = getProductQuantity(product);
+    setProductQuantity(product, current + Number(delta || 0));
+};
+
+const buyProduct = (product, quantity = 1) => {
     if (!product || !product.id || state.value.buyingId) return;
+    const safeQuantity = clampQuantity(quantity);
     state.value.buyingId = product.id;
     notice.value = '';
     if (typeof mp !== 'undefined') {
-        mp.trigger('pausemenu:shop:buy', Number(product.id));
+        mp.trigger('pausemenu:shop:buy', Number(product.id), safeQuantity);
     }
 };
 
@@ -911,6 +1055,21 @@ const requestReferralStatus = () => {
     }
 };
 
+const requestReferralUsers = () => {
+    state.value.referralUsersLoading = true;
+    if (typeof mp !== 'undefined') {
+        mp.trigger('pausemenu:referral:getMyUsers');
+    }
+};
+
+const openReferralUsersPage = () => {
+    showTransactionHistory.value = false;
+    showReferralUsers.value = true;
+    showRedeemPanel.value = false;
+    showReferralPanel.value = false;
+    requestReferralUsers();
+};
+
 const playEmote = (name) => {
     if (!name || state.value.emotesLoading) return;
     emoteNotice.value = '';
@@ -944,6 +1103,7 @@ const respondSharedRequest = (accepted) => {
 const closeToRoot = () => {
     state.value.activeTab = 'none';
     showTransactionHistory.value = false;
+    showReferralUsers.value = false;
     showRedeemPanel.value = false;
     showReferralPanel.value = false;
     showRewardModal.value = false;
@@ -958,6 +1118,7 @@ const closePauseMenu = () => {
     state.value.visible = false;
     state.value.activeTab = 'none';
     showTransactionHistory.value = false;
+    showReferralUsers.value = false;
     showRedeemPanel.value = false;
     showReferralPanel.value = false;
     showRewardModal.value = false;
@@ -1015,9 +1176,18 @@ const onShopData = (payload) => {
                 class: String(item.class || 'misc'),
                 vcPrice: Number(item.vcPrice || 0),
                 image: String(item.image || ''),
-                colors: item.colors || { primary: '#ff3251', secondary: '#11131a', accent: '#ffffff' }
+                colors: item.colors || { primary: '#ff3251', secondary: '#11131a', accent: '#ffffff' },
+                payload: item.payload || {}
             }))
             : [];
+
+        const nextQuantities = {};
+        for (const item of shopItems.value) {
+            const id = Number(item.id || 0);
+            if (!id) continue;
+            nextQuantities[id] = clampQuantity(productQuantities.value[id] || 1);
+        }
+        productQuantities.value = nextQuantities;
 
         transactions.value = Array.isArray(data.transactions)
             ? data.transactions.map((entry) => ({
@@ -1091,7 +1261,7 @@ const onReferralResult = (payload) => {
         if (data.firstTime && data.rewards) {
             referralRewardData.value = data.rewards;
         }
-        
+
         referralCode.value = '';
         showReferralPanel.value = false;
         requestReferralStatus();
@@ -1110,6 +1280,33 @@ const onReferralStatus = (payload) => {
     }
 };
 
+const onReferralUsers = (payload) => {
+    state.value.referralUsersLoading = false;
+
+    try {
+        const data = typeof payload === 'string' ? JSON.parse(payload) : payload || {};
+        if (!data.success) {
+            referralUsers.value = [];
+            notice.value = data.message || 'Nu am putut incarca referral users.';
+            return;
+        }
+
+        referralMyCode.value = Number(data.myCode || profile.value.dbid || 0);
+        referralUsers.value = Array.isArray(data.users)
+            ? data.users.map((entry) => ({
+                id: Number(entry.id || 0),
+                name: String(entry.name || 'Unknown'),
+                usedAt: entry.usedAt || null,
+                createdAt: entry.createdAt || null,
+                boostActive: Boolean(entry.boostActive)
+            }))
+            : [];
+    } catch {
+        referralUsers.value = [];
+        notice.value = 'Eroare la procesarea referral users.';
+    }
+};
+
 const onWheelInfo = (payload) => {
     try {
         const data = typeof payload === 'string' ? JSON.parse(payload) : payload || {};
@@ -1118,16 +1315,11 @@ const onWheelInfo = (payload) => {
             wheelConfig.value = data.config || {};
             if (Array.isArray(data.config?.Prizes)) {
                 wheelPrizes.value = data.config.Prizes;
-                
-                // Initialize default case string if empty
-                if (!caseItems.value.length && wheelPrizes.value.length) {
-                    const newTrack = [];
-                    for(let i = 0; i < 75; i++) {
-                        newTrack.push(wheelPrizes.value[Math.floor(Math.random() * wheelPrizes.value.length)]);
-                    }
-                    caseItems.value = newTrack;
-                    caseTranslateX.value = -76;
-                    caseTransition.value = 'none';
+
+                // Initialize default rotation
+                if (wheelRotation.value === 0) {
+                    wheelRotation.value = 0;
+                    wheelTransition.value = 'none';
                 }
             }
         }
@@ -1260,23 +1452,26 @@ const onEsc = (event) => {
     closePauseMenu();
 };
 
+const handlePauseMenuSetVisible = (visible) => {
+    state.value.visible = Boolean(visible);
+    if (!state.value.visible) {
+        state.value.activeTab = 'none';
+    }
+};
+
+const handlePauseMenuSetTab = (tab) => {
+    state.value.activeTab = String(tab || 'none');
+    if (state.value.activeTab === 'emotes') {
+        requestEmoteData();
+    }
+};
+
 onMounted(() => {
     window.addEventListener('keydown', onEsc);
 
     if (typeof mp !== 'undefined') {
-        mp.events.add('PauseMenu:SetVisible', (visible) => {
-            state.value.visible = Boolean(visible);
-            if (!state.value.visible) {
-                state.value.activeTab = 'none';
-            }
-        });
-
-        mp.events.add('PauseMenu:SetTab', (tab) => {
-            state.value.activeTab = String(tab || 'none');
-            if (state.value.activeTab === 'emotes') {
-                requestEmoteData();
-            }
-        });
+        mp.events.add('PauseMenu:SetVisible', handlePauseMenuSetVisible);
+        mp.events.add('PauseMenu:SetTab', handlePauseMenuSetTab);
 
         mp.events.add('PauseMenu:SetProfile', onProfileUpdate);
         mp.events.add('PauseMenu:ShopData', onShopData);
@@ -1284,6 +1479,7 @@ onMounted(() => {
         mp.events.add('PauseMenu:ShopRedeemResult', onShopRedeemResult);
         mp.events.add('PauseMenu:ReferralResult', onReferralResult);
         mp.events.add('PauseMenu:ReferralStatus', onReferralStatus);
+        mp.events.add('PauseMenu:ReferralUsers', onReferralUsers);
         mp.events.add('PauseMenu:EmotesData', onEmotesData);
         mp.events.add('PauseMenu:EmotePlayResult', onEmotePlayResult);
         mp.events.add('PauseMenu:SharedRequest', onSharedRequest);
@@ -1303,12 +1499,15 @@ onUnmounted(() => {
     }
 
     if (typeof mp !== 'undefined') {
+        mp.events.remove('PauseMenu:SetVisible', handlePauseMenuSetVisible);
+        mp.events.remove('PauseMenu:SetTab', handlePauseMenuSetTab);
         mp.events.remove('PauseMenu:SetProfile', onProfileUpdate);
         mp.events.remove('PauseMenu:ShopData', onShopData);
         mp.events.remove('PauseMenu:ShopBuyResult', onShopBuyResult);
         mp.events.remove('PauseMenu:ShopRedeemResult', onShopRedeemResult);
         mp.events.remove('PauseMenu:ReferralResult', onReferralResult);
         mp.events.remove('PauseMenu:ReferralStatus', onReferralStatus);
+        mp.events.remove('PauseMenu:ReferralUsers', onReferralUsers);
         mp.events.remove('PauseMenu:EmotesData', onEmotesData);
         mp.events.remove('PauseMenu:EmotePlayResult', onEmotePlayResult);
         mp.events.remove('PauseMenu:SharedRequest', onSharedRequest);

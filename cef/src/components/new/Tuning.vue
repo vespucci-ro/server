@@ -633,66 +633,8 @@ onUnmounted(() => {
     window.removeEventListener('keydown', handleKeydown);
 });
 
-let receivedChunks = "";
-
-if (mp) {
-    mp.events.add('tuning:receiveChunk', (chunk, isLast) => {
-        receivedChunks += chunk;
-        if (isLast) {
-            try {
-                const data = JSON.parse(receivedChunks);
-                receivedChunks = "";
-                const oldCatName = activeCategory.value ? activeCategory.value.name : null;
-                menuList.value = data.menu;
-                currentMods.value = data.current;
-
-                if (currentMods.value.camber) camberValues.value = [currentMods.value.camber.front, currentMods.value.camber.rear];
-                if (currentMods.value.trackWidth) trackWidthValues.value = currentMods.value.trackWidth;
-                if (typeof currentMods.value.wheelRadius === 'number') wheelRadiusValue.value = currentMods.value.wheelRadius;
-                if (typeof currentMods.value.wheelWidth === 'number') wheelWidthValue.value = currentMods.value.wheelWidth;
-
-                if (oldCatName) {
-                    const newCat = menuList.value.find(c => c.name === oldCatName);
-                    if (newCat) {
-                        activeCategory.value = newCat;
-                    } else activeCategory.value = null;
-                }
-                showTuning.value = true;
-                toggleHud(false);
-            } catch (e) {
-                console.error("[TUNING UI] JSON Parse Error:", e);
-                receivedChunks = "";
-            }
-        }
-    });
-
-    mp.events.add('closeTuning', () => {
-        showTuning.value = false;
-        toggleHud(true);
-    })
-
-    mp.events.add('tuning:receiveData', (dataJson) => {
-        if (!dataJson) return;
-        try {
-            const data = JSON.parse(dataJson);
-            menuList.value = data.menu;
-            currentMods.value = data.current;
-            showTuning.value = true;
-            toggleHud(false);
-        } catch (e) { console.error(e); }
-    });
-
-    mp.events.add('tuning:updateStats', (data) => {
-        const stats = (typeof data === 'string') ? JSON.parse(data) : data;
-        if (stats.wheelWidth !== undefined) wheelWidthValue.value = stats.wheelWidth;
-        if (stats.wheelRadius !== undefined) wheelRadiusValue.value = stats.wheelRadius;
-    });
-    mp.events.add('tuning:hide', () => {
-        showTuning.value = false;
-        cart.value = [];
-        toggleHud(true);
-    });
-}
+// Legacy component retained for reference only.
+// Runtime tuning NUI events were migrated to `TuningRedesign.vue`.
 </script>
 
 <style scoped>
@@ -714,6 +656,7 @@ if (mp) {
 /* Range Sliders */
 .styled-slider {
     -webkit-appearance: none;
+    appearance: none;
     background: transparent;
     height: 0.8vh;
     border-radius: 0.4vh;

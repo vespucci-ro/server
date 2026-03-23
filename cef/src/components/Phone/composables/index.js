@@ -19,6 +19,7 @@ import Edge from '../apps/Edge.vue';
 import Auctions from '../apps/Auctions.vue';
 import GasStationOwner from '../apps/GasStationOwner.vue';
 import AppStore from '../apps/AppStore.vue';
+import Emergency from '../apps/Emergency.vue';
 import IncomingCall from '../components/IncomingCall.vue';
 import CallScreen from '../components/CallScreen.vue';
 import iTube from '../apps/iTube.vue';
@@ -33,6 +34,7 @@ const phoneData = ref({
 	phoneNumber: '',
 	brightness: 80,
 	volume: 50,
+	scale: 100,
 	isSilent: false,
 	quickSettingsOpen: false,
 	installedApps: []
@@ -232,6 +234,7 @@ if (typeof mp !== 'undefined') {
 			phoneData.value.phoneNumber = settings.phoneNumber || '';
 			phoneData.value.brightness = settings.brightness;
 			phoneData.value.volume = settings.volume;
+			phoneData.value.scale = settings.scale || 100;
 			phoneData.value.isSilent = settings.isSilent;
 			phoneData.value.background = settings.background;
 			phoneData.value.installedApps = Array.isArray(settings.installedApps) ? settings.installedApps : [];
@@ -662,6 +665,14 @@ const appConfig = {
 		pos: 11,
 		component: Garage,
 	},
+	emergency: {
+		name: 'Emergency',
+		icon: 'fa-solid fa-triangle-exclamation',
+		color: '#dc2626',
+		location: 'top',
+		pos: 16,
+		component: Emergency,
+	},
 	vaymo: {
 		name: 'Vaymo',
 		icon: 'fa-solid fa-taxi',
@@ -697,7 +708,16 @@ const appConfig = {
 		requiresInstall: true,
 		component: GasStationOwner,
 	},
-	
+	itube: {
+		name: 'iTube',
+		icon: 'fa-brands fa-youtube',
+		color: '#FF0000',
+		location: 'top',
+		pos: 15,
+		requiresInstall: false,
+		component: iTube,
+	},
+
 }
 
 const isAppInstalled = (appKey) => {

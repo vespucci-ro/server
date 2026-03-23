@@ -149,7 +149,8 @@ mp.events.add('server:playSyncedScenario', (player: PlayerMp, targetId: number, 
         // broadcast the scenario anim, then attach the prop via client:attachScenarioObject.
         // This avoids client-local prop creation which causes physics crash on deletion.
         const boxHash = mp.joaat('prop_cs_cardbox_01');
-        const obj = mp.objects.new(boxHash, targetPlayer.position, {
+        const spawnPos = new mp.Vector3(targetPlayer.position.x, targetPlayer.position.y, targetPlayer.position.z + 2.0);
+        const obj = mp.objects.new(boxHash, spawnPos, {
             dimension: targetPlayer.dimension
         });
 

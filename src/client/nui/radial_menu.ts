@@ -1,6 +1,7 @@
 import { NUI } from "@/nui/browser";
 import { Keybinds } from "@/keybinds";
 import { Notifications } from '@/nui/notifications';
+import { PlayerData } from '@/players/data';
 
 // --- Type Definitions for Intellisense ---
 
@@ -51,6 +52,87 @@ export interface RadialMenuInstance {
 }
 
 // --- Internal State ---
+
+const parseVehicleWindowState = (value: any): boolean => {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value !== 0;
+    if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase();
+        if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
+        if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === '') return false;
+    }
+    return Boolean(value);
+};
+
+const setVehicleWindowDownState = (vehicle: VehicleMp, windowIndex: number, isDown: boolean) => {
+    if (isDown) {
+        vehicle.rollDownWindow(windowIndex);
+    } else {
+        vehicle.rollUpWindow(windowIndex);
+    }
+
+    mp.events.callRemote('vehicle:setVariable', vehicle.remoteId, `window_${windowIndex}_down`, isDown);
+};
+
+const toggleVehicleWindow = (vehicle: VehicleMp, windowIndex: number) => {
+    const current = parseVehicleWindowState(vehicle.getVariable(`window_${windowIndex}_down`));
+    const next = !current;
+    setVehicleWindowDownState(vehicle, windowIndex, next);
+    return next;
+};
+
+const setAllVehicleWindows = (vehicle: VehicleMp, isDown: boolean) => {
+    for (let i = 0; i < 4; i++) {
+        setVehicleWindowDownState(vehicle, i, isDown);
+    }
+};
+
+const normalizeFactionName = (value: any): string => {
+    return String(value || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase();
+};
+
+const hasLocalPoliceHint = (): boolean => {
+    const factionCandidates = [
+        PlayerData?.factionName,
+        PlayerData?.faction,
+        PlayerData?.faction_name,
+        PlayerData?.job,
+        PlayerData?.jobName,
+        PlayerData?.department
+    ];
+
+    return factionCandidates.some((entry) => normalizeFactionName(entry).includes('politia romana'));
+};
+
+let cachedPoliceStatus = false;
+let cachedPoliceStatusUntil = 0;
+
+const canUsePoliceRadialActions = async (): Promise<boolean> => {
+    if (hasLocalPoliceHint()) {
+        cachedPoliceStatus = true;
+        cachedPoliceStatusUntil = Date.now() + 3000;
+        return true;
+    }
+
+    if (Date.now() < cachedPoliceStatusUntil) {
+        return cachedPoliceStatus;
+    }
+
+    try {
+        const raw = await mp.events.callRemoteProc('inventory:isPoliceOfficer');
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        cachedPoliceStatus = Boolean(parsed?.isPolice);
+    } catch {
+        cachedPoliceStatus = false;
+    }
+
+    cachedPoliceStatusUntil = Date.now() + 3000;
+    return cachedPoliceStatus;
+};
 
 class RadialMenuController {
     private menus: Map<string, RadialMenuDefinition> = new Map();
@@ -444,16 +526,8 @@ const VehicleMenuDef: RadialMenuDefinition = {
                         action: () => {
                             const v = mp.players.local.vehicle;
                             if (v) {
-                                const isDown = v.getVariable('window_0_down') || false;
-                                if (isDown) {
-                                    v.rollUpWindow(0);
-                                    mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_0_down', false);
-                                    Notifications.show('success', 'Geam', 'Geam Față Stânga Ridicat');
-                                } else {
-                                    v.rollDownWindow(0);
-                                    mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_0_down', true);
-                                    Notifications.show('success', 'Geam', 'Geam Față Stânga Coborât');
-                                }
+                                const isDown = toggleVehicleWindow(v, 0);
+                                Notifications.show('success', 'Geam', isDown ? 'Geam Față Stânga Coborât' : 'Geam Față Stânga Ridicat');
                             }
                         },
                         keepOpen: true
@@ -465,16 +539,8 @@ const VehicleMenuDef: RadialMenuDefinition = {
                         action: () => {
                             const v = mp.players.local.vehicle;
                             if (v) {
-                                const isDown = v.getVariable('window_1_down') || false;
-                                if (isDown) {
-                                    v.rollUpWindow(1);
-                                    mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_1_down', false);
-                                    Notifications.show('success', 'Geam', 'Geam Față Dreapta Ridicat');
-                                } else {
-                                    v.rollDownWindow(1);
-                                    mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_1_down', true);
-                                    Notifications.show('success', 'Geam', 'Geam Față Dreapta Coborât');
-                                }
+                                const isDown = toggleVehicleWindow(v, 1);
+                                Notifications.show('success', 'Geam', isDown ? 'Geam Față Dreapta Coborât' : 'Geam Față Dreapta Ridicat');
                             }
                         },
                         keepOpen: true
@@ -486,16 +552,8 @@ const VehicleMenuDef: RadialMenuDefinition = {
                         action: () => {
                             const v = mp.players.local.vehicle;
                             if (v) {
-                                const isDown = v.getVariable('window_2_down') || false;
-                                if (isDown) {
-                                    v.rollUpWindow(2);
-                                    mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_2_down', false);
-                                    Notifications.show('success', 'Geam', 'Geam Spate Stânga Ridicat');
-                                } else {
-                                    v.rollDownWindow(2);
-                                    mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_2_down', true);
-                                    Notifications.show('success', 'Geam', 'Geam Spate Stânga Coborât');
-                                }
+                                const isDown = toggleVehicleWindow(v, 2);
+                                Notifications.show('success', 'Geam', isDown ? 'Geam Spate Stânga Coborât' : 'Geam Spate Stânga Ridicat');
                             }
                         },
                         keepOpen: true
@@ -507,16 +565,8 @@ const VehicleMenuDef: RadialMenuDefinition = {
                         action: () => {
                             const v = mp.players.local.vehicle;
                             if (v) {
-                                const isDown = v.getVariable('window_3_down') || false;
-                                if (isDown) {
-                                    v.rollUpWindow(3);
-                                    mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_3_down', false);
-                                    Notifications.show('success', 'Geam', 'Geam Spate Dreapta Ridicat');
-                                } else {
-                                    v.rollDownWindow(3);
-                                    mp.events.callRemote('vehicle:setVariable', v.remoteId, 'window_3_down', true);
-                                    Notifications.show('success', 'Geam', 'Geam Spate Dreapta Coborât');
-                                }
+                                const isDown = toggleVehicleWindow(v, 3);
+                                Notifications.show('success', 'Geam', isDown ? 'Geam Spate Dreapta Coborât' : 'Geam Spate Dreapta Ridicat');
                             }
                         },
                         keepOpen: true
@@ -528,7 +578,7 @@ const VehicleMenuDef: RadialMenuDefinition = {
                         action: () => {
                             const v = mp.players.local.vehicle;
                             if (v) {
-                                for (let i = 0; i < 4; i++) v.rollDownWindow(i);
+                                setAllVehicleWindows(v, true);
                                 Notifications.show('success', 'Geam', 'Toate Geamurile Coborâte');
                             }
                         },
@@ -541,7 +591,7 @@ const VehicleMenuDef: RadialMenuDefinition = {
                         action: () => {
                             const v = mp.players.local.vehicle;
                             if (v) {
-                                for (let i = 0; i < 4; i++) v.rollUpWindow(i);
+                                setAllVehicleWindows(v, false);
                                 Notifications.show('success', 'Geam', 'Toate Geamurile Ridicate');
                             }
                         },
@@ -729,7 +779,7 @@ mp.events.add('render', () => {
 });
 
 // Bind Key to Open (G = 0x47)
-Keybinds.register('Open Radial Menu', true, () => {
+Keybinds.register('Open Radial Menu', true, async () => {
     // Prevent if cuffed
     if (mp.players.local.getVariable('cuffed') || mp.players.local.getVariable('handcuffed')) {
         return Notifications.show('error', 'Acțiune', "Nu poți face asta în timp ce ești încătușat.");
@@ -909,6 +959,7 @@ Keybinds.register('Open Radial Menu', true, () => {
         if (targetPlayer || isCarrying || isLifting) {
             const menuId = 'player_interaction';
             const items: RadialMenuItem[] = [];
+            const canUsePoliceActions = await canUsePoliceRadialActions();
 
             // 1. Lift Action (Ia pe sus)
             if (isLifting) {
@@ -978,7 +1029,86 @@ Keybinds.register('Open Radial Menu', true, () => {
                         },
                         keepOpen: false
                     });
+
+                    if (canUsePoliceActions) {
+                        items.push({
+                            id: 'police_arrest',
+                            title: 'Arestează',
+                            icon: 'fa-gavel',
+                            action: () => {
+                                if (tPlayer) {
+                                    // Open after radial closes so focus is not immediately reset by menu close.
+                                    setTimeout(() => {
+                                        NUI.call('jailClipboard:toggle', true, JSON.stringify({
+                                            targetId: tPlayer.remoteId,
+                                            targetName: tPlayer.name || `ID: ${tPlayer.remoteId}`
+                                        }));
+                                        NUI.SetFocus(true, true);
+                                    }, 0);
+                                }
+                            },
+                            keepOpen: false
+                        });
+                    }
                 }
+
+                if (canUsePoliceActions) {
+                    items.push({
+                        id: 'police_fine',
+                        title: 'Amendează',
+                        icon: 'fa-file-invoice-dollar',
+                        action: () => {
+                            if (tPlayer) {
+                                // Open after radial closes so focus is not immediately reset by menu close.
+                                setTimeout(() => {
+                                    NUI.call('fine:openForm', tPlayer.remoteId);
+                                    NUI.SetFocus(true, true);
+                                }, 0);
+                            }
+                        },
+                        keepOpen: false
+                    });
+                }
+
+                // 4. Barbut Invite
+                items.push({
+                    id: 'invite_dice',
+                    title: 'Invită la Barbut',
+                    icon: 'fa-dice',
+                    action: () => {
+                        if (tPlayer) {
+                            mp.events.call('diceGame:showInviteCreator', JSON.stringify({ 
+                                targetId: tPlayer.remoteId, 
+                                targetName: tPlayer.name 
+                            }));
+                        }
+                    },
+                    keepOpen: false
+                });
+
+                items.push({
+                    id: 'offer_cash',
+                    title: 'Ofera bani',
+                    icon: 'fa-money-bill-wave',
+                    action: () => {
+                        if (!tPlayer || !mp.players.exists(tPlayer)) {
+                            Notifications.show('warning', 'Meniu Radial', 'Jucatorul nu mai este in apropiere.');
+                            return;
+                        }
+
+                        setTimeout(() => {
+                            const currentCash = Number(PlayerData?.money?.cash || 0);
+                            NUI.call('radial:message', {
+                                type: 'openOfferCashPrompt',
+                                targetId: tPlayer.remoteId,
+                                targetName: tPlayer.name || `ID: ${tPlayer.remoteId}`,
+                                currentCash
+                            });
+                            NUI.SetFocus(true, true);
+                        }, 0);
+                    },
+                    keepOpen: false
+                });
             }
 
             RadialMenu.registerMenu({ id: menuId, title: 'Acțiuni Jucător', items });
@@ -992,3 +1122,29 @@ Keybinds.register('Open Radial Menu', true, () => {
 mp.events.add('radial:closeMenu', () => {
     RadialMenu.close();
 })
+
+mp.events.add('radial:offerCashSubmit', (targetRemoteIdRaw: any, amountRaw: any) => {
+    const targetRemoteId = Number(targetRemoteIdRaw);
+    const amount = Number(amountRaw);
+
+    if (!Number.isInteger(targetRemoteId) || targetRemoteId < 0) {
+        Notifications.show('error', 'Ofera bani', 'Tinta invalida.');
+        NUI.call('radial:message', { type: 'closeOfferCashPrompt' });
+        NUI.SetFocus(false, false);
+        return;
+    }
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+        Notifications.show('error', 'Ofera bani', 'Suma invalida.');
+        return;
+    }
+
+    mp.events.callRemote('player:giveCash', targetRemoteId, Math.floor(amount));
+    NUI.call('radial:message', { type: 'closeOfferCashPrompt' });
+    NUI.SetFocus(false, false);
+});
+
+mp.events.add('radial:offerCashCancel', () => {
+    NUI.call('radial:message', { type: 'closeOfferCashPrompt' });
+    NUI.SetFocus(false, false);
+});

@@ -245,25 +245,14 @@ button:focus-visible {
         transform: none !important;
     }
 
-    /* Better mobile typography */
-    h1 {
-        font-size: clamp(2.5rem, 12vw, 6rem) !important;
-        line-height: 0.85 !important;
-    }
-
-    h2 {
-        font-size: clamp(1.8rem, 8vw, 2.5rem) !important;
-    }
+    /* Better mobile typography removed to prevent bleeding into game UI */
 
     /* Improved mobile spacing */
     section {
         padding: 2rem 1rem !important;
     }
 
-    .grid {
-        grid-template-columns: 1fr !important;
-        gap: 1.5rem !important;
-    }
+    /* Improved mobile spacing */
 
     /* Better mobile touch targets */
     a,
@@ -282,20 +271,7 @@ button:focus-visible {
     }
 }
 
-/* Tablet responsiveness */
-@media (min-width: 769px) and (max-width: 1024px) {
-    h1 {
-        font-size: clamp(4rem, 10vw, 7rem) !important;
-    }
-
-    .grid {
-        grid-template-columns: repeat(2, 1fr) !important;
-    }
-
-    section {
-        padding: 3rem 2rem !important;
-    }
-}
+/* Tablet responsiveness overrides removed */
 
 /* Enhanced smooth scrolling with offset for fixed headers */
 @media (prefers-reduced-motion: no-preference) {

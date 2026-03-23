@@ -12,6 +12,7 @@ let availableTargets: PlayerMp[] = [];
 let currentTargetIndex: number = 0;
 let isUncuffing = false;
 let cuffedTargetIds: number[] = [];
+let medicalProgressActive = false;
 
 const getPlayerByRemoteId = (remoteId: number): PlayerMp | null => {
     const playersAny = mp.players;
@@ -89,6 +90,11 @@ function startTargetSelection() {
 // --- Target Selection Render Logic ---
 
 function selectPlayerRender() {
+    if (!currentlyUsing) {
+        mp.events.remove('render', selectPlayerRender);
+        return;
+    }
+
     availableTargets = [];
 
     // Filter Targets
@@ -171,6 +177,7 @@ Keybinds.register('medicaluseconfirm', true, () => {
             const target = selectedPlayer;
             const type = currentlyUsing as string;
             closeSelectionMode();
+            medicalProgressActive = true;
 
             const isMedkit = type === 'medkit';
             const duration = isMedkit ? 5000 : 3000;
@@ -182,7 +189,9 @@ Keybinds.register('medicaluseconfirm', true, () => {
                 playSyncedAnimation(player, 'missmic4', 'michael_tux_fidget', 8.0, 8.0, -1, 48, 0, false, false, false);
             }
             ProgressBar.start(label, duration, (success: boolean) => {
+                medicalProgressActive = false;
                 player.clearTasks();
+                stopAnim();
                 if (success) {
                     mp.events.callRemote('medical:use', type, target.remoteId);
                 }
@@ -211,12 +220,38 @@ Keybinds.register('medicaluseconfirm', true, () => {
 function closeSelectionMode() {
     currentlyUsing = false;
     selectedPlayer = null;
+    availableTargets = [];
+    currentTargetIndex = 0;
     mp.events.remove('render', selectPlayerRender);
 }
 
 Keybinds.register('medicalusecancel', true, () => {
-    if (currentlyUsing) closeSelectionMode();
+    if (currentlyUsing) {
+        closeSelectionMode();
+        return;
+    }
+
+    if (medicalProgressActive) {
+        medicalProgressActive = false;
+        ProgressBar.stop();
+        player.clearTasks();
+        stopAnim();
+    }
 }, Key.ESCAPE, false)
+
+Keybinds.register('medicalusecancelback', true, () => {
+    if (currentlyUsing) {
+        closeSelectionMode();
+        return;
+    }
+
+    if (medicalProgressActive) {
+        medicalProgressActive = false;
+        ProgressBar.stop();
+        player.clearTasks();
+        stopAnim();
+    }
+}, Key.BACKSPACE, false)
 
 Keybinds.register('medicalswitchright', true, () => {
     if (currentlyUsing && availableTargets.length > 0) {

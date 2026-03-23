@@ -1,7 +1,7 @@
 <template>
     <transition name="phone-pop">
-        <div v-if="phoneData.visible" class="fixed bottom-6 right-6">
-        <div class="min-w-[30.4vh] rounded-3xl min-h-[60vh] bg-transparent border-[9px] border-[#1f1b28] relative">
+        <div v-if="phoneData.visible" class="fixed bottom-6 right-6" :style="{ transform: `scale(${phoneScale})`, transformOrigin: 'bottom right' }">
+        <div class="rounded-[32px] bg-transparent border-[9px] border-[#1f1b28] relative" style="width: 325px; height: 650px;">
             <!-- Screen area -->
             <div class="absolute inset-0 bg-black rounded-[0.9rem] overflow-hidden">
                 <!-- Call Screen (inside phone) -->
@@ -89,6 +89,20 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { phoneData, appConfig, alwaysShowComponents, callState, IncomingCall, CallScreen } from './composables';
 import HomeScreen from './Pages/HomeScreen.vue';
+
+// Window scaling logic
+const windowHeight = ref(window.innerHeight);
+const updateWindowHeight = () => {
+    windowHeight.value = window.innerHeight;
+};
+
+const phoneScale = computed(() => {
+    // Calculate base scale relative to a 1080p design
+    const baseScale = Math.min(windowHeight.value / 1080, 1.2);
+    // Apply user scale multiplier (60% to 140%)
+    const userMultiplier = (phoneData.value.scale || 100) / 100;
+    return baseScale * userMultiplier;
+});
 
 // Load phone settings and contacts on mount
 const setVisible = (visible) => {
@@ -193,10 +207,13 @@ onMounted(() => {
         mp.events.add('phone:ui:close', () => setVisible(false));
     }
 
+    updateWindowHeight();
+    window.addEventListener('resize', updateWindowHeight);
     window.addEventListener('keydown', handleKeyDown);
 });
 
 onUnmounted(() => {
+    window.removeEventListener('resize', updateWindowHeight);
     window.removeEventListener('keydown', handleKeyDown);
 });
 </script>

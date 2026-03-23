@@ -29,23 +29,27 @@ function checkCooldown(player: PlayerMp, action: string, cooldownMs: number): bo
 }
 
 /**
- * Play animation for all players in range
+ * Sync push animation to nearby clients, but target only the pushing player ped.
  */
-function playAnimInRange(player: PlayerMp, dict: string, name: string, flag: number, range: number = 400): void {
+function syncPushAnim(player: PlayerMp, dict: string, name: string, flag: number, range: number = 400): void {
+    player.call('pushvehicle:playAnimSelf', [dict, name, flag]);
+
     mp.players.forEachInRange(player.position, range, (p) => {
-        if (mp.players.exists(p)) {
-            p.call('client:playAnimation', [dict, name, flag]);
+        if (mp.players.exists(p) && p !== player) {
+            p.call('pushvehicle:playAnimRemote', [player.id, dict, name, flag]);
         }
     });
 }
 
 /**
- * Stop animation for all players in range
+ * Sync push animation stop to nearby clients, but target only the pushing player ped.
  */
-function stopAnimInRange(player: PlayerMp, dict: string, name: string, range: number = 400): void {
+function syncPushAnimStop(player: PlayerMp, dict: string, name: string, range: number = 400): void {
+    player.call('pushvehicle:stopAnimSelf', [dict, name]);
+
     mp.players.forEachInRange(player.position, range, (p) => {
-        if (mp.players.exists(p)) {
-            p.call('client:stopAnimation', [dict, name]);
+        if (mp.players.exists(p) && p !== player) {
+            p.call('pushvehicle:stopAnimRemote', [player.id, dict, name]);
         }
     });
 }
@@ -172,14 +176,14 @@ mp.events.add('vehicle:plateActionComplete', (player: PlayerMp) => {
  * Handle push vehicle animation request
  */
 mp.events.add('pushvehicle:playAnim', (player: PlayerMp, dict: string, name: string, flag: number) => {
-    playAnimInRange(player, dict, name, flag, 400);
+    syncPushAnim(player, dict, name, flag, 400);
 });
 
 /**
  * Handle push vehicle stop animation request
  */
 mp.events.add('pushvehicle:stopAnim', (player: PlayerMp, dict: string, name: string) => {
-    stopAnimInRange(player, dict, name, 400);
+    syncPushAnimStop(player, dict, name, 400);
 });
 
 /**

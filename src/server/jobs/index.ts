@@ -9,8 +9,8 @@ import path from 'path';
 /** Minimum hours played to unlock each job. 0 = available from the start. */
 export const JOB_HOURS_REQUIRED: Record<string, number> = {
     // Early (beginner tier)
-    'Pompier': 20,
-    'Servicii de curatenie': 80,
+    'Pompier': 0,
+    'Servicii de curatenie': 0,
     // Mid game
     'Electrician': 35,
     'Taxi Cab Co': 55,

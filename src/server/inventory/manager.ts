@@ -110,12 +110,25 @@ export class InventoryManager {
         });
 
         if (!inventory) {
-            inventory = await Inventory.create({
-                rgscid: rgscid,
-                items: [],
-                fastSlots: {},
-                maxWeight: 50.0
-            });
+            try {
+                inventory = await Inventory.create({
+                    rgscid: rgscid,
+                    items: [],
+                    fastSlots: {},
+                    maxWeight: 50.0
+                });
+            } catch (createError: any) {
+                const isUnique = createError?.name === 'SequelizeUniqueConstraintError';
+                if (!isUnique) {
+                    throw createError;
+                }
+
+                // Race-safe retry: another async join flow created inventory first.
+                inventory = await Inventory.findOne({ where: { rgscid: rgscid } });
+                if (!inventory) {
+                    throw createError;
+                }
+            }
         }
 
         const inventoryData = inventory.get({ plain: true });
@@ -132,6 +145,21 @@ export class InventoryManager {
         const inventoryData = PlayerInventories.get(rgscid);
 
         if (!inventoryData) return;
+
+        // Synchronous ammo poll prior to any asynchronous destruction
+        try {
+            if (mp.players.exists(player)) {
+                for (const item of inventoryData.items) {
+                    if (item && item.name.startsWith('weapon_') && item.metadata && item.metadata.equipped) {
+                        try {
+                            const weaponHash = mp.joaat(item.name);
+                            const currentAmmo = player.getWeaponAmmo(weaponHash);
+                            item.metadata.ammo = currentAmmo;
+                        } catch (e) {}
+                    }
+                }
+            }
+        } catch (e) {}
 
         // Only update the fields that should be saved (exclude id, createdAt, updatedAt, etc.)
         const dataToSave = {
@@ -704,7 +732,7 @@ export class InventoryManager {
     static async handleWeaponUse(player: PlayerMp, item: InventoryItem): Promise<boolean> {
         const now = Date.now();
         const lastUse = weaponCooldowns.get(player.id) || 0;
-        if (now - lastUse < 1000) {
+        if (now - lastUse < 3000) {
             player.outputChatBox("Please wait before switching weapons again.");
             return false;
         }
@@ -719,6 +747,10 @@ export class InventoryManager {
 
         // Check if THIS weapon is currently equipped
         if (inventoryItem.metadata && inventoryItem.metadata.equipped) {
+            player.call('Inventory:PlayAnim', ['reaction@intimidation@1h', 'outro', 1500, 49]);
+            await new Promise(r => setTimeout(r, 1500));
+            if (!mp.players.exists(player)) return false;
+
             await this.unequipItem(player, inventoryItem);
             player.outputChatBox(`Unequipped ${item.label}`);
             return true;
@@ -729,29 +761,19 @@ export class InventoryManager {
         const equippedItem = inventory.items.find((i: any) => i && i.name.startsWith('weapon_') && i.metadata && i.metadata.equipped);
 
         if (equippedItem) {
+            player.call('Inventory:PlayAnim', ['reaction@intimidation@1h', 'outro', 1500, 49]);
+            await new Promise(r => setTimeout(r, 1500));
+            if (!mp.players.exists(player)) return false;
             await this.unequipItem(player, equippedItem);
         }
+
+        player.call('Inventory:PlayAnim', ['reaction@intimidation@1h', 'intro', 1500, 49]);
+        await new Promise(r => setTimeout(r, 1500));
+        if (!mp.players.exists(player)) return false;
 
         // Equip the new weapon
         const weaponHash = mp.joaat(inventoryItem.name);
         let ammoToLoad = inventoryItem.metadata && inventoryItem.metadata.ammo !== undefined ? inventoryItem.metadata.ammo : 0;
-
-        // If ammo is 0, try to find compatible ammo in inventory
-        // REMOVED: Automatic ammo loading
-        // if (ammoToLoad === 0) {
-        //     const ammoType = this.getAmmoTypeForWeapon(inventoryItem.name);
-        //     if (ammoType) {
-        //         const ammoItemIndex = inventory.items.findIndex((i: any) => i && i.name === ammoType);
-        //         if (ammoItemIndex !== -1) {
-        //             const ammoItem = inventory.items[ammoItemIndex];
-        //             // Load all ammo from the stack
-        //             ammoToLoad = ammoItem.quantity;
-        //             // Remove the ammo item
-        //             inventory.items[ammoItemIndex] = null;
-        //             player.outputChatBox(`Loaded ${ammoToLoad} rounds from inventory.`);
-        //         }
-        //     }
-        // }
 
         // Give weapon - Enforce strict state
         const { Core } = await import('@/core');
@@ -1135,6 +1157,48 @@ export class InventoryManager {
                 syncFastSlot: noOp,
                 isVehicle: false
             };
+        } else if (type === 'player_search') {
+            const match = String(id || '').match(/^SEARCH_(\d+)$/);
+            const targetRemoteId = match ? Number(match[1]) : NaN;
+
+            if (!Number.isInteger(targetRemoteId)) {
+                return null;
+            }
+
+            const targetPlayer = mp.players.at(targetRemoteId);
+            if (!targetPlayer || !mp.players.exists(targetPlayer)) {
+                return null;
+            }
+
+            const inv = await this.loadPlayerInventory(targetPlayer);
+
+            return {
+                items: inv.items,
+                maxWeight: inv.maxWeight,
+                save: async () => await this.savePlayerInventory(targetPlayer),
+                sync: async (searcher: PlayerMp) => {
+                    const enrichedTarget = await this.enrichInventoryForClient(inv);
+
+                    searcher.call('Inventory:Update', [JSON.stringify({
+                        player: await this.enrichInventoryForClient(await this.loadPlayerInventory(searcher)),
+                        secondary: {
+                            type: 'player_search',
+                            id,
+                            items: enrichedTarget.items,
+                            maxWeight: inv.maxWeight,
+                            currentWeight: await this.calculateTotalWeight(inv.items),
+                            slots: 300,
+                            allowPut: false,
+                            allowTake: true,
+                            allowRearrange: false
+                        }
+                    })]);
+
+                    targetPlayer.call('Inventory:Update', [JSON.stringify(await this.enrichInventoryForClient(inv))]);
+                },
+                syncFastSlot: noOp,
+                isVehicle: false
+            };
         }
 
         return null;
@@ -1144,7 +1208,7 @@ export class InventoryManager {
         fromType: string, fromId: string, fromSlot: number,
         toType: string, toId: string, toSlot: number,
         quantity: number = 1
-    ): Promise<boolean> {
+    ): Promise<number> {
         console.log(`[INVENTORY] Starting transferItem. fromType=${fromType}, fromId=${fromId}, toType=${toType}, toId=${toId}`);
         console.log(`[INVENTORY] TransferItem: ${fromType}:${fromId}[${fromSlot}] -> ${toType}:${toId}[${toSlot}] (Qty: ${quantity})`);
 
@@ -1153,15 +1217,15 @@ export class InventoryManager {
 
         if (!source || !target) {
             console.log(`[INVENTORY] Transfer FAILED: source or target missing (${fromType}:${fromId} -> ${toType}:${toId})`);
-            return false;
+            return 0;
         }
         if (!Number.isInteger(fromSlot) || !Number.isInteger(toSlot)) {
             console.log(`[INVENTORY] Transfer FAILED: Invalid slot type`);
-            return false;
+            return 0;
         }
         if (fromSlot < 0 || toSlot < 0) {
             console.log(`[INVENTORY] Transfer FAILED: Negative slots`);
-            return false;
+            return 0;
         }
 
         // Expand arrays if needed for virtual slots
@@ -1174,13 +1238,13 @@ export class InventoryManager {
 
         if (fromSlot >= source.items.length || toSlot >= target.items.length) {
             console.log(`[INVENTORY] Transfer FAILED: Slot out of bounds. ${fromSlot} >= ${source.items.length} or ${toSlot} >= ${target.items.length}`);
-            return false;
+            return 0;
         }
 
         const item = source.items[fromSlot];
         if (!item) {
             console.log(`[INVENTORY] Transfer FAILED: Item not found at source slot ${fromSlot}`);
-            return false;
+            return 0;
         }
 
         // If moving an equipped weapon, unequip it first
@@ -1191,7 +1255,7 @@ export class InventoryManager {
         }
 
         // If moving to same slot in same container, do nothing
-        if (fromType === toType && fromId === toId && fromSlot === toSlot) return true;
+        if (fromType === toType && fromId === toId && fromSlot === toSlot) return quantity;
 
         // Check target slot
         const targetItemRaw = target.items[toSlot];
@@ -1205,16 +1269,30 @@ export class InventoryManager {
             const itemDef = await getItemDefinition(item.name);
             if (!itemDef) {
                 console.log(`[INVENTORY] Transfer FAILED: Item Def not found for '${item.name}'`);
-                return false;
+                return 0;
             }
 
             const weightToAdd = itemDef.weight * quantity;
             const currentTargetWeight = await this.calculateTotalWeight(target.items);
 
             if (currentTargetWeight + weightToAdd > target.maxWeight) {
-                player.outputChatBox("Target inventory is full.");
-                console.log(`[INVENTORY] Transfer FAILED: Weight Limit Exceeded. ${currentTargetWeight} + ${weightToAdd} > ${target.maxWeight}`);
-                return false;
+                if (itemDef.weight > 0) {
+                    const remainingWeight = target.maxWeight - currentTargetWeight;
+                    const maxAllowedQuantity = Math.floor(remainingWeight / itemDef.weight);
+
+                    if (maxAllowedQuantity > 0) {
+                        quantity = Math.min(quantity, maxAllowedQuantity);
+                        console.log(`[INVENTORY] Transfer Truncated: Payload scaled down to ${quantity} to avoid weight limits.`);
+                    } else {
+                        player.outputChatBox("!{red}Target inventory is full.");
+                        console.log(`[INVENTORY] Transfer FAILED: Weight Limit Exceeded. ${currentTargetWeight} + ${weightToAdd} > ${target.maxWeight}`);
+                        return 0;
+                    }
+                } else {
+                    player.outputChatBox("!{red}Target inventory is full.");
+                    console.log(`[INVENTORY] Transfer FAILED: Weight Limit Exceeded.`);
+                    return 0;
+                }
             }
         }
 
@@ -1251,7 +1329,7 @@ export class InventoryManager {
 
                         await source.save();
                         await target.save();
-                        return true;
+                        return canAdd;
                     }
                 }
             }
@@ -1277,7 +1355,7 @@ export class InventoryManager {
 
                 await source.save();
                 await target.save();
-                return true;
+                return quantity;
             }
         } else {
             // Move to empty slot
@@ -1334,11 +1412,11 @@ export class InventoryManager {
 
             await source.save();
             await target.save();
-            return true;
+            return quantity;
         }
 
         console.log(`[INVENTORY] Transfer FAILED: end of function reached without true return.`);
-        return false;
+        return 0;
     }
 
     static async rearrangePlayerInventory(player: PlayerMp, items: { id: string, slot: number }[]): Promise<void> {

@@ -1,6 +1,8 @@
 import { Core } from "../core";
 import { DeathConfig } from "../../shared/death_config";
 import { InventoryManager } from "../inventory/manager";
+import { Faction } from "../database/models/Factions";
+import { Players } from "../players/livecache";
 
 // Handle death
 mp.events.add("playerDeath", async (player: PlayerMp, reason: number, killer: PlayerMp) => {
@@ -89,14 +91,52 @@ mp.events.add("server:death:respawn", async (player: PlayerMp) => {
     player.heading = 0;
 });
 
-// Call SMURD logic (Could just notify medics online)
+// Call SMURD logic — notify all online Smurd faction members
 mp.events.add("server:death:callSmurd", async (player: PlayerMp) => {
     const data = await Core.GetPlayerData(player);
     if (!data) return;
 
-    // Check time? User said after 1/2 time button is available.
-    // Logic is typically handled on client for button availability, but good to verify.
+    const callerPos = player.position;
+    const callerName = data.name || player.name;
 
-    // Notify medics (Future implementation)
-    player.call("Notifications:Show", ["success", "SMURD", "Ai alertat serviciile de urgenta."]);
+    // Find the Smurd faction
+    const smurdFaction = await Faction.findOne({ where: { name: 'Spital' } });
+    if (!smurdFaction) {
+        player.call("Notifications:Show", ["info", "SMURD", "Ai alertat serviciile de urgenta.", 5000]);
+        return;
+    }
+
+    const members = (smurdFaction as any).members || [];
+    const memberIds = members.map((m: any) => m.id);
+
+    let notifiedCount = 0;
+
+    // Find online players who are Smurd members
+    mp.players.forEach((onlinePlayer) => {
+        if (!mp.players.exists(onlinePlayer)) return;
+        const pData = Players.get(parseInt(onlinePlayer.rgscId));
+        if (pData && memberIds.includes(pData.id)) {
+            // Send notification
+            onlinePlayer.call("Notifications:Show", [
+                "warning",
+                "Apel nou Smurd",
+                `${callerName} are nevoie de ajutor medical!`,
+                10000
+            ]);
+
+            // Set waypoint on their map to the caller's position
+            onlinePlayer.call("death:smurd:setWaypoint", [callerPos.x, callerPos.y]);
+            notifiedCount++;
+        }
+    });
+
+    // Confirm to the caller
+    player.call("Notifications:Show", [
+        "success",
+        "SMURD",
+        notifiedCount > 0
+            ? `Ai alertat ${notifiedCount} medic${notifiedCount > 1 ? 'i' : ''}.`
+            : "Niciun medic nu este online momentan.",
+        5000
+    ]);
 });
