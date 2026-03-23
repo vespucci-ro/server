@@ -1,0 +1,235 @@
+Date : 2026-03-08 03:14:56
+Directory : /root/server/cef/src
+Total : 174 files,  -358619 codes, -459 comments, -1378 blanks, all -360456 lines
+
+Languages
++--------------------+------------+------------+------------+------------+------------+
+| language           | files      | code       | comment    | blank      | total      |
++--------------------+------------+------------+------------+------------+------------+
+| Shell Script       |          2 |         -4 |         -2 |         -2 |         -8 |
+| PostCSS            |          6 |         -6 |          0 |         -6 |        -12 |
+| XML                |          2 |        -10 |         -2 |         -2 |        -14 |
+| Markdown           |          1 |        -30 |          0 |        -14 |        -44 |
+| TypeScript         |          2 |       -169 |         -8 |        -25 |       -202 |
+| JSON with Comments |          3 |       -998 |          0 |       -935 |     -1,933 |
+| JavaScript         |         98 |    -11,643 |       -447 |       -374 |    -12,464 |
+| JSON               |         60 |   -345,759 |          0 |        -20 |   -345,779 |
++--------------------+------------+------------+------------+------------+------------+
+
+Directories
++-----------------------------------------------------------------------------+------------+------------+------------+------------+------------+
+| path                                                                        | files      | code       | comment    | blank      | total      |
++-----------------------------------------------------------------------------+------------+------------+------------+------------+------------+
+| .                                                                           |        174 |   -358,619 |       -459 |     -1,378 |   -360,456 |
+| ..                                                                          |        174 |   -358,619 |       -459 |     -1,378 |   -360,456 |
+| .. (Files)                                                                  |         14 |    -15,410 |        -58 |     -1,031 |    -16,499 |
+| ../.astro                                                                   |          6 |       -177 |         -8 |        -25 |       -210 |
+| ../dist                                                                     |        123 |   -177,010 |       -390 |       -310 |   -177,710 |
+| ../dist/client                                                              |         96 |   -166,092 |        -24 |        -77 |   -166,193 |
+| ../dist/client (Files)                                                      |          2 |     -5,887 |         -1 |         -1 |     -5,889 |
+| ../dist/client/_astro                                                       |         65 |        -70 |        -21 |        -65 |       -156 |
+| ../dist/client/assets                                                       |          1 |         -5 |         -1 |         -1 |         -7 |
+| ../dist/client/assets/items                                                 |          1 |         -5 |         -1 |         -1 |         -7 |
+| ../dist/client/cache                                                        |          1 |         -2 |         -1 |         -1 |         -4 |
+| ../dist/client/cache/youtube                                                |          1 |         -2 |         -1 |         -1 |         -4 |
+| ../dist/client/clothing_jsons                                               |         27 |   -160,128 |          0 |         -9 |   -160,137 |
+| ../dist/server                                                              |         27 |    -10,918 |       -366 |       -233 |    -11,517 |
+| ../dist/server (Files)                                                      |          6 |       -234 |         -2 |        -23 |       -259 |
+| ../dist/server/chunks                                                       |          7 |     -9,063 |       -359 |       -143 |     -9,565 |
+| ../dist/server/chunks (Files)                                               |          6 |     -6,371 |       -314 |       -112 |     -6,797 |
+| ../dist/server/chunks/astro                                                 |          1 |     -2,692 |        -45 |        -31 |     -2,768 |
+| ../dist/server/pages                                                        |         14 |     -1,621 |         -5 |        -67 |     -1,693 |
+| ../dist/server/pages (Files)                                                |          2 |        -25 |         -1 |         -7 |        -33 |
+| ../dist/server/pages/api                                                    |         11 |     -1,568 |         -4 |        -55 |     -1,627 |
+| ../dist/server/pages/api (Files)                                            |          9 |     -1,295 |         -4 |        -45 |     -1,344 |
+| ../dist/server/pages/api/camera                                             |          2 |       -273 |          0 |        -10 |       -283 |
+| ../dist/server/pages/phonevideos                                            |          1 |        -28 |          0 |         -5 |        -33 |
+| ../public                                                                   |         31 |   -166,022 |         -3 |        -12 |   -166,037 |
+| ../public (Files)                                                           |          2 |     -5,887 |         -1 |         -1 |     -5,889 |
+| ../public/assets                                                            |          1 |         -5 |         -1 |         -1 |         -7 |
+| ../public/assets/items                                                      |          1 |         -5 |         -1 |         -1 |         -7 |
+| ../public/cache                                                             |          1 |         -2 |         -1 |         -1 |         -4 |
+| ../public/cache/youtube                                                     |          1 |         -2 |         -1 |         -1 |         -4 |
+| ../public/clothing_jsons                                                    |         27 |   -160,128 |          0 |         -9 |   -160,137 |
++-----------------------------------------------------------------------------+------------+------------+------------+------------+------------+
+
+Files
++-----------------------------------------------------------------------------+--------------------+------------+------------+------------+------------+
+| filename                                                                    | language           | code       | comment    | blank      | total      |
++-----------------------------------------------------------------------------+--------------------+------------+------------+------------+------------+
+| /root/server/cef/.astro/content-assets.mjs                                  | JavaScript         |         -1 |          0 |          0 |         -1 |
+| /root/server/cef/.astro/content-modules.mjs                                 | JavaScript         |         -1 |          0 |          0 |         -1 |
+| /root/server/cef/.astro/content.d.ts                                        | TypeScript         |       -169 |         -7 |        -24 |       -200 |
+| /root/server/cef/.astro/data-store.json                                     | JSON               |         -1 |          0 |          0 |         -1 |
+| /root/server/cef/.astro/settings.json                                       | JSON with Comments |         -5 |          0 |          0 |         -5 |
+| /root/server/cef/.astro/types.d.ts                                          | TypeScript         |          0 |         -1 |         -1 |         -2 |
+| /root/server/cef/README.md                                                  | Markdown           |        -30 |          0 |        -14 |        -44 |
+| /root/server/cef/astro.config.mjs                                           | JavaScript         |        -47 |         -3 |         -8 |        -58 |
+| /root/server/cef/bun.lock                                                   | JSON with Comments |       -979 |          0 |       -935 |     -1,914 |
+| /root/server/cef/dist/client/_astro/AfkOverlay.Bbuv3qBe.js                  | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/AirRideRemote.DQuqixuf.js               | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Banking.CMpzWdSk.js                     | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/CarWash.By9iNa1p.js                     | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/ChestAdmin.DV__a5ZT.js                  | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/ClothingShop.B1Q2wn6r.js                | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Contract.kH7SGxtj.js                    | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/CraftingAdmin.CRCRPhOC.js               | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/DeathScreen.CJrSKdKA.js                 | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/DiscordVerification.Cpy1oqz7.js         | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/DoorAdmin.B979ndFG.js                   | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/DoorAdmin.DVfvlhl2.css                  | PostCSS            |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Doors.KXggCdMk.js                       | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Dropdown.M_T599N2.js                    | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/FactionAdmin.DUKPbMqu.js                | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/FactionMenu.Cjiwn2x6.js                 | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/GTAVRouteEditor.CFkHCX1w.js             | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/GarageAdmin.NshWkLqH.js                 | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Garagesv2.BEByBbvk.js                   | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/GasStationAdminTablet.BXtAZB1Y.js       | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/GasStationOwnerTablet.BXbTDX81.js       | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/HairstyleShop.BGNRUJHF.js               | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/IDCards.D8UL9F5I.js                     | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Inventoryv2.2Zxz-Emy.js                 | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/JobReward.BvAV-dUb.js                   | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/JobUI.fXjdt24Y.js                       | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/KeybindsSettings.DT7_wfh9.js            | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Keyring.BB2Pt_XT.js                     | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/LaptopOS.DbEY2FGG.js                    | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Layout.8oR3dcbr.css                     | PostCSS            |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Layout.CMeST5Pf.js                      | JavaScript         |         -3 |         -3 |         -1 |         -7 |
+| /root/server/cef/dist/client/_astro/Layout.DFh57VvN.js                      | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/MDTPolitie.DJwKJV7h.js                  | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Main.BCy5fs2g.js                        | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Markets.B1WNJQX3.css                    | PostCSS            |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Markets.DkpDFPQq.js                     | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/MaskShop.bygQwqLv.js                    | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/PhoneContainer.CwTr-fVs.js              | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/PhoneContainer.CxNfkJMB.css             | PostCSS            |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/PlayerList.C_rQC8Mk.js                  | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/RadialMenuNew.ATpVYrEl.js               | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/ScreenshotCapture.CcggibG8.js           | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/ScreenshotTool.6L3-N4GZ.js              | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Show3DImageLayer.DAQB5t_A.js            | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/SkillBar.DoDBpBNb.js                    | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Stats.Co_XDJVe.js                       | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/TattooShop.CwG2N_7I.js                  | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/TestDriveTimer.D3hzJ7fU.js              | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/TestSpeedo.DSC9aZ3P.js                  | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/ThreeDMe.Bcf_QNdL.js                    | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Ticketing.BwA5EPNx.js                   | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/TopRight.BOTqNSZ7.js                    | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/Tuning.M-vWrA7V.js                      | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/VehicleCatalog.9s9PobyX.js              | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/VehicleCatalogNew.BRgzAZ7Q.js           | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/VehicleShop.BTejPykF.css                | PostCSS            |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/VehicleShop.rzH1VBJu.js                 | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/VehicleShopAdmin.BE2x1qI8.js            | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/VipVehicleCatalogNew.1tFKYPZL.js        | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/VipVehicleShopAdmin.C2DMNe0S.js         | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/WalkieTalkie.BWqEosIj.js                | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/WeaponAttachmentsDebug.Ba6WSnRo.js      | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/client.Doy5l2k5.js                      | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/index.9fHFP18u.css                      | PostCSS            |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/client/_astro/runtime-dom.esm-bundler.ySqE7ndY.js     | JavaScript         |         -4 |        -18 |         -1 |        -23 |
+| /root/server/cef/dist/client/assets/items/placeholder.svg                   | XML                |         -5 |         -1 |         -1 |         -7 |
+| /root/server/cef/dist/client/cache/youtube/.yt-dlp-python-runner.sh         | Shell Script       |         -2 |         -1 |         -1 |         -4 |
+| /root/server/cef/dist/client/clothing_jsons/female_accessories.json         | JSON               |     -2,760 |          0 |          0 |     -2,760 |
+| /root/server/cef/dist/client/clothing_jsons/female_hair.json                | JSON               |     -1,352 |          0 |          0 |     -1,352 |
+| /root/server/cef/dist/client/clothing_jsons/female_legs.json                | JSON               |     -8,118 |          0 |          0 |     -8,118 |
+| /root/server/cef/dist/client/clothing_jsons/female_shoes.json               | JSON               |     -6,774 |          0 |          0 |     -6,774 |
+| /root/server/cef/dist/client/clothing_jsons/female_tops.json                | JSON               |    -23,360 |          0 |          0 |    -23,360 |
+| /root/server/cef/dist/client/clothing_jsons/female_torsos.json              | JSON               |     -6,084 |          0 |          0 |     -6,084 |
+| /root/server/cef/dist/client/clothing_jsons/female_undershirts.json         | JSON               |    -11,464 |          0 |          0 |    -11,464 |
+| /root/server/cef/dist/client/clothing_jsons/male_accessories.json           | JSON               |     -3,776 |          0 |          0 |     -3,776 |
+| /root/server/cef/dist/client/clothing_jsons/male_hair.json                  | JSON               |     -1,284 |          0 |         -1 |     -1,285 |
+| /root/server/cef/dist/client/clothing_jsons/male_legs.json                  | JSON               |     -7,476 |          0 |          0 |     -7,476 |
+| /root/server/cef/dist/client/clothing_jsons/male_shoes.json                 | JSON               |     -6,642 |          0 |          0 |     -6,642 |
+| /root/server/cef/dist/client/clothing_jsons/male_tops.json                  | JSON               |    -21,152 |          0 |          0 |    -21,152 |
+| /root/server/cef/dist/client/clothing_jsons/male_torsos.json                | JSON               |     -5,188 |          0 |          0 |     -5,188 |
+| /root/server/cef/dist/client/clothing_jsons/male_undershirts.json           | JSON               |     -9,002 |          0 |          0 |     -9,002 |
+| /root/server/cef/dist/client/clothing_jsons/masks.json                      | JSON               |     -6,266 |          0 |          0 |     -6,266 |
+| /root/server/cef/dist/client/clothing_jsons/masks_female.json               | JSON               |     -7,040 |          0 |          0 |     -7,040 |
+| /root/server/cef/dist/client/clothing_jsons/masks_male.json                 | JSON               |     -7,034 |          0 |          0 |     -7,034 |
+| /root/server/cef/dist/client/clothing_jsons/props_female_bracelets.json     | JSON               |       -346 |          0 |         -1 |       -347 |
+| /root/server/cef/dist/client/clothing_jsons/props_female_ears.json          | JSON               |       -286 |          0 |         -1 |       -287 |
+| /root/server/cef/dist/client/clothing_jsons/props_female_glasses.json       | JSON               |     -2,588 |          0 |         -1 |     -2,589 |
+| /root/server/cef/dist/client/clothing_jsons/props_female_hats.json          | JSON               |     -8,574 |          0 |          0 |     -8,574 |
+| /root/server/cef/dist/client/clothing_jsons/props_female_watches.json       | JSON               |       -688 |          0 |         -1 |       -689 |
+| /root/server/cef/dist/client/clothing_jsons/props_male_bracelets.json       | JSON               |       -304 |          0 |         -1 |       -305 |
+| /root/server/cef/dist/client/clothing_jsons/props_male_ears.json            | JSON               |       -596 |          0 |         -1 |       -597 |
+| /root/server/cef/dist/client/clothing_jsons/props_male_glasses.json         | JSON               |     -2,524 |          0 |         -1 |     -2,525 |
+| /root/server/cef/dist/client/clothing_jsons/props_male_hats.json            | JSON               |     -8,588 |          0 |          0 |     -8,588 |
+| /root/server/cef/dist/client/clothing_jsons/props_male_watches.json         | JSON               |       -862 |          0 |         -1 |       -863 |
+| /root/server/cef/dist/client/gif.worker.js                                  | JavaScript         |         -1 |         -1 |         -1 |         -3 |
+| /root/server/cef/dist/client/tattoos.json                                   | JSON               |     -5,886 |          0 |          0 |     -5,886 |
+| /root/server/cef/dist/server/_@astrojs-ssr-adapter.mjs                      | JavaScript         |         -1 |          0 |         -1 |         -2 |
+| /root/server/cef/dist/server/_noop-middleware.mjs                           | JavaScript         |         -2 |          0 |         -2 |         -4 |
+| /root/server/cef/dist/server/chunks/_@astrojs-ssr-adapter_x99ft6wn.mjs      | JavaScript         |     -4,010 |       -252 |        -52 |     -4,314 |
+| /root/server/cef/dist/server/chunks/astro-designed-error-pages_Bnc-PI5y.mjs | JavaScript         |       -354 |         -7 |         -4 |       -365 |
+| /root/server/cef/dist/server/chunks/astro/server_D7FnW1Q8.mjs               | JavaScript         |     -2,692 |        -45 |        -31 |     -2,768 |
+| /root/server/cef/dist/server/chunks/fs-lite_COtHaKzy.mjs                    | JavaScript         |       -153 |          0 |         -5 |       -158 |
+| /root/server/cef/dist/server/chunks/node_jtpLmq-9.mjs                       | JavaScript         |     -1,571 |        -55 |        -45 |     -1,671 |
+| /root/server/cef/dist/server/chunks/remote_B3W5fv4r.mjs                     | JavaScript         |       -186 |          0 |         -3 |       -189 |
+| /root/server/cef/dist/server/chunks/sharp_rENWmXPj.mjs                      | JavaScript         |        -97 |          0 |         -3 |       -100 |
+| /root/server/cef/dist/server/entry.mjs                                      | JavaScript         |        -59 |          0 |         -5 |        -64 |
+| /root/server/cef/dist/server/manifest_BzE3Fl1F.mjs                          | JavaScript         |        -96 |         -1 |         -6 |       -103 |
+| /root/server/cef/dist/server/noop-entrypoint.mjs                            | JavaScript         |         -2 |          0 |         -2 |         -4 |
+| /root/server/cef/dist/server/pages/_image.astro.mjs                         | JavaScript         |         -2 |          0 |         -1 |         -3 |
+| /root/server/cef/dist/server/pages/api/cache-tracker.astro.mjs              | JavaScript         |       -104 |          0 |         -5 |       -109 |
+| /root/server/cef/dist/server/pages/api/camera-photo.astro.mjs               | JavaScript         |       -138 |         -4 |         -5 |       -147 |
+| /root/server/cef/dist/server/pages/api/camera/save-photo.astro.mjs          | JavaScript         |       -155 |          0 |         -5 |       -160 |
+| /root/server/cef/dist/server/pages/api/camera/save-video.astro.mjs          | JavaScript         |       -118 |          0 |         -5 |       -123 |
+| /root/server/cef/dist/server/pages/api/elevenlabs-tts.astro.mjs             | JavaScript         |       -559 |          0 |         -5 |       -564 |
+| /root/server/cef/dist/server/pages/api/vehicle-screenshot.astro.mjs         | JavaScript         |        -92 |          0 |         -5 |        -97 |
+| /root/server/cef/dist/server/pages/api/vehicles.astro.mjs                   | JavaScript         |        -37 |          0 |         -5 |        -42 |
+| /root/server/cef/dist/server/pages/api/youtube-info.astro.mjs               | JavaScript         |       -103 |          0 |         -5 |       -108 |
+| /root/server/cef/dist/server/pages/api/youtube-related.astro.mjs            | JavaScript         |        -84 |          0 |         -5 |        -89 |
+| /root/server/cef/dist/server/pages/api/youtube-search.astro.mjs             | JavaScript         |        -95 |          0 |         -5 |       -100 |
+| /root/server/cef/dist/server/pages/api/youtube-stream.astro.mjs             | JavaScript         |        -83 |          0 |         -5 |        -88 |
+| /root/server/cef/dist/server/pages/index.astro.mjs                          | JavaScript         |        -23 |         -1 |         -6 |        -30 |
+| /root/server/cef/dist/server/pages/phonevideos/_id_.webm.astro.mjs          | JavaScript         |        -28 |          0 |         -5 |        -33 |
+| /root/server/cef/dist/server/renderers.mjs                                  | JavaScript         |        -74 |         -1 |         -7 |        -82 |
+| /root/server/cef/drop-youtube-cookies.cjs                                   | JavaScript         |        -52 |          0 |        -14 |        -66 |
+| /root/server/cef/package-lock.json                                          | JSON               |    -13,552 |          0 |         -1 |    -13,553 |
+| /root/server/cef/package.json                                               | JSON               |        -53 |          0 |         -1 |        -54 |
+| /root/server/cef/postcss.config.js                                          | JavaScript         |         -6 |          0 |         -1 |         -7 |
+| /root/server/cef/public/assets/items/placeholder.svg                        | XML                |         -5 |         -1 |         -1 |         -7 |
+| /root/server/cef/public/cache/youtube/.yt-dlp-python-runner.sh              | Shell Script       |         -2 |         -1 |         -1 |         -4 |
+| /root/server/cef/public/clothing_jsons/female_accessories.json              | JSON               |     -2,760 |          0 |          0 |     -2,760 |
+| /root/server/cef/public/clothing_jsons/female_hair.json                     | JSON               |     -1,352 |          0 |          0 |     -1,352 |
+| /root/server/cef/public/clothing_jsons/female_legs.json                     | JSON               |     -8,118 |          0 |          0 |     -8,118 |
+| /root/server/cef/public/clothing_jsons/female_shoes.json                    | JSON               |     -6,774 |          0 |          0 |     -6,774 |
+| /root/server/cef/public/clothing_jsons/female_tops.json                     | JSON               |    -23,360 |          0 |          0 |    -23,360 |
+| /root/server/cef/public/clothing_jsons/female_torsos.json                   | JSON               |     -6,084 |          0 |          0 |     -6,084 |
+| /root/server/cef/public/clothing_jsons/female_undershirts.json              | JSON               |    -11,464 |          0 |          0 |    -11,464 |
+| /root/server/cef/public/clothing_jsons/male_accessories.json                | JSON               |     -3,776 |          0 |          0 |     -3,776 |
+| /root/server/cef/public/clothing_jsons/male_hair.json                       | JSON               |     -1,284 |          0 |         -1 |     -1,285 |
+| /root/server/cef/public/clothing_jsons/male_legs.json                       | JSON               |     -7,476 |          0 |          0 |     -7,476 |
+| /root/server/cef/public/clothing_jsons/male_shoes.json                      | JSON               |     -6,642 |          0 |          0 |     -6,642 |
+| /root/server/cef/public/clothing_jsons/male_tops.json                       | JSON               |    -21,152 |          0 |          0 |    -21,152 |
+| /root/server/cef/public/clothing_jsons/male_torsos.json                     | JSON               |     -5,188 |          0 |          0 |     -5,188 |
+| /root/server/cef/public/clothing_jsons/male_undershirts.json                | JSON               |     -9,002 |          0 |          0 |     -9,002 |
+| /root/server/cef/public/clothing_jsons/masks.json                           | JSON               |     -6,266 |          0 |          0 |     -6,266 |
+| /root/server/cef/public/clothing_jsons/masks_female.json                    | JSON               |     -7,040 |          0 |          0 |     -7,040 |
+| /root/server/cef/public/clothing_jsons/masks_male.json                      | JSON               |     -7,034 |          0 |          0 |     -7,034 |
+| /root/server/cef/public/clothing_jsons/props_female_bracelets.json          | JSON               |       -346 |          0 |         -1 |       -347 |
+| /root/server/cef/public/clothing_jsons/props_female_ears.json               | JSON               |       -286 |          0 |         -1 |       -287 |
+| /root/server/cef/public/clothing_jsons/props_female_glasses.json            | JSON               |     -2,588 |          0 |         -1 |     -2,589 |
+| /root/server/cef/public/clothing_jsons/props_female_hats.json               | JSON               |     -8,574 |          0 |          0 |     -8,574 |
+| /root/server/cef/public/clothing_jsons/props_female_watches.json            | JSON               |       -688 |          0 |         -1 |       -689 |
+| /root/server/cef/public/clothing_jsons/props_male_bracelets.json            | JSON               |       -304 |          0 |         -1 |       -305 |
+| /root/server/cef/public/clothing_jsons/props_male_ears.json                 | JSON               |       -596 |          0 |         -1 |       -597 |
+| /root/server/cef/public/clothing_jsons/props_male_glasses.json              | JSON               |     -2,524 |          0 |         -1 |     -2,525 |
+| /root/server/cef/public/clothing_jsons/props_male_hats.json                 | JSON               |     -8,588 |          0 |          0 |     -8,588 |
+| /root/server/cef/public/clothing_jsons/props_male_watches.json              | JSON               |       -862 |          0 |         -1 |       -863 |
+| /root/server/cef/public/gif.worker.js                                       | JavaScript         |         -1 |         -1 |         -1 |         -3 |
+| /root/server/cef/public/tattoos.json                                        | JSON               |     -5,886 |          0 |          0 |     -5,886 |
+| /root/server/cef/tailwind.config.js                                         | JavaScript         |       -419 |        -52 |        -29 |       -500 |
+| /root/server/cef/test-manual-parse.js                                       | JavaScript         |        -45 |         -2 |         -8 |        -55 |
+| /root/server/cef/test-play-dl.js                                            | JavaScript         |        -19 |         -1 |         -5 |        -25 |
+| /root/server/cef/test-ytdl-headers.js                                       | JavaScript         |        -37 |          0 |         -8 |        -45 |
+| /root/server/cef/test-ytdl.js                                               | JavaScript         |        -32 |          0 |         -7 |        -39 |
+| /root/server/cef/tsconfig.json                                              | JSON with Comments |        -14 |          0 |          0 |        -14 |
+| /root/server/cef/youtube_cookies.json                                       | JSON               |       -125 |          0 |          0 |       -125 |
+| Total                                                                       |                    |   -358,619 |       -459 |     -1,378 |   -360,456 |
++-----------------------------------------------------------------------------+--------------------+------------+------------+------------+------------+

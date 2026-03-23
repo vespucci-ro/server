@@ -1,0 +1,13 @@
+node_modules/
+db-backups/
+*.log
+.env
+# Huge Binary Files
+ragemp-server
+*.tar.gz
+*.rpf
+*.zip
+cef/public/phonevideos/
+fastdl_snapshot/
+cef/dist/client/phonephotos/
+cef/dist/client/phonevideos/

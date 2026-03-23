@@ -1,0 +1,374 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@font-face {
+    font-family: 'Agency FB';
+    src: url('../assets/fonts/AGENCYB.ttf');
+}
+
+@font-face {
+    font-family: 'Purista Medium';
+    src: url('../assets/fonts/purista/PuristaTRIAL-Medium-BF676e1286a3d86.otf')
+}
+
+@font-face {
+    font-family: 'Purista SemiBold';
+    src: url('../assets/fonts/purista/PuristaTRIAL-SemiBold-BF676e1286adaff.otf');
+}
+
+@font-face {
+    font-family: 'PP Neue Montreal';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('/fonts/ppneuemontreal-book.otf') format('opentype');
+}
+
+:root {
+    --main-color: #FFA800;
+    --second-color: #D18A00;
+    --red-color: #FF4242;
+    --white-color: #FFFFFF;
+    --star-color: #FFB06A;
+    --gray-light: #6B6B6B;
+    --silver: #D9D9D9;
+    --bg-dark: rgba(16, 12, 6, 0.75);
+    --bg-shadow: #0F0A00;
+    --notify-error: #FF6E61;
+    --notify-error-light: rgba(255, 110, 97, 0.901961);
+    --notify-error-dark: #E76458;
+    --notify-error-darker: #943F37;
+    --notify-warning: #EDD56C;
+    --notify-warning-dark: #B8A54A;
+    --notify-success: #6CED88;
+    --notify-success-dark: #4AAF63;
+    --speed-line-red: #FF775F;
+    --fuel-green: #BFFF00;
+    --fuel-green-dark: #6E9300;
+    --radio-green: #7BFF5E;
+    --xp-gold: #FFC452;
+    --xp-gold-dark: #D9A53F;
+    --xp-gold-darker: #94712D;
+    --warning-red: #FF1100;
+    --warning-red-dark: #D11500;
+    --warning-red-darker: #ED1605;
+    --warning-red-darkest: #8D413B;
+    --blue-primary: #00A2FF;
+    --blue-dark: #005F96;
+    --white-opacity-10: rgba(255, 255, 255, 0.1);
+    --white-opacity-20: rgba(255, 255, 255, 0.2);
+    --white-opacity-30: rgba(255, 255, 255, 0.3);
+    --white-opacity-40: rgba(255, 255, 255, 0.4);
+    --white-opacity-50: rgba(255, 255, 255, 0.5);
+    --main-opacity-40: rgba(255, 168, 0, 0.4);
+    --main-opacity-60: rgba(255, 168, 0, 0.6);
+    --main-opacity-20: rgba(255, 168, 0, 0.2);
+    --main-opacity-50: rgba(255, 168, 0, 0.5);
+    --main-opacity-70: rgba(255, 168, 0, 0.7);
+    --second-dark: #996500;
+    --second-darker: #8F733C;
+    --brown-dark: rgba(132, 94, 20, 0.36);
+    --gray-opacity-40: rgba(77, 77, 77, 0.4);
+}
+
+@font-face {
+    font-family: 'PP Neue Montreal';
+    font-style: italic;
+    font-weight: 400;
+    font-display: swap;
+    src: url('/fonts/ppneuemontreal-italic.otf') format('opentype');
+}
+
+@font-face {
+    font-family: 'PP Neue Montreal';
+    font-style: normal;
+    font-weight: 100;
+    font-display: swap;
+    src: url('/fonts/ppneuemontreal-thin.otf') format('opentype');
+}
+
+@font-face {
+    font-family: 'PP Neue Montreal';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('/fonts/ppneuemontreal-medium.otf') format('opentype');
+}
+
+@font-face {
+    font-family: 'PP Neue Montreal';
+    font-style: italic;
+    font-weight: 600;
+    font-display: swap;
+    src: url('/fonts/ppneuemontreal-semibolditalic.otf') format('opentype');
+}
+
+@font-face {
+    font-family: 'PP Neue Montreal';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('/fonts/ppneuemontreal-bold.otf') format('opentype');
+}
+
+body {
+    font-family: 'PP Neue Montreal', sans-serif;
+}
+
+#gridCanvas {
+    pointer-events: none;
+    /* clicks pass through */
+}
+
+::-webkit-scrollbar {
+    display: none;
+}
+
+/* Reveal animation styles */
+.reveal {
+    opacity: 0;
+    transform: translateY(30px);
+    transition: opacity 0.6s ease, transform 0.6s ease;
+}
+
+.reveal.is-visible {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+/* Marquee animations */
+.marquee-row {
+    display: flex;
+    overflow: hidden;
+    white-space: nowrap;
+    position: relative;
+}
+
+.marquee-track {
+    display: flex;
+    gap: 1rem;
+    animation: marquee 20s linear infinite;
+    white-space: nowrap;
+}
+
+.marquee-row--reverse .marquee-track {
+    animation-direction: reverse;
+}
+
+@keyframes marquee {
+    0% {
+        transform: translateX(0);
+    }
+
+    100% {
+        transform: translateX(-50%);
+    }
+}
+
+/* Duplicate content for seamless loop */
+.marquee-track::after {
+    content: '';
+    display: flex;
+    gap: 1rem;
+    position: absolute;
+    left: 100%;
+    top: 0;
+}
+
+/* Project card hover effects */
+.project-card {
+    position: relative;
+    overflow: hidden;
+}
+
+.project-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: linear-gradient(135deg,
+            transparent 40%,
+            rgba(255, 255, 255, 0.1) 50%,
+            transparent 60%);
+    transform: translateX(-100%) translateY(-100%);
+    transition: transform 0.6s ease;
+    pointer-events: none;
+}
+
+.project-card.hovered::before {
+    transform: translateX(var(--sx, 0)) translateY(var(--sy, 0));
+}
+
+/* Magnetic element transitions */
+.magnetic-rest {
+    transition: transform 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) !important;
+}
+
+/* Smooth scrolling */
+html {
+    scroll-behavior: smooth;
+}
+
+/* Better focus styles for accessibility */
+a:focus-visible,
+button:focus-visible {
+    outline: 2px solid #818cf8;
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+::-webkit-outer-spin-button,
+::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+.no-spinner {
+    -moz-appearance: textfield;
+}
+
+
+/* Improved mobile responsiveness */
+@media (max-width: 768px) {
+    .marquee-track {
+        animation-duration: 15s;
+    }
+
+    .project-card {
+        transform: none !important;
+    }
+
+    [data-magnetic] {
+        transform: none !important;
+    }
+
+    /* Better mobile typography */
+    h1 {
+        font-size: clamp(2.5rem, 12vw, 6rem) !important;
+        line-height: 0.85 !important;
+    }
+
+    h2 {
+        font-size: clamp(1.8rem, 8vw, 2.5rem) !important;
+    }
+
+    /* Improved mobile spacing */
+    section {
+        padding: 2rem 1rem !important;
+    }
+
+    .grid {
+        grid-template-columns: 1fr !important;
+        gap: 1.5rem !important;
+    }
+
+    /* Better mobile touch targets */
+    a,
+    button {
+        min-height: 44px;
+        min-width: 44px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    /* Mobile-friendly marquee */
+    .marquee-row {
+        mask: linear-gradient(90deg, transparent, white 20%, white 80%, transparent);
+        -webkit-mask: linear-gradient(90deg, transparent, white 20%, white 80%, transparent);
+    }
+}
+
+/* Tablet responsiveness */
+@media (min-width: 769px) and (max-width: 1024px) {
+    h1 {
+        font-size: clamp(4rem, 10vw, 7rem) !important;
+    }
+
+    .grid {
+        grid-template-columns: repeat(2, 1fr) !important;
+    }
+
+    section {
+        padding: 3rem 2rem !important;
+    }
+}
+
+/* Enhanced smooth scrolling with offset for fixed headers */
+@media (prefers-reduced-motion: no-preference) {
+    html {
+        scroll-behavior: smooth;
+        scroll-padding-top: 2rem;
+    }
+}
+
+/* Better focus management for keyboard navigation */
+.skip-link {
+    position: absolute;
+    top: -40px;
+    left: 6px;
+    background: #000;
+    color: #fff;
+    padding: 8px;
+    text-decoration: none;
+    border-radius: 4px;
+    z-index: 1000;
+}
+
+.skip-link:focus {
+    top: 6px;
+}
+
+/* Improved contrast for better readability */
+@media (prefers-contrast: high) {
+    .text-white\/70 {
+        color: rgba(255, 255, 255, 0.9) !important;
+    }
+
+    .text-white\/60 {
+        color: rgba(255, 255, 255, 0.8) !important;
+    }
+
+    .text-black\/70 {
+        color: rgba(0, 0, 0, 0.9) !important;
+    }
+
+    .text-black\/60 {
+        color: rgba(0, 0, 0, 0.8) !important;
+    }
+}
+
+/* Better loading states */
+.loading {
+    opacity: 0;
+    transform: translateY(20px);
+    transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.loaded {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+/* Improved marquee for better performance */
+.marquee-track {
+    will-change: transform;
+}
+
+/* Better hover states for touch devices */
+@media (hover: none) and (pointer: coarse) {
+    .hover\:text-white:hover {
+        color: inherit;
+    }
+
+    .hover\:decoration-white:hover {
+        text-decoration-color: inherit;
+    }
+
+    .project-card:hover {
+        border-color: inherit !important;
+    }
+}

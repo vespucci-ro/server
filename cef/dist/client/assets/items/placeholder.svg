@@ -1,0 +1,6 @@
+<!-- This is a simple SVG placeholder that can be saved as placeholder.png -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <rect width="64" height="64" fill="#4a5568" rx="8"/>
+  <rect x="8" y="8" width="48" height="48" fill="#2d3748" rx="4"/>
+  <text x="32" y="38" font-family="Arial, sans-serif" font-size="24" fill="#a0aec0" text-anchor="middle">?</text>
+</svg>

@@ -1,0 +1,10 @@
+"filename", "language", "TypeScript", "JSON with Comments", "comment", "blank", "total"
+"/root/server/src/shared/banking_config.ts", "TypeScript", 167, 0, 2, 2, 171
+"/root/server/src/shared/config.ts", "TypeScript", 132, 0, 0, 1, 133
+"/root/server/src/shared/constants.ts", "TypeScript", 3, 0, 0, 1, 4
+"/root/server/src/shared/death_config.ts", "TypeScript", 5, 0, 0, 1, 6
+"/root/server/src/shared/emotes/types.ts", "TypeScript", 67, 0, 0, 6, 73
+"/root/server/src/shared/gas_stations_coords.ts", "TypeScript", 888, 0, 0, 0, 888
+"/root/server/src/shared/markets_config.ts", "TypeScript", 358, 0, 5, 12, 375
+"/root/server/src/shared/tsconfig.json", "JSON with Comments", 0, 8, 0, 0, 8
+"Total", "-", 1620, 8, 7, 23, 1658

@@ -1,0 +1,144 @@
+import './miscs/profiler';
+import './players/data';
+import './players/needs';
+import './core';
+import './nui/browser';
+import './players/creation';
+import './nui/chat';
+import './nui/commands';
+import './admin';
+import './admin/jail';
+import './admin/spectate';
+
+import './players/clothes';
+import './inventory';
+import './inventory/keyring';
+import './inventory/usableevents';
+import './inventory/radio';
+import './players/interaction';
+import './players/fingerpointing';
+import './players/handsup';
+import './players/playerlist';
+import './keybinds';
+import './keybinds/menu';
+import './miscs/removals';
+import './miscs/animation';
+import { BlipManager } from './miscs/blipmanager';
+import { ProgressBar } from './miscs/progressbar';
+
+// Global BlipManager instance
+export const blipManager = new BlipManager();
+export { ProgressBar };
+import './world/weather';
+import './vehicles/speedometer';
+import './features/noclip';
+import './nui/textui';
+import './vehicles/vehicleshop';
+import './vehicles/vehicleshop_admin';
+import './vehicles/vip_vehicleshop';
+import './vehicles/vip_vehicleshop_admin';
+import './vehicles/garages';
+import './vehicles/gasstations';
+import './nui/hud';
+import './nui/notifications';
+import './nui/skillcheck';
+import './markets';
+import './banking';
+import './threedme';
+import './vehicles/fuel';
+import './vehicles/tuning';
+import './vehicles/security';
+import './vehicles/seatbelt';
+import './vehicles/engine';
+import './vehicles/airride';
+import './vehicles/mechanic';
+import './vehicles/offroad';
+import './vehicles/vehicleDamage';
+import './vehicles/carwash';
+import './vehicles/pushvehicle';
+import './weapons/attachments';
+import './weapons/recoil';
+import './weapons/damage';
+// client_packages/index.ts
+import './nui/radial_menu';
+import './death/index';
+import './shops/clothing';
+import './shops/mask';
+import './shops/clothingitems';
+import './shops/hairstyle';
+import './shops/tattoo';
+import './doors/index';
+import './factions';
+import './tickets';
+
+/* MDT System */
+import './mdt';
+import './mdt/jailpolitie';
+
+/* MDT System */
+
+import './players/idcards';
+
+import './miscs/talktonpc';
+
+import './cnn';
+import './discord-verification';
+
+/* Phone System */
+import './phone/contacts';
+import './phone/settings';
+import './phone/calls';
+import './phone/phone-calls';
+import './phone/messages';
+import './phone/maps';
+import './phone/calendar';
+import './phone/camera';
+import './phone/gallery';
+import './phone/notifications';
+import './phone/banking';
+import './phone/fotogram';
+import './phone/garage';
+import './phone/vaymo';
+import './phone/auctions';
+import './phone/appstore';
+import './phone/ui';
+/* Phone System */
+
+import './players/voice';
+import './miscs/casino';
+import './casino/blackjack';
+import './casino/slots';
+import './miscs/attachments';
+import './gamemode/contract';
+import './stats';
+import './pausemenu';
+
+import './jobs';
+import './jobs/fireman';
+import './jobs/cleaner';
+import './jobs/metaldetector';
+import './jobs/taxi';
+import './jobs/oilwell';
+import './jobs/petrolist';
+import './jobs/electrician';
+import './jobs/trucking';
+import './jobs/trucking-ui';
+import './jobs/miner';
+import './jobs/curier';
+import './vehicles/trailer_sync';
+import './vehicles/vehicle_sync';
+import './miscs/polyzones';
+import './players/laptop';
+import './players/afk';
+import './jobs/transportforestier';
+import './vehicles/speedcams';
+
+import './vehicles/utillitruck';
+import './vehicles/scoalasoferi';
+import './core/auth';
+
+let spawnedProp: ObjectMp | null = null;
+
+const animDict = '17mov_garbage';
+const animClip = 'prop_dumpster_01a_1'; // Stage 1 dumpster animation
+const propModel = 'prop_dumpster_01a';

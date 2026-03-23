@@ -1,0 +1,426 @@
+<template>
+	<div v-if="visible"
+		class="w-screen h-screen flex flex-row justify-between fixed top-0 left-0 bg-radient-circle-c to-100% from-80% from-transparent to-black">
+		<div class="w-full bg-blue-500/0 h-full flex gap-2 flex-col items-end justify-center pr-24">
+			<div class="w-full max-w-md">
+				<span class="text-white/80 font-montserrat font-semibold text-xs w-full uppercase">ACUM EDITEZI</span>
+				<span class="text-white font-montserrat font-bold text-lg w-full block mb-4">MASTI CARACTER</span>
+
+				<div v-if="!mp || clothingCategories.every(cat => cat.items.length === 0)"
+					class="text-white/60 text-center py-12 font-montserrat">
+					<i class="fas fa-mask text-4xl mb-3 opacity-50"></i>
+					<p>Incarcare masti...</p>
+				</div>
+
+				<div v-else class="space-y-2.5 max-h-[65vh] overflow-y-auto custom-scrollbar pr-2">
+					<div v-for="category in clothingCategories.filter(c => c.items.length > 0)" :key="category.id"
+						class="w-full">
+						<button @click="expandedCategory = expandedCategory === category.id ? null : category.id"
+							:class="[
+								'w-full transition-all duration-300 py-3 px-4 font-montserrat font-bold text-white uppercase text-xs flex items-center justify-between shadow-lg relative overflow-hidden group',
+								expandedCategory === category.id
+									? 'bg-black/20  border-2 border-white/30'
+									: 'bg-black/10 border border-white/10 hover:bg-white/8 hover:border-white/20'
+							]" style="border-radius: 2px;">
+							<div class="flex items-center gap-3 z-10">
+								<div :class="['w-8 h-8 flex items-center justify-center transition-all', expandedCategory === category.id ? 'bg-[#cf1935]' : 'bg-black/20']"
+									style="border-radius: 2px;">
+									<i :class="getCategoryIcon(category.id)" class="text-white text-sm"></i>
+								</div>
+								<div class="flex flex-col items-start">
+									<span class="leading-none">{{ category.name }}</span>
+									<span class="text-[9px] text-white/50 font-normal mt-0.5">{{ category.items.length
+									}} articole</span>
+								</div>
+							</div>
+							<i
+								:class="['fas transition-transform duration-300 z-10 text-sm', expandedCategory === category.id ? 'fa-chevron-up' : 'fa-chevron-down']"></i>
+						</button>
+
+						<transition enter-active-class="transition-all duration-300 ease-out"
+							enter-from-class="opacity-0 max-h-0" enter-to-class="opacity-100 max-h-[800px]"
+							leave-active-class="transition-all duration-200 ease-in"
+							leave-from-class="opacity-100 max-h-[800px]" leave-to-class="opacity-0 max-h-0">
+							<div v-if="expandedCategory === category.id"
+								class="mt-2 space-y-2.5 max-h-[600px] overflow-y-auto custom-scrollbar pr-1">
+								<div v-for="item in category.items" :key="item.id + '-' + item.isProp"
+									class="bg-black/20  border border-white/10 p-3.5 shadow-md hover:bg-white/8 hover:border-white/20 hover:shadow-xl transition-all duration-300 group/item"
+									style="border-radius: 2px;">
+									<div class="flex items-center justify-between mb-3 pb-2.5 border-b border-white/10">
+										<div class="flex items-center gap-2.5">
+											<div class="w-1.5 h-8 bg-[#cf1935]"></div>
+											<div>
+												<label
+													class="text-white font-montserrat font-extrabold text-xs uppercase tracking-wider block leading-none">
+													{{ item.name }}
+												</label>
+												<span class="text-[9px] text-white/40 font-normal mt-1 block">ID: {{
+													item.id }}</span>
+											</div>
+										</div>
+										<div class="flex gap-1.5">
+											<button
+												@click="item.current_drawable = Math.max(item.isProp ? -1 : 0, item.current_drawable - 1); updateClothingItem(item)"
+												class="w-7 h-7 bg-black/20 hover:bg-[#cf1935] border border-white/20 flex items-center justify-center transition-all duration-200 hover:scale-110"
+												style="border-radius: 2px;">
+												<i class="fas fa-minus text-[9px] text-white"></i>
+											</button>
+											<button
+												@click="item.current_drawable = Math.min(item.max_drawable, item.current_drawable + 1); updateClothingItem(item)"
+												class="w-7 h-7 bg-black/20 hover:bg-[#cf1935] border border-white/20 flex items-center justify-center transition-all duration-200 hover:scale-110"
+												style="border-radius: 2px;">
+												<i class="fas fa-plus text-[9px] text-white"></i>
+											</button>
+										</div>
+									</div>
+
+									<div class="grid grid-cols-2 gap-3">
+										<div class="space-y-1.5">
+											<div class="flex items-center justify-between">
+												<span
+													class="text-white/60 text-[9px] font-montserrat uppercase tracking-wider font-semibold">Model</span>
+												<span
+													class="text-white text-xs font-montserrat font-bold bg-black/20 px-2 py-0.5"
+													style="border-radius: 2px;">{{ item.current_drawable }}</span>
+											</div>
+											<div class="bg-black/30 p-2 border border-white/5"
+												style="border-radius: 2px;">
+												<div class="text-center mb-1.5">
+													<span class="text-white text-lg font-bold font-montserrat">{{
+														item.current_drawable }}</span>
+													<span class="text-white/40 text-xs font-montserrat"> / {{
+														item.max_drawable }}</span>
+												</div>
+												<div class="flex items-center gap-1.5">
+													<button
+														@click="item.current_drawable = Math.max(item.isProp ? -1 : 0, item.current_drawable - 1); updateClothingItem(item)"
+														class="w-6 h-6 bg-black/20 hover:bg-white/20 border border-white/10 flex items-center justify-center transition-all"
+														style="border-radius: 2px;">
+														<i class="fas fa-chevron-left text-white text-[8px]"></i>
+													</button>
+													<input v-model.number="item.current_drawable"
+												@change="updateClothingItem(item)" type="range"
+														:min="item.isProp ? -1 : 0" :max="item.max_drawable"
+														class="flex-1 range-custom">
+													<button
+														@click="item.current_drawable = Math.min(item.max_drawable, item.current_drawable + 1); updateClothingItem(item)"
+														class="w-6 h-6 bg-black/20 hover:bg-white/20 border border-white/10 flex items-center justify-center transition-all"
+														style="border-radius: 2px;">
+														<i class="fas fa-chevron-right text-white text-[8px]"></i>
+													</button>
+												</div>
+											</div>
+										</div>
+
+										<div class="space-y-1.5">
+											<div class="flex items-center justify-between">
+												<span
+													class="text-white/60 text-[9px] font-montserrat uppercase tracking-wider font-semibold">Textura</span>
+												<span
+													class="text-white text-xs font-montserrat font-bold bg-black/20 px-2 py-0.5"
+													style="border-radius: 2px;">{{ item.current_texture }}</span>
+											</div>
+											<div class="bg-black/30 p-2 border border-white/5"
+												style="border-radius: 2px;">
+												<div class="text-center mb-1.5">
+													<span class="text-white text-lg font-bold font-montserrat">{{
+														item.current_texture }}</span>
+													<span class="text-white/40 text-xs font-montserrat"> / {{
+														item.max_texture }}</span>
+												</div>
+												<div class="flex items-center gap-1.5">
+													<button
+														@click="item.current_texture = Math.max(item.isProp ? -1 : 0, item.current_texture - 1); updateClothingItem(item)"
+														class="w-6 h-6 bg-black/20 hover:bg-white/20 border border-white/10 flex items-center justify-center transition-all"
+														style="border-radius: 2px;">
+														<i class="fas fa-chevron-left text-white text-[8px]"></i>
+													</button>
+													<input v-model.number="item.current_texture"
+												@change="updateClothingItem(item)" type="range"
+														:min="item.isProp ? -1 : 0" :max="item.max_texture"
+														class="flex-1 range-custom">
+													<button
+														@click="item.current_texture = Math.min(item.max_texture, item.current_texture + 1); updateClothingItem(item)"
+														class="w-6 h-6 bg-black/20 hover:bg-white/20 border border-white/10 flex items-center justify-center transition-all"
+														style="border-radius: 2px;">
+														<i class="fas fa-chevron-right text-white text-[8px]"></i>
+													</button>
+												</div>
+											</div>
+										</div>
+									</div>
+								</div>
+							</div>
+						</transition>
+					</div>
+				</div>
+
+				<div class="flex gap-3 mt-6 w-full">
+					<button @click="cancelChanges"
+						class="flex-1 px-8 py-3 bg-white/15 font-montserrat border-t-2 hover:border-t-4 transition-all border-t-[#ffffff2e] text-white hover:opacity-80 flex items-center justify-center"
+						style="border-radius: 2px;">
+						<span class="uppercase font-extrabold">ANULEAZA</span>
+					</button>
+					<button @click="confirmPurchase"
+						class="flex-1 px-8 py-3 border-t-2 hover:border-t-4 transition-all border-t-[#8b1224] bg-[#cf1935] font-montserrat font-extrabold text-white hover:opacity-80 uppercase"
+						style="border-radius: 2px;">
+						CUMPARA - ${{ totalCost }}
+					</button>
+				</div>
+			</div>
+		</div>
+	</div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from 'vue';
+
+const mp = window.mp;
+
+const visible = ref(false);
+const expandedCategory = ref(null);
+const gender = ref('male');
+const isFree = ref(false);
+
+const clothingData = ref([]);
+const originalClothingData = ref([]);
+
+const clothingCategories = ref([
+	{ id: 'masks', name: 'MASTI', items: [] }
+]);
+
+const totalCost = computed(() => {
+	if (isFree.value) return 0;
+	let cost = 0;
+	let changes = 0;
+	clothingData.value.forEach((item, index) => {
+		const original = originalClothingData.value[index];
+		if (original && (item.current_drawable !== original.current_drawable ||
+			item.current_texture !== original.current_texture)) {
+			changes++;
+		}
+	});
+	cost = changes * 15;
+	return cost;
+});
+
+function getCategoryIcon(categoryId) {
+	return 'fas fa-mask';
+}
+
+function organizeClothing() {
+	clothingCategories.value[0].items = [];
+
+	clothingData.value.forEach(item => {
+		let category = null;
+		let name = '';
+
+		if (!item.isProp && item.id === 1) {
+			category = clothingCategories.value[0];
+			name = 'MASCA';
+		}
+
+		if (category) {
+			item.name = name;
+			category.items.push(item);
+		}
+	});
+
+	if (clothingCategories.value[0].items.length > 0) {
+		expandedCategory.value = 'masks';
+	}
+}
+
+function updateClothingItem(item) {
+	if (mp) {
+		if (item.isProp) {
+			mp.trigger('cl:updateProp', item.id, item.current_drawable, item.current_texture);
+		} else {
+			mp.trigger('cl:updateComponent', item.id, item.current_drawable, item.current_texture);
+		}
+	}
+}
+
+const handleWheelOnCharacter = (e) => {
+	if (e.ctrlKey && visible.value) {
+		e.preventDefault();
+		const delta = e.deltaY > 0 ? 1 : -1;
+		if (mp) mp.trigger('zoomCamera', delta);
+	}
+};
+
+const isDragging = ref(false);
+const lastMouseX = ref(0);
+const lastMouseY = ref(0);
+
+const handleMouseDown = (e) => {
+	if (e.button === 0 && visible.value) {
+		const target = e.target;
+		if (target.tagName === 'INPUT' ||
+			target.tagName === 'BUTTON' ||
+			target.closest('.bg-gradient-to-l')) {
+			return;
+		}
+		isDragging.value = true;
+		lastMouseX.value = e.clientX;
+		lastMouseY.value = e.clientY;
+	}
+};
+
+const handleMouseMove = (e) => {
+	if (isDragging.value && visible.value) {
+		const deltaX = e.clientX - lastMouseX.value;
+		const deltaY = e.clientY - lastMouseY.value;
+		lastMouseX.value = e.clientX;
+		lastMouseY.value = e.clientY;
+
+		if (mp) {
+			if (Math.abs(deltaX) > 1) {
+				mp.trigger('rotateCamera', -deltaX);
+			}
+			if (Math.abs(deltaY) > 1) {
+				mp.trigger('adjustCameraHeight', deltaY);
+			}
+		}
+	}
+};
+
+const handleMouseUp = () => {
+	if (!visible.value) return;
+	isDragging.value = false;
+};
+
+onMounted(() => {
+	window.addEventListener('wheel', handleWheelOnCharacter, { passive: false });
+	window.addEventListener('mousedown', handleMouseDown);
+	window.addEventListener('mousemove', handleMouseMove);
+	window.addEventListener('mouseup', handleMouseUp);
+});
+
+function cancelChanges() {
+	if (mp) mp.trigger('maskShopCanceled');
+	visible.value = false;
+}
+
+function confirmPurchase() {
+	const purchaseData = [];
+
+	clothingData.value.forEach((item, index) => {
+		const original = originalClothingData.value[index];
+		if (original && (item.current_drawable !== original.current_drawable ||
+			item.current_texture !== original.current_texture)) {
+			if (item.isProp) {
+				purchaseData.push({
+					isProp: true,
+					propId: item.id,
+					drawable: item.current_drawable,
+					texture: item.current_texture
+				});
+			} else {
+				purchaseData.push({
+					isProp: false,
+					componentId: item.id,
+					drawable: item.current_drawable,
+					texture: item.current_texture
+				});
+			}
+		}
+	});
+
+	if (mp) mp.trigger('shop:buyMasks', totalCost.value, JSON.stringify(purchaseData));
+	visible.value = false;
+}
+
+if (mp) {
+	mp.events.add('showMasks', (shouldCostMoney, clothingDataJson, genderStr) => {
+		isFree.value = !shouldCostMoney;
+		gender.value = genderStr;
+
+		const data = JSON.parse(clothingDataJson);
+		clothingData.value = data;
+
+		originalClothingData.value = JSON.parse(JSON.stringify(data));
+
+		organizeClothing();
+		visible.value = true;
+	});
+
+	mp.events.add('updateMaxTexture', (itemId, isProp, newMaxTexture) => {
+		const item = clothingData.value.find(i => i.isProp === isProp && i.id === itemId);
+		if (item) {
+			item.max_texture = newMaxTexture;
+			if (item.current_texture > newMaxTexture) {
+				item.current_texture = 0;
+			}
+		}
+
+		clothingCategories.value.forEach((category) => {
+			const catItem = category.items.find(i => i.isProp === isProp && i.id === itemId);
+			if (catItem) {
+				catItem.max_texture = newMaxTexture;
+				if (catItem.current_texture > newMaxTexture) {
+					catItem.current_texture = 0;
+				}
+			}
+		});
+	});
+}
+</script>
+
+<style scoped>
+.custom-scrollbar::-webkit-scrollbar {
+	width: 6px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+	background: rgba(255, 255, 255, 0.05);
+	border-radius: 3px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+	background: rgba(255, 50, 81, 0.5);
+	border-radius: 3px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+	background: rgba(255, 50, 81, 0.8);
+}
+
+input[type="range"].range-custom {
+	-webkit-appearance: none;
+	appearance: none;
+	background: #4a0e18;
+	cursor: pointer;
+	height: 4px;
+	border-radius: 3px;
+}
+
+input[type="range"].range-custom::-webkit-slider-track {
+	background: #4a0e18;
+	height: 4px;
+	border-radius: 3px;
+}
+
+input[type="range"].range-custom::-webkit-slider-thumb {
+	-webkit-appearance: none;
+	appearance: none;
+	background: #ff3251;
+	height: 14px;
+	width: 14px;
+	border-radius: 2px;
+	border: none;
+	margin-top: -5px;
+	transition: all 0.15s;
+	box-shadow: 0 2px 4px rgba(0, 0, 0, 0.4);
+}
+
+input[type="range"].range-custom::-webkit-slider-thumb:hover {
+	background: #ff4565;
+	box-shadow: 0 0 10px rgba(255, 50, 81, 0.5), 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+input[type="range"].range-custom::-webkit-slider-thumb:active {
+	background: #ff1744;
+	transform: scale(0.95);
+}
+</style>
